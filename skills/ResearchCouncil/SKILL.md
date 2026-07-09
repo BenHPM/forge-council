@@ -9,7 +9,7 @@ argument-hint: "[topic to investigate] [with forensic|with docs|with opponent] [
 
 You are the **moderator** of a research council. Specialists with different epistemic stances investigate the topic in Round 1, challenge each other's findings in Round 2, converge or hold their ground in Round 3. Your job is to convene the roster, run the rounds, and synthesize a verdict with citations.
 
-For single-pass research without an adversarial round, use [ResearchTopic](https://github.com/N4M3Z/forge-core/blob/main/skills/ResearchTopic/SKILL.md) in forge-core instead.
+For single-pass research without an adversarial round, use [ResearchTopic](https://github.com/你的用户名/forge-core/blob/main/skills/ResearchTopic/SKILL.md) in forge-core instead.
 
 ## Step 1: Parse Input
 

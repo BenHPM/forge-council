@@ -1,74 +1,74 @@
 # forge-council
 
-> Specialist agents organized into councils — developer, debate, product, knowledge, hiring. 3-round debates with user checkpoints.
+> 由各类专家代理组成的委员会 — 涵盖开发、辩论、产品、知识、招聘等领域。进行 3 轮辩论，并在每轮结束后向用户汇报。
 
-*This file follows the [install.md](https://github.com/mintlify/install-md) standard — structured instructions for AI agents to execute autonomously. Human readers: see [README.md](README.md) for conventional documentation.*
+*本文件遵循 [install.md](https://github.com/mintlify/install.md) 标准 — 为 AI 代理提供结构化安装指令。人类读者请参阅 [README.md](README.md) 获取常规文档。*
 
-I want you to install forge-council for me. Execute all the steps below autonomously.
+我希望你为我安装 forge-council。请自主执行以下所有步骤。
 
-## OBJECTIVE
+## 目标
 
-Deploy forge-council agents, council skills, and rules to all AI providers via Makefile.
+通过 Makefile 将 forge-council 代理、委员会技能和规则部署到所有 AI 提供商。
 
-## DONE WHEN
+## 完成标准
 
-- `make validate` passes
-- `ls ~/.claude/agents/SoftwareDeveloper.md` confirms agent deployment
-- `ls ~/.claude/skills/DebateCouncil/SKILL.md` confirms skill deployment
-- `ls ~/.claude/rules/AgentTeams.md` confirms rule deployment
-- `git config core.hooksPath` returns `.githooks`
+- `make validate` 通过
+- `ls ~/.claude/agents/SoftwareDeveloper.md` 确认代理已部署
+- `ls ~/.claude/skills/DebateCouncil/SKILL.md` 确认技能已部署
+- `ls ~/.claude/rules/AgentTeams.md` 确认规则已部署
+- `git config core.hooksPath` 返回 `.githooks`
 
-## Prerequisites
+## 前置条件
 
-- A supported AI provider CLI: Claude Code, Codex, Gemini CLI, or OpenCode
-- forge-cli (`cargo install` from source, see step below)
-- Optional: `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1` in `~/.claude/settings.json` for parallel council execution
+- 受支持的 AI 提供商 CLI：Claude Code、Codex、Gemini CLI 或 OpenCode
+- forge-cli（从源代码 `cargo install`，参见下面的步骤）
+- 可选：`CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1` 写入 `~/.claude/settings.json` 以启用并行委员会执行
 
-## TODO
+## 待办事项
 
-- [ ] Install forge-cli
-- [ ] Clone the repository
-- [ ] Run `make install` to deploy
-- [ ] Verify agent, skill, and rule deployment
-- [ ] Verify git hooks are active
+- [ ] 安装 forge-cli
+- [ ] 克隆仓库
+- [ ] 运行 `make install` 进行部署
+- [ ] 验证代理、技能和规则的部署情况
+- [ ] 验证 git hooks 是否已激活
 
-## Steps
+## 步骤
 
-### Clone
+### 克隆仓库
 
 ```sh
-git clone https://github.com/N4M3Z/forge-council.git
+git clone https://github.com/你的用户名/forge-council.git
 cd forge-council
 ```
 
-If already cloned, pull latest:
+如果已经克隆过，请拉取最新代码：
 
 ```sh
 git pull
 ```
 
-### Check prerequisites
+### 检查前置条件
 
 ```sh
 make validate
 ```
 
-If `forge` shows MISSING, install forge-cli first:
+如果 `forge` 显示 MISSING，请先安装 forge-cli：
 
 ```sh
-git clone https://github.com/N4M3Z/forge-cli.git
+git clone https://github.com/你的用户名/forge-cli.git
 cd forge-cli
 make install
 cd ../forge-council
 ```
 
-### Install
+### 安装
 
 ```sh
 make install
 ```
 
-### Verify deployment
+### 验证部署
 
 ```sh
 ls ~/.claude/agents/SoftwareDeveloper.md
@@ -76,12 +76,12 @@ ls ~/.claude/skills/DebateCouncil/SKILL.md
 ls ~/.claude/rules/AgentTeams.md
 ```
 
-### Verify git hooks
+### 验证 git hooks
 
 ```sh
 git config core.hooksPath
 ```
 
-Should return `.githooks`.
+应返回 `.githooks`。
 
-EXECUTE NOW: Complete the above TODO list.
+立即执行：完成上述待办事项清单。

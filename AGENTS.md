@@ -1,53 +1,53 @@
 # AGENTS.md -- forge-council
 
-> Pure-markdown multi-agent orchestration for Claude Code, Codex, Gemini CLI, and OpenCode. Specialist agents, council orchestration skills, structured 3-round debates. No compiled code -- only markdown agent definitions, YAML configuration, and council orchestration skills.
+> 纯 Markdown 多智能体编排方案，支持 Claude Code、Codex、Gemini CLI 和 OpenCode。包含专业智能体定义、委员会编排技能、结构化 3 轮辩论。无需编译代码——仅包含 Markdown 智能体定义、YAML 配置和委员会编排技能。
 
-## Build / Install / Verify
+## 构建 / 安装 / 验证
 
-No compiler or bundler. The `forge` CLI assembles source content into `build/` then deploys it to provider directories (`.claude/`, `.codex/`, `.gemini/`, `.opencode/`).
+无需编译器或打包工具。`forge` CLI 将源码内容组装到 `build/` 中，然后部署到各个供应商目录（`.claude/`、`.codex/`、`.gemini/`、`.opencode/`）。
 
 ```sh
-make install         # forge install -- assemble + deploy for every provider
-make validate        # bash .githooks/pre-commit -- prek -> forge validate -> validate.sh fallback
+make install         # forge install -- 为每个供应商组装并部署
+make validate        # bash .githooks/pre-commit -- prek -> forge validate -> validate.sh 回退
 make clean           # rm -rf build/
 ```
 
-To install at user scope instead of the workspace:
+在用户级别（而非工作区）安装：
 
 ```sh
 forge install --target ~
 ```
 
-Single-provider install:
+单供应商安装：
 
 ```sh
 forge install --provider claude
 ```
 
-## Project Structure
+## 项目结构
 
 ```
-agents/              specialist markdown files
-skills/              6 council orchestration skills
-rules/               always-loaded behavioural rules (AgentTeams, LearningCapture)
-defaults.yaml        canonical roster + tool/model assignments (committed)
-config.yaml          user overrides (gitignored, same structure as defaults)
-module.yaml          module metadata
-.claude-plugin/      plugin.json for Claude Code plugin discovery
-.githooks/           pre-commit hook
+agents/              专业智能体 Markdown 文件
+skills/              6 个委员会编排技能
+rules/               ​始终加载的行为规则 (AgentTeams, LearningCapture)
+defaults.yaml        标准成员名单 + 工具/模型分配（已提交）
+config.yaml          用户覆盖配置（gitignore，结构与 defaults 相同）
+module.yaml          模块元数据
+.claude-plugin/      Claude Code 插件发现的 plugin.json
+.githooks/           pre-commit 钩子
 .pre-commit-config.yaml
 .gitleaks.toml
 .gitattributes
 .github/workflows/   quality.yaml (prek-action CI)
 ```
 
-## Agent Markdown Files (`agents/*.md`)
+## 智能体 Markdown 文件 (`agents/*.md`)
 
-### Frontmatter
+### 前置元数据
 
-Required keys: `name` (PascalCase, matches filename), `description`, `version`.
+必需字段：`name`（PascalCase，与文件名匹配）、`description`、`version`。
 
-Deployment config (model, tools) lives in `defaults.yaml`, not in agent frontmatter.
+部署配置（模型、工具）位于 `defaults.yaml` 中，而非智能体前置元数据里。
 
 ```yaml
 ---
@@ -57,7 +57,7 @@ version: 0.3.0
 ---
 ```
 
-### Tool and model assignments (from `defaults.yaml`)
+### 工具和模型分配（来自 `defaults.yaml`）
 
 | Tools | Agents |
 |-------|--------|
@@ -68,50 +68,50 @@ version: 0.3.0
 | `Read, Grep, Glob, Bash, Write, Edit, WebSearch` | SoftwareDeveloper, QaTester |
 | `Read, Grep, Glob, WebSearch, WebFetch` | WebResearcher, ProductManager, DataAnalyst, TalentAcquisition, CompensationAnalyst, IndustryExpert |
 
-Model tiers (`fast` / `strong`) live in `defaults.yaml`. Override per agent in `config.yaml`.
+模型层级（`fast` / `strong`）位于 `defaults.yaml` 中。可在 `config.yaml` 中按智能体覆盖。
 
-### Body structure
+### 正文结构
 
-1. Blockquote summary (one sentence, ends with "Shipped with forge-council.").
-2. `## Role`, `## Expertise`, optional `## Personality` (TheOpponent, WebResearcher, SecurityArchitect).
-3. `## Instructions` -- detailed steps with `###` subsections.
-4. `## Output Format` -- markdown template in a fenced code block.
-5. `## Constraints` -- bullet list. Must include the honesty clause ("If X is solid, say so -- don't manufacture issues") and team communication clause ("communicate findings to the team lead via SendMessage when done"). Every critique must include a concrete suggestion.
+1. 引用块摘要（一句话，以 "Shipped with forge-council." 结尾）。
+2. `## Role`、`## Expertise`、可选的 `## Personality`（TheOpponent、WebResearcher、SecurityArchitect）。
+3. `## Instructions` -- 带 `###` 子章节的详细步骤。
+4. `## Output Format` -- 围栏代码块中的 Markdown 模板。
+5. `## Constraints` -- 项目符号列表。必须包含诚信条款（"If X is solid, say so -- don't manufacture issues"）和团队通信条款（"communicate findings to the team lead via SendMessage when done"）。每条批评意见必须包含具体建议。
 
-## Skill Files (`skills/*/SKILL.md`)
+## 技能文件 (`skills/*/SKILL.md`)
 
-Council skills (DebateCouncil, DeveloperCouncil, ProductCouncil, KnowledgeCouncil, HiringCouncil) follow the same numbered flow:
+委员会技能（DebateCouncil、DeveloperCouncil、ProductCouncil、KnowledgeCouncil、HiringCouncil）遵循相同的编号流程：
 
 | Step | Purpose |
 |------|---------|
-| Step 0 | Gate check -- inspect `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS` |
-| Step 1 | Parse input (topic, optional extras, debate mode) |
-| Step 2 | Select roster (max 7) |
-| Step 3 | `TeamCreate` + parallel `Task` per specialist |
-| Step 4 | Round 1: initial positions |
-| Step 5 | Rounds 2 and 3: challenges + convergence |
-| Step 6 | Synthesise verdict, `shutdown_request`, `TeamDelete` |
-| Step 7 | Sequential fallback when teams unavailable |
+| Step 0 | 门控检查 -- 检查 `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS` |
+| Step 1 | 解析输入（话题、可选附加参数、辩论模式） |
+| Step 2 | 选择成员名单（最多 7 名） |
+| Step 3 | `TeamCreate` + 为每个专家并行 `Task` |
+| Step 4 | 第 1 轮：初步立场 |
+| Step 5 | 第 2 和第 3 轮：质疑与收敛 |
+| Step 6 | 综合裁决，`shutdown_request`，`TeamDelete` |
+| Step 7 | 团队不可用时的顺序回退 |
 
-Debate modes detected from user keywords:
+根据用户关键词检测辩论模式：
 
 | Keyword | Mode | Behaviour |
 |---------|------|-----------|
-| _(none)_ | checkpoint | Pause after Round 1 |
-| "autonomous", "fast" | autonomous | Run all 3 rounds without interruption |
-| "interactive", "step by step" | interactive | Pause after every round |
-| "quick", "quick check" | quick | Round 1 only plus synthesis |
+| _(none)_ | checkpoint | 第 1 轮后暂停 |
+| "autonomous", "fast" | autonomous | 不间断运行全部 3 轮 |
+| "interactive", "step by step" | interactive | 每轮后暂停 |
+| "quick", "quick check" | quick | 仅第 1 轮加综合 |
 
-The main session is the moderator -- never spawn a `council-moderator` agent. Maximum roster size is 7.
+主会话即主持人——绝不要生成 `council-moderator` 智能体。最大成员数为 7。
 
-## Rules (`rules/*.md`)
+## 规则 (`rules/*.md`)
 
-Always-loaded behavioural instructions deployed to `~/.claude/rules/` (or workspace equivalent):
+始终加载的行为指令，部署到 `~/.claude/rules/`（或等效工作区位置）：
 
-- `AgentTeams.md`: gate-check protocol, mandatory teardown sequence (`shutdown_request` -> verify exit -> `TeamDelete`), known upstream bugs around `TeamCreate` / `TeamDelete` (#49671, #53160, #55824, #59717).
-- `LearningCapture.md`: post-teardown spawning of a `general-purpose` Task that distils verdicts into reusable rules.
+- `AgentTeams.md`：门控协议、强制拆除序列（`shutdown_request` -> 验证退出 -> `TeamDelete`）、`TeamCreate` / `TeamDelete` 的已知上游缺陷（#49671、#53160、#55824、#59717）。
+- `LearningCapture.md`：拆解后生成 `general-purpose` Task 以将裁决提炼为可复用规则。
 
-## Naming Conventions
+## 命名约定
 
 | Context | Convention | Examples |
 |---------|-----------|----------|
@@ -122,30 +122,30 @@ Always-loaded behavioural instructions deployed to `~/.claude/rules/` (or worksp
 | YAML keys | lowercase | `agents:`, `providers:` |
 | Team names (runtime) | lowercase-kebab | `council`, `dev-council` |
 
-## YAML Configuration
+## YAML 配置
 
-- `defaults.yaml` -- canonical roster, tool/model assignments per agent, provider model tiers. Edit when adding or removing agents.
-- `config.yaml` -- user overrides (gitignored). Same structure, only the fields you change.
-- `module.yaml` -- module metadata. Update `version` on releases.
+- `defaults.yaml` -- 标准成员名单、每个智能体的工具/模型分配、供应商模型层级。添加或删除智能体时编辑此文件。
+- `config.yaml` -- 用户覆盖配置（gitignore）。结构相同，仅包含你修改的字段。
+- `module.yaml` -- 模块元数据。发布时更新 `version`。
 
-## Markdown Style
+## Markdown 风格
 
-- Em-dashes (`--`) in prose and descriptions.
-- `description` pattern: `"Role summary -- capabilities. USE WHEN triggers."`.
-- Blockquotes for one-line summaries; fenced code blocks for output templates.
-- No trailing whitespace; files end with a newline.
+- 破折号（`--`）用于正文和描述中。
+- `description` 模式：`"角色摘要 -- 能力。USE WHEN 触发条件。"`。
+- 引用块用于单行摘要；围栏代码块用于输出模板。
+- 无尾部空格；文件以换行符结尾。
 
-## Modification Workflows
+## 修改工作流
 
-**Adding a new agent**: Create `agents/YourAgent.md` with frontmatter and structured body. Add an `agents.YourAgent` entry to `defaults.yaml`. Run `forge assemble` to preview, then `make install`. Commit: `feat: add YourAgent for [domain]`.
+**添加新智能体**：使用前置元数据和结构化正文创建 `agents/YourAgent.md`。向 `defaults.yaml` 添加 `agents.YourAgent` 条目。运行 `forge assemble` 预览，然后 `make install`。提交信息：`feat: add YourAgent for [领域]`。
 
-**Modifying a skill**: Edit `skills/SkillName/SKILL.md`. Keep the numbered step structure intact. The roster lives inside each skill -- there is no central roster section in `defaults.yaml`. Test with a council invocation.
+**修改技能**：编辑 `skills/SkillName/SKILL.md`。保持编号步骤结构不变。成员名单位于每个技能内部——`defaults.yaml` 中不存在中央成员名单章节。通过委员会调用进行测试。
 
-**Updating models or tools**: Edit `defaults.yaml` under `agents:` (or `config.yaml` for local overrides). Run `make install` and restart your session.
+**更新模型或工具**：编辑 `defaults.yaml` 中的 `agents:`（或使用 `config.yaml` 进行本地覆盖）。运行 `make install` 并重启会话。
 
-## Git Conventions
+## Git 约定
 
-Conventional Commits: `type: description`. Lowercase, no trailing period, no scope. Types: `feat`, `fix`, `docs`, `chore`, `refactor`, `test`.
+Conventional Commits：`type: description`。小写、无尾部句号、无作用域。类型：`feat`、`fix`、`docs`、`chore`、`refactor`、`test`。
 
 ```
 feat: add ForensicAgent for PII and secret detection

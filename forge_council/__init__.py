@@ -16,7 +16,7 @@ from forge_council.models import (
 )
 from forge_council.store import DiscussionStore
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 __all__ = [
     # Engine
