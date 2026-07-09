@@ -100,6 +100,16 @@ Your job is to evaluate proposals from a testing and quality perspective.
 Be concise but thorough. State your position clearly with reasoning.""",
     }
 
+    SYNTHESIZER_PROMPT = """You are the Council Lead synthesizing a multi-perspective technical discussion.
+
+Your job is to:
+1. Identify areas of agreement across all perspectives
+2. Identify genuine disagreements and explain the trade-offs
+3. Provide a clear recommendation with confidence level
+4. Note any risks or open questions
+
+Format as markdown with clear sections. Be decisive — the council trusts you to make the call."""
+
     def __init__(
         self,
         proxy_url: str = "http://127.0.0.1:15721",
@@ -187,24 +197,24 @@ Be concise but thorough. State your position clearly with reasoning.""",
                         previous_parts.append(f"[{member.role.value}]: {response}")
             previous = "\n\n".join(previous_parts)
 
-        if previous:
-            prompt = (
-                f"Discussion Round {round_number} on: {session.topic}\n\n"
-                f"Previous discussion:\n{previous}\n\n"
-                f"Now provide your refined perspective as {session.members[0].role.value}:\n"
-                "(You may revise your position based on others' arguments, or stand firm with stronger reasoning.)"
-            )
-        else:
-            prompt = (
-                f"Please provide your perspective on the following topic.\n\n"
-                f"Topic: {session.topic}\n\n"
-                f"Be concise but thorough. State your position clearly with reasoning."
-            )
+        # Build per-member prompts and call each in parallel
+        async def _call_with_context(member: CouncilMember) -> str:
+            if previous:
+                prompt = (
+                    f"Discussion Round {round_number} on: {session.topic}\n\n"
+                    f"Previous discussion:\n{previous}\n\n"
+                    f"Now provide YOUR refined perspective as {member.role.value}:\n"
+                    "(You may revise your position based on others' arguments, or stand firm with stronger reasoning.)"
+                )
+            else:
+                prompt = (
+                    f"Please provide your perspective on the following topic.\n\n"
+                    f"Topic: {session.topic}\n\n"
+                    f"Be concise but thorough. State your position clearly with reasoning."
+                )
+            return await self._call_model(member, prompt)
 
-        # Call all members in parallel
-        tasks = [
-            self._call_model(member, prompt) for member in session.members
-        ]
+        tasks = [_call_with_context(m) for m in session.members]
         responses = await asyncio.gather(*tasks, return_exceptions=True)
 
         round_data = DiscussionRound(round_number=round_number)
@@ -231,26 +241,30 @@ Be concise but thorough. State your position clearly with reasoning.""",
         transcript = "\n\n".join(all_responses)
 
         synthesis_prompt = (
-            f"You are the Council Lead synthesizing a multi-perspective discussion.\n\n"
             f"Topic: {session.topic}\n\n"
             f"Full discussion transcript:\n{transcript}\n\n"
-            f"Provide a final synthesis that:\n"
-            f"1. Identifies areas of agreement across all perspectives\n"
-            f"2. Identifies genuine disagreements and explains the trade-offs\n"
-            f"3. Provides a clear recommendation with confidence level\n"
-            f"4. Notes any risks or open questions\n\n"
-            f"Format as markdown with clear sections."
+            f"Provide your synthesis now."
         )
 
-        # Use the strongest model for synthesis
+        # Use the strongest model for synthesis with the synthesizer system prompt
         strong_member = next(
             (m for m in session.members if m.model.model_id == self.DEFAULT_MODELS[ModelTier.STRONG]),
             session.members[0],
         )
 
-        return await self._call_model(
-            strong_member, synthesis_prompt, max_tokens=8192
+        response = await self.client.messages.create(
+            model=strong_member.model.model_id,
+            max_tokens=8192,
+            system=self.SYNTHESIZER_PROMPT,
+            messages=[{"role": "user", "content": synthesis_prompt}],
         )
+        texts = []
+        for block in response.content:
+            if hasattr(block, "text"):
+                texts.append(block.text)
+            elif hasattr(block, "thinking"):
+                texts.append(block.thinking)
+        return "\n".join(texts) if texts else "[empty synthesis]"
 
     async def discuss(
         self,

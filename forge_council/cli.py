@@ -28,15 +28,25 @@ def cli():
     pass
 
 
+def _parse_roles(role_strings: tuple[str, ...]) -> list[AgentRole]:
+    """Parse role strings, supporting comma-separated values."""
+    roles = []
+    for rs in role_strings:
+        for r in rs.split(","):
+            r = r.strip()
+            if r:
+                roles.append(AgentRole(r))
+    return roles
+
+
 @cli.command()
 @click.argument("topic", required=True)
 @click.option(
     "--roles",
     "-r",
     multiple=True,
-    type=click.Choice([r.value for r in AgentRole]),
-    default=[AgentRole.ARCHITECT, AgentRole.DEVELOPER, AgentRole.REVIEWER],
-    help="Council member roles (max 8).",
+    default=["SystemArchitect", "SoftwareDeveloper", "TheOpponent"],
+    help="Council member roles, comma-separated (e.g. 'SystemArchitect,SoftwareDeveloper,TheOpponent').",
 )
 @click.option("--rounds", "-n", default=3, help="Number of discussion rounds.")
 @click.option(
@@ -65,20 +75,21 @@ def discuss(
 
     Example:
         forge-council discuss "Should we split the monolith?"
-        forge-council discuss "How to handle ASR failures?" -r Architect Security Reviewer
-        forge-council discuss "Pick a caching strategy" -r Developer DevOps -n 2
+        forge-council discuss "How to handle ASR failures?" -r "SystemArchitect,SecurityArchitect"
+        forge-council discuss "Pick a caching strategy" -r "SoftwareDeveloper,DevOpsEngineer" -n 2
     """
-    if len(roles) > 8:
+    parsed_roles = _parse_roles(roles)
+    if len(parsed_roles) > 8:
         console.print("[red]Maximum 8 roles allowed per discussion.[/red]")
         sys.exit(1)
 
     engine = CouncilEngine()
 
-    role_enums = [AgentRole(r) for r in roles]
+    role_enums = parsed_roles
     session = engine.build_session(topic, role_enums)
 
     if not as_json:
-        _print_header(topic, roles, rounds, tier)
+        _print_header(topic, [r.value for r in parsed_roles], rounds, tier)
 
     try:
         session = asyncio.run(engine.discuss(session, rounds=rounds))
@@ -136,7 +147,7 @@ def _print_header(topic: str, roles: tuple[str, ...], rounds: int, tier: str):
             f"[bold cyan]Topic:[/bold cyan] {topic}\n"
             f"[bold]Members:[/bold] {', '.join(roles)}\n"
             f"[bold]Rounds:[/bold] {rounds} | [bold]Tier:[/bold] {tier}",
-            title="[bold]🏛️  ForgeCouncil[/bold]",
+            title="[bold]ForgeCouncil[/bold]",
             border_style="blue",
         )
     )

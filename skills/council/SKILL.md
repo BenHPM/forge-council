@@ -1,0 +1,82 @@
+---
+name: council
+version: 0.1.0
+description: " convene a multi-model technical council for architecture decisions, implementation discussions, and strategy debates. USE WHEN the user asks to discuss a technical topic, needs multiple perspectives on a design decision, wants to debate pros/cons of an approach, or explicitly mentions council/panel/experts/discussion."
+argument-hint: "[topic to discuss] [-r roles] [-n rounds] [-t fast|strong]"
+---
+
+# Council
+
+When the user asks for a multi-perspective technical discussion, run the ForgeCouncil CLI to convene a council of specialists.
+
+## When to Use
+
+- User asks to "discuss" or "debate" a technical topic
+- User mentions "council", "panel", "experts", "multiple perspectives"
+- Architecture decisions that benefit from cross-role input
+- Implementation strategy discussions
+- Any situation where a single perspective is insufficient
+
+## How to Invoke
+
+Run the forge-council CLI:
+
+```bash
+forge-council discuss "<topic>" [OPTIONS]
+```
+
+### Default Roles
+
+If the user does not specify roles, use this sensible default:
+- SystemArchitect — system design perspective
+- SoftwareDeveloper — implementation feasibility
+- TheOpponent — critical review, devil's advocate
+
+### Role Selection Guide
+
+| User Intent | Recommended Roles |
+|-------------|-------------------|
+| Architecture / design decision | SystemArchitect, SoftwareDeveloper, TheOpponent |
+| Security-sensitive change | SystemArchitect, SecurityArchitect, TheOpponent |
+| Implementation approach | SoftwareDeveloper, DevOpsEngineer, QaTester |
+| Product / feature decision | ProductManager, SoftwareDeveloper, TheOpponent |
+| Performance / scaling | SystemArchitect, DevOpsEngineer, TheOpponent |
+| Quick opinion (1 min) | SoftwareDeveloper only, --rounds 1 |
+| Deep analysis | SystemArchitect, SoftwareDeveloper, SecurityArchitect, TheOpponent, DevOpsEngineer, ProductManager |
+
+### Options
+
+| Flag | Values | Default | Description |
+|------|--------|---------|-------------|
+| `--rounds` / `-n` | 1-5 | 3 | Discussion rounds (1 = quick, 3 = standard) |
+| `--tier` / `-t` | fast, strong | fast | Model tier: fast=Sonnet, strong=Opus |
+| `--output` / `-o` | path | none | Save discussion report to file |
+| `--json` | flag | false | Output as JSON for programmatic use |
+
+### Examples
+
+```bash
+# Default: 3 roles, 3 rounds, fast tier
+forge-council discuss "Should we split the monolith?"
+
+# Architecture decision with all perspectives
+forge-council discuss "How to handle ASR failures?" -r SystemArchitect SecurityArchitect TheOpponent -n 2
+
+# Quick opinion
+forge-council discuss "Use Redis or Memcached?" -r SoftwareDeveloper -n 1
+
+# Deep analysis, strong model
+forge-council discuss "Database migration strategy" -r SystemArchitect SoftwareDeveloper SecurityArchitect DevOpsEngineer TheOpponent -n 3 -t strong
+
+# Save report
+forge-council discuss "Caching strategy" -o output/discussions/cache-strategy.md
+```
+
+## After the Discussion
+
+Present the results to the user:
+1. Show the synthesis (the final recommendation)
+2. Summarize key disagreements and trade-offs
+3. If the user asked a specific question, highlight the recommendation with confidence level
+
+Do NOT run the discussion in the background. Wait for the full output and present it directly.
