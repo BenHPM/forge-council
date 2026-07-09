@@ -53,6 +53,22 @@ If the user does not specify roles, use this sensible default:
 | `--output` / `-o` | path | none | Save discussion report to file |
 | `--json` | flag | false | Output as JSON for programmatic use |
 
+## Before Running
+
+**Always tell the user you are starting the council discussion before executing the CLI.** Say something like:
+
+> "正在启动多专家讨论，[N] 位专家将进行 [M] 轮评审..."
+
+This gives the user immediate visual feedback that the council was triggered — especially important in VS Code chat and Feishu where CLI execution is invisible.
+
+## Invocation
+
+When you run the CLI, pass `--triggered-by skill` to emit a machine-readable marker on stderr:
+
+```bash
+forge-council discuss "<topic>" --triggered-by skill
+```
+
 ### Examples
 
 ```bash

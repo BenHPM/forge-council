@@ -4,10 +4,21 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
+
+__all__ = [
+    "AgentRole",
+    "CouncilMember",
+    "DiscussionRound",
+    "DiscussionSession",
+    "Experience",
+    "ModelConfig",
+    "ModelTier",
+    "Provider",
+]
 
 
 class Provider(str, Enum):
@@ -73,3 +84,28 @@ class DiscussionSession(BaseModel):
     synthesis: str = ""
     created_at: datetime = Field(default_factory=datetime.now)
     mode: str = "standard"  # standard | autonomous | quick
+
+
+OutcomeType = Literal["confirmed", "rejected", "partial", "superseded", "unknown"]
+
+
+class Experience(BaseModel):
+    """A record of a council member's evaluation in a past discussion.
+
+    Tracks what a role argued, what position it took, and what happened
+    afterwards (filled in during calibration).
+    """
+
+    id: str = Field(default_factory=lambda: uuid4().hex[:8])
+    role: AgentRole
+    topic: str
+    topic_category: str = ""  # e.g. "security", "performance", "architecture"
+    position: str  # The member's stated position
+    reasoning_summary: str = ""  # 1-2 sentence summary of their key arguments
+    outcome: OutcomeType | None = None  # Filled during calibration
+    outcome_notes: str = ""  # What actually happened / why
+    session_id: str = ""
+    created_at: datetime = Field(default_factory=datetime.now)
+    calibrated_at: datetime | None = None
+
+    model_config = {"populate_by_name": True}

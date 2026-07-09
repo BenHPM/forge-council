@@ -1,0 +1,764 @@
+"""Comprehensive tests for ForgeCouncil — CLI, engine, models, store, config."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sqlite3
+import sys
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from click.testing import CliRunner
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from forge_council.cli import cli
+from forge_council.config import (
+    DEFAULT_MODELS,
+    DEFAULT_PROXY_URL,
+    get_defaults,
+    get_model,
+    get_proxy_url,
+    get_role_overrides,
+    load_config,
+)
+from forge_council.engine import CouncilEngine, ModelTier, _extract_response_text
+from forge_council.scanner import ScannerResult, _basic_scan, _parse_imports, scan_project
+from forge_council.models import (
+    AgentRole,
+    CouncilMember,
+    DiscussionRound,
+    DiscussionSession,
+    ModelConfig,
+    Provider,
+)
+from forge_council.store import DiscussionStore
+
+
+# ─── Helpers ──────────────────────────────────────────────────────────────────
+
+ALIASES: dict[str, AgentRole] = {
+    "Arch": AgentRole.ARCHITECT,
+    "Architect": AgentRole.ARCHITECT,
+    "Dev": AgentRole.DEVELOPER,
+    "Developer": AgentRole.DEVELOPER,
+    "Reviewer": AgentRole.REVIEWER,
+    "Security": AgentRole.SECURITY,
+    "DevOps": AgentRole.DEVOPS,
+    "Product": AgentRole.PRODUCT,
+    "Researcher": AgentRole.RESEARCHER,
+    "QA": AgentRole.QA,
+}
+
+
+def _make_session(topic: str, roles: list[str]) -> DiscussionSession:
+    engine = CouncilEngine()
+    role_enums = [ALIASES.get(r) or AgentRole(r) for r in roles]
+    return engine.build_session(topic, role_enums)
+
+
+# ─── CLI Tests ────────────────────────────────────────────────────────────────
+
+class TestCLI:
+    def setup_method(self):
+        self.runner = CliRunner()
+
+    def test_version(self):
+        result = self.runner.invoke(cli, ["--version"])
+        assert result.exit_code == 0
+        assert "0.4.0" in result.output
+
+    def test_discuss_default_roles(self):
+        """Default roles: SystemArchitect, SoftwareDeveloper, TheOpponent."""
+        with patch("forge_council.cli.CouncilEngine") as MockEngine, \
+             patch("forge_council.cli._run_discuss_with_progress") as mock_run:
+            mock_engine = MockEngine.return_value
+            mock_session = DiscussionSession(topic="test topic", members=[], mode="standard")
+            mock_engine.build_session.return_value = mock_session
+            mock_run.return_value = mock_session
+
+            result = self.runner.invoke(cli, ["discuss", "test topic", "--json"])
+            assert result.exit_code == 0
+            args = mock_engine.build_session.call_args
+            roles = [r.value for r in args[0][1]]
+            assert "SystemArchitect" in roles
+            assert "SoftwareDeveloper" in roles
+            assert "TheOpponent" in roles
+
+    def test_discuss_custom_roles(self):
+        """-r flag parses comma-separated roles."""
+        with patch("forge_council.cli.CouncilEngine") as MockEngine, \
+             patch("forge_council.cli._run_discuss_with_progress") as mock_run:
+            mock_engine = MockEngine.return_value
+            mock_session = DiscussionSession(topic="test", members=[], mode="standard")
+            mock_engine.build_session.return_value = mock_session
+            mock_run.return_value = mock_session
+
+            result = self.runner.invoke(cli, [
+                "discuss", "test",
+                "-r", "SecurityArchitect,DevOpsEngineer",
+                "--json",
+            ])
+            assert result.exit_code == 0
+            args = mock_engine.build_session.call_args
+            roles = [r.value for r in args[0][1]]
+            assert roles == ["SecurityArchitect", "DevOpsEngineer"]
+
+    def test_discuss_max_8_roles(self):
+        result = self.runner.invoke(cli, [
+            "discuss", "test",
+            "-r", "SystemArchitect,SoftwareDeveloper,SecurityArchitect,TheOpponent,DevOpsEngineer,ProductManager,WebResearcher,QaTester,CustomRole",
+            "--json",
+        ])
+        assert result.exit_code != 0
+
+    def test_discuss_rounds_option(self):
+        with patch("forge_council.cli.CouncilEngine") as MockEngine, \
+             patch("forge_council.cli._run_discuss_with_progress") as mock_run:
+            mock_engine = MockEngine.return_value
+            mock_session = DiscussionSession(topic="test", members=[], mode="standard")
+            mock_engine.build_session.return_value = mock_session
+            mock_run.return_value = mock_session
+
+            self.runner.invoke(cli, ["discuss", "test", "-n", "2", "--json"])
+            mock_run.assert_called_once()
+            call_args = mock_run.call_args
+            assert call_args[0][2] == 2  # rounds is 3rd positional arg
+
+    def test_discuss_tier_option(self):
+        """-t strong should pass ModelTier.STRONG to build_session."""
+        with patch("forge_council.cli.CouncilEngine") as MockEngine, \
+             patch("forge_council.cli._run_discuss_with_progress") as mock_run:
+            mock_engine = MockEngine.return_value
+            mock_session = DiscussionSession(topic="test", members=[], mode="standard")
+            mock_engine.build_session.return_value = mock_session
+            mock_run.return_value = mock_session
+
+            result = self.runner.invoke(cli, [
+                "discuss", "test", "-t", "strong", "--json"
+            ])
+            assert result.exit_code == 0
+            kwargs = mock_engine.build_session.call_args[1]
+            assert kwargs["default_tier"] == ModelTier.STRONG
+
+    def test_config_command(self):
+        result = self.runner.invoke(cli, ["config"])
+        assert result.exit_code == 0
+        assert "SystemArchitect" in result.output
+
+    def test_config_with_add(self):
+        result = self.runner.invoke(cli, ["config", "--add", "CustomRole"])
+        assert result.exit_code == 0
+        assert "CustomRole" in result.output
+
+    def test_scan_placeholder(self, tmp_path):
+        result = self.runner.invoke(cli, ["scan", str(tmp_path)])
+        assert result.exit_code == 0
+        assert "Scanning" in result.output
+
+    def test_triggered_by_flag_emits_marker(self):
+        """--triggered-by should emit FORGE_COUNCIL_TRIGGER= marker."""
+        with patch("forge_council.cli.CouncilEngine") as MockEngine, \
+             patch("forge_council.cli._run_discuss_with_progress") as mock_run:
+            mock_engine = MockEngine.return_value
+            mock_session = DiscussionSession(topic="test", members=[], mode="standard")
+            mock_engine.build_session.return_value = mock_session
+            mock_run.return_value = mock_session
+
+            result = self.runner.invoke(cli, [
+                "discuss", "test", "--triggered-by", "skill", "--json"
+            ])
+            assert result.exit_code == 0
+            assert "FORGE_COUNCIL_TRIGGER=skill" in result.output
+
+    def test_history_empty(self):
+        with patch("forge_council.cli._get_store") as mock_get:
+            mock_store = mock_get.return_value
+            mock_store.list_recent.return_value = []
+            result = self.runner.invoke(cli, ["history"])
+            assert result.exit_code == 0
+            assert "No discussions found" in result.output
+
+    def test_history_lists_recent(self):
+        with patch("forge_council.cli._get_store") as mock_get:
+            mock_store = mock_get.return_value
+            mock_store.list_recent.return_value = [
+                {"id": "abc123", "topic": "Test topic", "rounds_count": 3, "created_at": "2026-01-01T00:00:00"},
+            ]
+            result = self.runner.invoke(cli, ["history"])
+            assert result.exit_code == 0
+            assert "Test topic" in result.output
+
+    def test_history_show_by_id(self):
+        with patch("forge_council.cli._get_store") as mock_get:
+            mock_store = mock_get.return_value
+            mock_store.load.return_value = DiscussionSession(
+                topic="Found topic",
+                members=[],
+                mode="standard",
+                synthesis="Result",
+            )
+            result = self.runner.invoke(cli, ["history", "--id", "abc123"])
+            assert result.exit_code == 0
+            assert "Found topic" in result.output
+
+    def test_discuss_output_save(self, tmp_path):
+        with patch("forge_council.cli.CouncilEngine") as MockEngine, \
+             patch("forge_council.cli._run_discuss_with_progress") as mock_run:
+            mock_engine = MockEngine.return_value
+            mock_session = DiscussionSession(
+                topic="save test",
+                members=[CouncilMember(
+                    role=AgentRole.ARCHITECT,
+                    model=ModelConfig(model_id="claude-sonnet-4-6"),
+                    system_prompt="test",
+                )],
+                mode="standard",
+                synthesis="# Synthesis\n\nTest result.",
+            )
+            mock_engine.build_session.return_value = mock_session
+            mock_run.return_value = mock_session
+
+            out_file = tmp_path / "report.md"
+            result = self.runner.invoke(cli, [
+                "discuss", "save test",
+                "-r", "SystemArchitect",
+                "--json",
+                "--output", str(out_file),
+            ])
+            assert result.exit_code == 0
+            assert out_file.exists()
+            content = out_file.read_text(encoding="utf-8")
+            assert "save test" in content
+            assert "Synthesis" in content
+
+
+# ─── Models Tests ─────────────────────────────────────────────────────────────
+
+class TestModels:
+    def test_provider_values(self):
+        assert Provider.ANTHROPIC == "anthropic"
+        assert Provider.OPENAI == "openai"
+        assert Provider.GEMINI == "gemini"
+
+    def test_model_tier_values(self):
+        assert ModelTier.FAST == "fast"
+        assert ModelTier.STRONG == "strong"
+
+    def test_agent_role_values(self):
+        assert AgentRole.ARCHITECT == "SystemArchitect"
+        assert AgentRole.DEVELOPER == "SoftwareDeveloper"
+        assert AgentRole.REVIEWER == "TheOpponent"
+        assert AgentRole.SECURITY == "SecurityArchitect"
+        assert AgentRole.DEVOPS == "DevOpsEngineer"
+        assert AgentRole.PRODUCT == "ProductManager"
+        assert AgentRole.RESEARCHER == "WebResearcher"
+        assert AgentRole.QA == "QaTester"
+
+    def test_model_config_defaults(self):
+        config = ModelConfig(model_id="claude-sonnet-4-6")
+        assert config.model_id == "claude-sonnet-4-6"
+        assert config.provider == Provider.ANTHROPIC
+        assert config.base_url == "http://127.0.0.1:15721"
+        assert config.api_key is None
+
+    def test_model_config_custom(self):
+        config = ModelConfig(
+            model_id="gpt-4", provider=Provider.OPENAI,
+            base_url="http://localhost:8000", api_key="sk-test",
+        )
+        assert config.provider == Provider.OPENAI
+
+    def test_council_member_creation(self):
+        engine = CouncilEngine()
+        member = engine.create_member(AgentRole.ARCHITECT, ModelTier.FAST)
+        assert member.role == AgentRole.ARCHITECT
+        assert "System Architect" in member.system_prompt
+        assert len(member.id) == 8
+
+    def test_council_member_unique_ids(self):
+        engine = CouncilEngine()
+        m1 = engine.create_member(AgentRole.ARCHITECT)
+        m2 = engine.create_member(AgentRole.ARCHITECT)
+        assert m1.id != m2.id
+
+    def test_discussion_session_defaults(self):
+        engine = CouncilEngine()
+        session = engine.build_session("Test", [AgentRole.ARCHITECT, AgentRole.DEVELOPER])
+        assert session.topic == "Test"
+        assert len(session.members) == 2
+        assert session.mode == "standard"
+
+    def test_discussion_session_serialization(self):
+        engine = CouncilEngine()
+        session = engine.build_session("Serialization test", [AgentRole.ARCHITECT])
+        session.synthesis = "Test synthesis"
+        session.rounds.append(DiscussionRound(round_number=1, responses={"arch": "hello"}))
+
+        data = session.model_dump(mode="json")
+        json_str = json.dumps(data)
+        restored = DiscussionSession(**json.loads(json_str))
+        assert restored.topic == "Serialization test"
+        assert restored.synthesis == "Test synthesis"
+        assert len(restored.rounds) == 1
+
+    def test_discussion_round(self):
+        rnd = DiscussionRound(round_number=1, responses={"a": "b"})
+        assert rnd.round_number == 1
+
+    def test_all_roles_have_perspectives(self):
+        engine = CouncilEngine()
+        for role in AgentRole:
+            assert role in engine.ROLE_PERSPECTIVES
+            assert len(engine.ROLE_PERSPECTIVES[role]) > 10
+
+    def test_all_roles_have_prompts(self):
+        engine = CouncilEngine()
+        for role in AgentRole:
+            assert role in engine.ROLE_PROMPTS
+            assert "{perspective}" in engine.ROLE_PROMPTS[role]
+
+    def test_tier_model_mapping(self):
+        assert CouncilEngine.DEFAULT_MODELS[ModelTier.FAST] == "claude-sonnet-4-6"
+        assert CouncilEngine.DEFAULT_MODELS[ModelTier.STRONG] == "claude-opus-4-8"
+
+    def test_create_member_custom_perspective(self):
+        engine = CouncilEngine()
+        member = engine.create_member(AgentRole.ARCHITECT, perspective="Custom")
+        assert "Custom" in member.system_prompt
+
+    def test_strong_tier_uses_opus(self):
+        engine = CouncilEngine()
+        member = engine.create_member(AgentRole.DEVELOPER, ModelTier.STRONG)
+        assert member.model.model_id == "claude-opus-4-8"
+
+    def test_extract_response_text_from_text_block(self):
+        """_extract_response_text should extract text from response blocks."""
+        mock_block = MagicMock()
+        mock_block.text = "Hello world"
+        mock_response = MagicMock()
+        mock_response.content = [mock_block]
+        result = _extract_response_text(mock_response)
+        assert result == "Hello world"
+
+    def test_extract_response_text_from_thinking_block(self):
+        """_extract_response_text should handle thinking blocks (no .text attr)."""
+        class ThinkingBlock:
+            thinking = "Hidden reasoning"
+            # No .text attribute
+
+        mock_response = MagicMock()
+        mock_response.content = [ThinkingBlock()]
+        result = _extract_response_text(mock_response)
+        assert result == "Hidden reasoning"
+
+    def test_extract_response_text_empty(self):
+        """_extract_response_text returns '[empty response]' for empty content."""
+        mock_response = MagicMock()
+        mock_response.content = []
+        assert _extract_response_text(mock_response) == "[empty response]"
+
+
+# ─── Engine Tests ─────────────────────────────────────────────────────────────
+
+class TestEngine:
+    @pytest.fixture
+    def engine(self):
+        return CouncilEngine()
+
+    @pytest.mark.asyncio
+    async def test_discuss_runs_all_rounds(self, engine):
+        async def mock_call(member, prompt, max_tokens=4096):
+            return "Mock response from model."
+
+        engine._call_model = mock_call
+        session = engine.build_session("test", [AgentRole.ARCHITECT])
+        result = await engine.discuss(session, rounds=2)
+        assert len(result.rounds) == 2
+        assert result.synthesis != ""
+
+    @pytest.mark.asyncio
+    async def test_round_builds_context_from_previous(self, engine):
+        prompts_seen = []
+
+        async def tracking_call(member, prompt, max_tokens=4096):
+            prompts_seen.append(prompt)
+            return "Response"
+
+        engine._call_model = tracking_call
+        session = engine.build_session("test", [AgentRole.ARCHITECT])
+        member_id = session.members[0].id
+        session.rounds.append(DiscussionRound(round_number=1, responses={member_id: "R1"}))
+        await engine._round(session, 2)
+
+        assert len(prompts_seen) == 1
+        assert "Previous discussion" in prompts_seen[0]
+        assert "R1" in prompts_seen[0]
+
+    @pytest.mark.asyncio
+    async def test_round_error_handling(self, engine):
+        async def failing_call(member, prompt, max_tokens=4096):
+            raise RuntimeError("API timeout")
+
+        engine._call_model = failing_call
+        session = engine.build_session("test", [AgentRole.ARCHITECT])
+        rnd = await engine._round(session, 1)
+
+        assert len(rnd.responses) == 1
+        for response in rnd.responses.values():
+            assert "[ERROR:" in response
+
+    @pytest.mark.asyncio
+    async def test_retry_on_timeout(self, engine):
+        """Engine should retry after a timeout, then succeed."""
+        call_count = 0
+
+        async def flaky_create(*args, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            if call_count < 3:
+                raise asyncio.TimeoutError("timeout")
+            mock_resp = MagicMock()
+            mock_resp.content = [MagicMock(text="OK")]
+            return mock_resp
+
+        engine._call_model = CouncilEngine._call_model.__get__(engine, CouncilEngine)
+        engine.max_retries = 3
+        engine.timeout = 0.01
+        with patch.object(engine.client.messages, "create", side_effect=flaky_create):
+            result = await engine._call_model(
+                CouncilMember(
+                    role=AgentRole.ARCHITECT,
+                    model=ModelConfig(model_id="claude-sonnet-4-6"),
+                    system_prompt="test",
+                ),
+                "prompt",
+            )
+        assert result == "OK"
+
+    @pytest.mark.asyncio
+    async def test_retry_exhausted(self, engine):
+        """After max retries, the last error should propagate."""
+        async def always_fail(*args, **kwargs):
+            raise asyncio.TimeoutError("always fails")
+
+        engine._call_model = CouncilEngine._call_model.__get__(engine, CouncilEngine)
+        engine.max_retries = 1
+        engine.timeout = 0.01
+        with patch.object(engine.client.messages, "create", side_effect=always_fail):
+            with pytest.raises((TimeoutError, asyncio.TimeoutError)):
+                await engine._call_model(
+                    CouncilMember(
+                        role=AgentRole.ARCHITECT,
+                        model=ModelConfig(model_id="claude-sonnet-4-6"),
+                        system_prompt="test",
+                    ),
+                    "prompt",
+                )
+
+    @pytest.mark.asyncio
+    async def test_discuss_propagates_member_error(self, engine):
+        async def fail(member, prompt, max_tokens=4096):
+            raise RuntimeError("API down")
+
+        engine._call_model = fail
+        session = engine.build_session("test", [AgentRole.ARCHITECT])
+        rnd = await engine._round(session, 1)
+        assert all("[ERROR:" in v for v in rnd.responses.values())
+
+
+# ─── Store Tests ──────────────────────────────────────────────────────────────
+
+class TestStore:
+    def test_init_creates_db(self, tmp_path):
+        store = DiscussionStore(db_path=tmp_path / "test.db")
+        assert store.db_path.exists()
+
+    def test_init_creates_parent_dirs(self, tmp_path):
+        db_path = tmp_path / "nested" / "dirs" / "test.db"
+        store = DiscussionStore(db_path=db_path)
+        assert db_path.exists()
+
+    def test_save_creates_markdown(self, tmp_path):
+        store = DiscussionStore(db_path=tmp_path / "test.db")
+        session = _make_session("Markdown test", ["Reviewer"])
+        session.rounds.append(DiscussionRound(round_number=1, responses={"mock": "review content"}))
+        session.synthesis = "Final verdict: approved"
+
+        md_path = store.save(session)
+        content = Path(md_path).read_text(encoding="utf-8")
+        assert "# Markdown test" in content
+        assert "## Round 1" in content
+        assert "## Synthesis" in content
+        assert "Final verdict: approved" in content
+
+    def test_save_handles_unicode(self, tmp_path):
+        store = DiscussionStore(db_path=tmp_path / "test.db")
+        session = _make_session("Unicode test: 策略引擎", ["SystemArchitect"])
+        session.synthesis = "结论：✅ 通过 — 需要重构"
+        md_path = store.save(session)
+        content = Path(md_path).read_text(encoding="utf-8")
+        assert "策略引擎" in content
+        assert "✅" in content
+
+    def test_save_multiple_rounds(self, tmp_path):
+        store = DiscussionStore(db_path=tmp_path / "test.db")
+        session = _make_session("Multi-round", ["Arch", "Dev"])
+        session.rounds.append(DiscussionRound(round_number=1, responses={"a": "R1"}))
+        session.rounds.append(DiscussionRound(round_number=2, responses={"a": "R2"}))
+        session.synthesis = "Final"
+        store.save(session)
+
+        recent = store.list_recent()
+        assert len(recent) == 1
+        assert recent[0]["rounds_count"] == 2
+
+    def test_list_recent_empty(self, tmp_path):
+        store = DiscussionStore(db_path=tmp_path / "empty.db")
+        assert store.list_recent() == []
+
+    def test_list_recent_ordering(self, tmp_path):
+        store = DiscussionStore(db_path=tmp_path / "test.db")
+        for i in range(3):
+            session = _make_session(f"Topic {i}", ["Arch"])
+            store.save(session)
+        recent = store.list_recent(limit=2)
+        assert len(recent) == 2
+
+    def test_stats_empty(self, tmp_path):
+        store = DiscussionStore(db_path=tmp_path / "empty.db")
+        stats = store.stats()
+        assert stats["total"] == 0
+        assert stats["today"] == 0
+
+    def test_stats_with_data(self, tmp_path):
+        store = DiscussionStore(db_path=tmp_path / "test.db")
+        session = _make_session("Stats test", ["Arch"])
+        store.save(session)
+        stats = store.stats()
+        assert stats["total"] == 1
+        assert stats["today"] == 1
+
+    def test_save_overwrite_existing(self, tmp_path):
+        store = DiscussionStore(db_path=tmp_path / "test.db")
+        session = _make_session("Original", ["Arch"])
+        session.synthesis = "Original"
+        store.save(session)
+
+        session.synthesis = "Updated"
+        store.save(session)
+        recent = store.list_recent()
+        assert len(recent) == 1
+
+    def test_db_has_correct_schema(self, tmp_path):
+        store = DiscussionStore(db_path=tmp_path / "test.db")
+        with sqlite3.connect(store.db_path) as conn:
+            tables = conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            names = [t[0] for t in tables]
+            assert "discussions" in names
+            assert "discussion_rounds" in names
+
+
+# ─── Store Load Tests ─────────────────────────────────────────────────────────
+
+class TestStoreLoad:
+    def test_load_existing_session(self, tmp_path):
+        store = DiscussionStore(db_path=tmp_path / "test.db")
+        session = _make_session("Load test", ["Reviewer"])
+        session.rounds.append(DiscussionRound(round_number=1, responses={"r": "resp"}))
+        session.synthesis = "Loaded"
+        store.save(session)
+
+        loaded = store.load(session.id)
+        assert loaded is not None
+        assert loaded.topic == "Load test"
+        assert loaded.synthesis == "Loaded"
+        assert len(loaded.rounds) == 1
+        assert loaded.rounds[0].responses["r"] == "resp"
+
+    def test_load_missing_session(self, tmp_path):
+        store = DiscussionStore(db_path=tmp_path / "test.db")
+        assert store.load("nonexistent-id") is None
+
+    def test_load_round_trip(self, tmp_path):
+        store = DiscussionStore(db_path=tmp_path / "test.db")
+        original = _make_session("Round trip", ["Reviewer", "Architect"])
+        original.rounds.append(DiscussionRound(round_number=1, responses={"a": "b"}))
+        original.synthesis = "Round trip result"
+        store.save(original)
+
+        loaded = store.load(original.id)
+        assert loaded.topic == original.topic
+        assert loaded.mode == original.mode
+        assert len(loaded.members) == len(original.members)
+        assert loaded.synthesis == original.synthesis
+        assert len(loaded.rounds) == 1
+
+
+# ─── Config Tests ─────────────────────────────────────────────────────────────
+
+class TestConfig:
+    def test_default_models(self):
+        assert "fast" in DEFAULT_MODELS
+        assert "strong" in DEFAULT_MODELS
+
+    def test_default_proxy_url(self):
+        assert DEFAULT_PROXY_URL == "http://127.0.0.1:15721"
+
+    def test_get_model_fast(self):
+        assert get_model("fast") == "claude-sonnet-4-6"
+
+    def test_get_model_strong(self):
+        assert get_model("strong") == "claude-opus-4-8"
+
+    def test_get_model_unknown_fallback(self):
+        assert get_model("unknown") == "claude-sonnet-4-6"
+
+    def test_get_proxy_url(self):
+        assert get_proxy_url() == "http://127.0.0.1:15721"
+
+    def test_load_config_no_file(self):
+        with patch("forge_council.config.CONFIG_PATH") as mock_path:
+            mock_path.exists.return_value = False
+            assert load_config() == {}
+
+    def test_load_config_with_file(self, tmp_path):
+        config_file = tmp_path / "config.yaml"
+        config_file.write_text("proxy_url: http://custom:8080\n", encoding="utf-8")
+        with patch("forge_council.config.CONFIG_PATH", config_file):
+            result = load_config()
+            assert result["proxy_url"] == "http://custom:8080"
+
+    def test_get_model_from_config(self, tmp_path):
+        config_file = tmp_path / "config.yaml"
+        config_file.write_text("models:\n  fast: custom-model\n", encoding="utf-8")
+        with patch("forge_council.config.CONFIG_PATH", config_file):
+            assert get_model("fast") == "custom-model"
+
+
+# ─── Config Defaults Tests ────────────────────────────────────────────────────
+
+class TestPublicAPI:
+    """Verify the public API surface — everything in __all__ is importable."""
+
+    def test_all_exports_importable(self):
+        """Every name in forge_council.__all__ should be importable."""
+        import forge_council as fc
+
+        for name in fc.__all__:
+            assert hasattr(fc, name), f"Public API missing: {name}"
+
+    def test_version_accessible(self):
+        from forge_council import __version__
+        assert __version__ == "0.4.0"
+        parts = __version__.split(".")
+        assert len(parts) == 3  # semver format
+
+    def test_engine_importable(self):
+        from forge_council import CouncilEngine
+        engine = CouncilEngine()
+        assert engine is not None
+
+    def test_models_importable(self):
+        from forge_council import (
+            AgentRole, ModelTier, Provider,
+            CouncilMember, DiscussionSession, DiscussionRound, ModelConfig,
+        )
+        assert AgentRole.ARCHITECT == "SystemArchitect"
+        assert ModelTier.FAST == "fast"
+        assert Provider.ANTHROPIC == "anthropic"
+
+    def test_store_importable(self):
+        from forge_council import DiscussionStore
+        store = DiscussionStore
+        assert store is not None
+
+    def test_library_usage_workflow(self):
+        """End-to-end: build session → discuss → get synthesis."""
+        import asyncio
+        from forge_council import CouncilEngine, AgentRole, ModelTier
+
+        engine = CouncilEngine()
+        session = engine.build_session(
+            "Library test topic",
+            [AgentRole.ARCHITECT, AgentRole.DEVELOPER],
+            default_tier=ModelTier.FAST,
+        )
+
+        async def run():
+            return await engine.discuss(session, rounds=1)
+
+        result = asyncio.run(run())
+        assert result.topic == "Library test topic"
+        assert len(result.rounds) == 1
+        assert result.synthesis != ""
+
+
+class TestConfigDefaults:
+    def test_get_role_overrides_empty(self):
+        assert get_role_overrides() == {}
+
+    def test_get_defaults_values(self):
+        defaults = get_defaults()
+        assert defaults["default_rounds"] == 3
+        assert defaults["default_max_members"] == 8
+        assert defaults["save_reports"] is True
+
+    def test_env_var_overrides_proxy(self, monkeypatch):
+        monkeypatch.setenv("FORGE_COUNCIL_PROXY_URL", "http://custom:9999")
+        assert get_proxy_url({}) == "http://custom:9999"
+
+
+# ─── Edge Case Tests ──────────────────────────────────────────────────────────
+
+class TestEdgeCases:
+    def test_empty_topic(self):
+        engine = CouncilEngine()
+        session = engine.build_session("", [AgentRole.ARCHITECT])
+        assert session.topic == ""
+
+    def test_single_role(self):
+        engine = CouncilEngine()
+        session = engine.build_session("test", [AgentRole.ARCHITECT])
+        assert len(session.members) == 1
+
+    def test_max_roles(self):
+        engine = CouncilEngine()
+        session = engine.build_session("test", list(AgentRole))
+        assert len(session.members) == len(AgentRole)
+
+    def test_special_chars_in_topic(self):
+        engine = CouncilEngine()
+        topic = "How to handle <script> & 'quotes'?"
+        session = engine.build_session(topic, [AgentRole.ARCHITECT])
+        assert session.topic == topic
+
+    def test_markdown_safe_topic_filename(self, tmp_path):
+        store = DiscussionStore(db_path=tmp_path / "test.db")
+        session = _make_session("test: <html> & stuff | here", ["Arch"])
+        md_path = store.save(session)
+        assert "<" not in Path(md_path).name
+        assert ">" not in Path(md_path).name
+        assert "|" not in Path(md_path).name
+
+    def test_round_with_no_previous(self):
+        import asyncio
+
+        async def run():
+            engine = CouncilEngine()
+            session = engine.build_session("test", [AgentRole.ARCHITECT])
+            prompts = []
+
+            async def track_call(member, prompt, max_tokens=4096):
+                prompts.append(prompt)
+                return "response"
+
+            engine._call_model = track_call
+            await engine._round(session, 1)
+            assert len(prompts) == 1
+            assert "Previous discussion" not in prompts[0]
+
+        asyncio.run(run())
+

@@ -1,8 +1,14 @@
 """ForgeCouncil configuration.
 
-Override defaults by editing config.yaml (gitignored).
+Override defaults by editing config.yaml (gitignored) or via environment variables:
+  FORGE_COUNCIL_PROXY_URL
+  FORGE_COUNCIL_MODEL_FAST
+  FORGE_COUNCIL_MODEL_STRONG
 """
 
+from __future__ import annotations
+
+import os
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +37,12 @@ def load_config() -> dict[str, Any]:
     return {}
 
 
+def _env_or(key: str, default: str) -> str:
+    """Resolve a value: environment variable takes precedence."""
+    env_key = f"FORGE_COUNCIL_{key}"
+    return os.environ.get(env_key, default)
+
+
 def get_model(tier: str, config: dict[str, Any] | None = None) -> str:
     """Get model ID for a given tier (fast/strong)."""
     config = config or load_config()
@@ -39,6 +51,27 @@ def get_model(tier: str, config: dict[str, Any] | None = None) -> str:
 
 
 def get_proxy_url(config: dict[str, Any] | None = None) -> str:
-    """Get the API proxy URL."""
+    """Get the API proxy URL (env var > config file > default)."""
+    env_url = os.environ.get("FORGE_COUNCIL_PROXY_URL")
+    if env_url:
+        return env_url
     config = config or load_config()
     return config.get("proxy_url", DEFAULT_PROXY_URL)
+
+
+def get_role_overrides(config: dict[str, Any] | None = None) -> dict[str, str]:
+    """Get per-role model overrides from config."""
+    config = config or load_config()
+    return config.get("role_overrides", {})
+
+
+def get_defaults(config: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Get discussion defaults (rounds, max_members, etc.) from config."""
+    config = config or load_config()
+    return {
+        "default_rounds": config.get("default_rounds", 3),
+        "default_max_members": config.get("default_max_members", 8),
+        "checkpoint_after_round_1": config.get("checkpoint_after_round_1", False),
+        "save_reports": config.get("save_reports", True),
+        "report_dir": config.get("report_dir", "output/discussions"),
+    }

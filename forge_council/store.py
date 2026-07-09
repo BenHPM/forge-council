@@ -8,7 +8,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from forge_council.models import DiscussionSession
+from forge_council.models import CouncilMember, DiscussionRound, DiscussionSession
+
+__all__ = ["DiscussionStore"]
 
 
 class DiscussionStore:
@@ -122,7 +124,7 @@ class DiscussionStore:
         return path
 
     def load(self, discussion_id: str) -> DiscussionSession | None:
-        """Load a discussion by ID."""
+        """Load a discussion by ID from SQLite + Markdown."""
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             row = conn.execute(
@@ -131,9 +133,35 @@ class DiscussionStore:
             if not row:
                 return None
 
-            # TODO: Properly reconstruct DiscussionSession from DB
-            # For now, return None (Phase 2 implementation)
-            raise NotImplementedError("Load not yet implemented — use save for now")
+            members_data = json.loads(row["members"])
+            members = [
+                CouncilMember(**m) for m in members_data
+            ]
+
+            # Load rounds
+            round_rows = conn.execute(
+                "SELECT round_number, member_responses FROM discussion_rounds "
+                "WHERE discussion_id = ? ORDER BY round_number",
+                (discussion_id,),
+            ).fetchall()
+
+            rounds = [
+                DiscussionRound(
+                    round_number=r["round_number"],
+                    responses=json.loads(r["member_responses"]),
+                )
+                for r in round_rows
+            ]
+
+            return DiscussionSession(
+                id=row["id"],
+                topic=row["topic"],
+                mode=row["mode"],
+                members=members,
+                rounds=rounds,
+                synthesis=row["synthesis"],
+                created_at=datetime.fromisoformat(row["created_at"]),
+            )
 
     def list_recent(self, limit: int = 10) -> list[dict[str, Any]]:
         """List recent discussions."""
