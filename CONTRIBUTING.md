@@ -1,57 +1,57 @@
-# Contributing
+# 贡献指南
 
-## Getting Started
+## 快速开始
 
 ```sh
-git clone https://github.com/N4M3Z/forge-council.git
+git clone https://github.com/你的用户名/forge-council.git
 cd forge-council
 make install
 ```
 
-Prerequisites:
+前置条件：
 
-- `forge` CLI on PATH (install from [forge-cli](https://github.com/N4M3Z/forge-cli))
-- `shellcheck` for shell linting
-- At least one AI provider CLI (Claude Code, Gemini CLI, Codex, or OpenCode)
+- `forge` CLI 已加入 PATH（从 [forge-cli](https://github.com/你的用户名/forge-cli) 安装）
+- `shellcheck` 用于 shell 代码检查
+- 至少一个 AI 提供商的 CLI（Claude Code、Gemini CLI、Codex 或 OpenCode）
 
-## Modification Workflows
+## 修改工作流程
 
-### Adding a new agent
+### 添加新代理
 
-1. Create `agents/YourAgent.md` with frontmatter (name, description, version) and structured body (Role, Expertise, Instructions, Output Format, Constraints).
-2. Add deployment config to `defaults.yaml` under `agents:` (model tier, tools).
-3. If joining a council, list the agent in the corresponding `skills/*/SKILL.md` roster.
-4. Preview: `forge assemble` (writes to `build/`, does not deploy).
-5. Commit: `feat: add YourAgent for [domain]`.
+1. 创建 `agents/YourAgent.md`，包含 frontmatter（name、description、version）和结构化正文（Role、Expertise、Instructions、Output Format、Constraints）。
+2. 在 `defaults.yaml` 的 `agents:` 下添加部署配置（模型层级、工具）。
+3. 如果参与 council，在对应的 `skills/*/SKILL.md` 名单中列出该代理。
+4. 预览：`forge assemble`（写入 `build/`，不进行部署）。
+5. 提交：`feat: add YourAgent for [domain]`。
 
-### Modifying a skill
+### 修改技能
 
-1. Edit `skills/SkillName/SKILL.md`.
-2. Keep numbered step structure intact -- moderators follow the steps verbatim.
-3. Test with a council invocation in a real session.
-4. Commit: `feat: improve [skill] debate flow`.
+1. 编辑 `skills/SkillName/SKILL.md`。
+2. 保留编号步骤结构 —— 主持人会严格按照步骤执行。
+3. 在真实会话中通过 council 调用进行测试。
+4. 提交：`feat: improve [skill] debate flow`。
 
-### Updating models or tools
+### 更新模型或工具
 
-1. Edit `defaults.yaml` under `agents:` (or `config.yaml` for local overrides).
-2. Re-run `make install`.
-3. Restart your session for changes to load.
+1. 编辑 `defaults.yaml` 中的 `agents:` 部分（或 `config.yaml` 进行本地覆盖）。
+2. 重新运行 `make install`。
+3. 重启会话以加载更改。
 
-## Conventions
+## 约定规范
 
-See [CLAUDE.md](CLAUDE.md) and [AGENTS.md](AGENTS.md) for the full project conventions.
+完整的项目约定请参阅 [CLAUDE.md](CLAUDE.md) 和 [AGENTS.md](AGENTS.md)。
 
 ## Git
 
-Conventional Commits: `type: description`. Lowercase, no trailing period, no scope.
+约定式提交：`type: description`。小写，末尾不加句号，不加 scope。
 
-Types: `feat`, `fix`, `docs`, `chore`, `refactor`, `test`.
+类型：`feat`、`fix`、`docs`、`chore`、`refactor`、`test`。
 
-## Pull Requests
+## 拉取请求
 
-1. Fork and create a branch.
-2. Make changes following the conventions above.
-3. Run `make validate` and verify it passes.
-4. Open a PR against `main`.
+1. Fork 并创建分支。
+2. 按照上述约定进行更改。
+3. 运行 `make validate` 并确认通过。
+4. 向 `main` 分支发起 PR。
 
-CI runs validation on every PR. The `main` branch requires passing CI before merge.
+CI 会在每次 PR 时运行验证。`main` 分支在合并前必须通过 CI。

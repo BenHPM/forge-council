@@ -2,9 +2,9 @@
 set -euo pipefail
 
 # forge module pre-commit hook
-# Canonical source: https://github.com/N4M3Z/forge-cli/blob/main/templates/init/.githooks/pre-commit
+# Canonical source: https://github.com/[替换为你的 GitHub 用户名]/forge-cli/blob/main/templates/init/.githooks/pre-commit
 
-SCRIPT_URL="https://raw.githubusercontent.com/N4M3Z/forge-cli/main/scripts/validate.sh"
+SCRIPT_URL="https://raw.githubusercontent.com/[替换为你的 GitHub 用户名]/forge-cli/main/scripts/validate.sh"
 SCRIPT_SHA="62cdb4b53f6eb503db919dd2c0f484ec8b38fc2dd943a4e339a5e59b6a9720fa"
 
 if command -v prek >/dev/null 2>&1; then

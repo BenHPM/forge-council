@@ -6,7 +6,7 @@ set -euo pipefail
 # resolves from any working directory):
 #   jj config set --repo aliases.push '["util","exec","--","bash","<repo>/.githooks/jj-push"]'
 # Runs the same pre-push gate as git's pre-push hook, then hands off to jj git push.
-# Canonical source: https://github.com/N4M3Z/forge-cli/blob/main/templates/init/.githooks/jj-push
+# Canonical source: https://github.com/[替换为你的 GitHub 用户名]/forge-cli/blob/main/templates/init/.githooks/jj-push
 
 # cd to the repo root so prek finds .pre-commit-config.yaml regardless of cwd.
 cd "$(jj workspace root 2>/dev/null || git rev-parse --show-toplevel 2>/dev/null || dirname "$0")"

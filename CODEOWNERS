@@ -1,9 +1,9 @@
 # Default owner for everything
-* @N4M3Z
+* @[替换为你的 GitHub 用户名]
 
 # Infrastructure
-agents/    @N4M3Z
-skills/    @N4M3Z
-rules/     @N4M3Z
-.github/   @N4M3Z
-.githooks/ @N4M3Z
+agents/    @[替换为你的 GitHub 用户名]
+skills/    @[替换为你的 GitHub 用户名]
+rules/     @[替换为你的 GitHub 用户名]
+.github/   @[替换为你的 GitHub 用户名]
+.githooks/ @[替换为你的 GitHub 用户名]

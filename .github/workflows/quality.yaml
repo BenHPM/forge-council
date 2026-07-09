@@ -17,7 +17,7 @@ jobs:
                   python-version: "3.12"
 
             - name: Setup forge
-              uses: N4M3Z/forge-cli/.github/actions/setup-forge@main
+              uses: [替换为你的 GitHub 用户名]/forge-cli/.github/actions/setup-forge@main
 
             - name: Install tools
               run: |
