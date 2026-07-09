@@ -1,0 +1,30 @@
+# ForgeCouncil Configuration
+# Copy this file to config.yaml and customize for your setup.
+
+# API proxy endpoint (cc-switch local proxy)
+proxy_url: "http://127.0.0.1:15721"
+
+# Model mapping (fast = cheap/fast, strong = capable/expensive)
+models:
+  fast: "claude-sonnet-4-6"
+  strong: "claude-opus-4-8"
+
+# Optional: override specific roles with different models
+# role_overrides:
+#   SystemArchitect: "claude-opus-4-8"
+#   TheOpponent: "claude-fable-5"
+
+# Discussion defaults
+default_rounds: 3
+default_max_members: 8
+checkpoint_after_round_1: false
+
+# Output
+save_reports: true
+report_dir: "output/discussions"
+
+# Scanner (future)
+# scanner:
+#   python_tool: "tach"
+#   js_tool: "dependency-cruiser"
+#   git_tool: "code-maat"

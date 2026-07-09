@@ -16,3 +16,26 @@ dist/
 
 # OS
 .DS_Store
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.venv/
+venv/
+env/
+*.egg-info/
+dist/
+build/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# ForgeCouncil output
+config.yaml
+output/
+discussions/
