@@ -1,0 +1,163 @@
+"""Persistence layer for ForgeCouncil — save/load discussion sessions."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from forge_council.models import DiscussionSession
+
+
+class DiscussionStore:
+    """Store discussion sessions to SQLite + Markdown."""
+
+    def __init__(self, db_path: str | Path = "output/discussions/forge_council.db"):
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_db()
+
+    def _init_db(self):
+        """Create tables if they don't exist."""
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS discussions (
+                    id TEXT PRIMARY KEY,
+                    topic TEXT NOT NULL,
+                    mode TEXT DEFAULT 'standard',
+                    members TEXT NOT NULL,
+                    rounds_count INTEGER,
+                    synthesis TEXT,
+                    created_at TEXT,
+                    saved_at TEXT DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS discussion_rounds (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    discussion_id TEXT NOT NULL,
+                    round_number INTEGER NOT NULL,
+                    member_responses TEXT NOT NULL,
+                    FOREIGN KEY (discussion_id) REFERENCES discussions(id)
+                )
+            """)
+            conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_discussions_created
+                ON discussions(created_at)
+            """)
+            conn.commit()
+
+    def save(self, session: DiscussionSession) -> str:
+        """Save a discussion session. Returns the file path."""
+        # Save to SQLite
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                """INSERT OR REPLACE INTO discussions
+                   (id, topic, mode, members, rounds_count, synthesis, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    session.id,
+                    session.topic,
+                    session.mode,
+                    json.dumps([m.model_dump() for m in session.members]),
+                    len(session.rounds),
+                    session.synthesis,
+                    session.created_at.isoformat(),
+                ),
+            )
+            # Save rounds
+            conn.execute("DELETE FROM discussion_rounds WHERE discussion_id = ?", (session.id,))
+            for rnd in session.rounds:
+                conn.execute(
+                    "INSERT INTO discussion_rounds (discussion_id, round_number, member_responses) VALUES (?, ?, ?)",
+                    (session.id, rnd.round_number, json.dumps(rnd.responses)),
+                )
+            conn.commit()
+
+        # Save to Markdown
+        md_path = self._save_markdown(session)
+        return str(md_path)
+
+    def _save_markdown(self, session: DiscussionSession) -> Path:
+        """Save discussion as a readable Markdown file."""
+        output_dir = self.db_path.parent / "sessions"
+        output_dir.mkdir(parents=True, exist_ok=True)
+
+        date_str = session.created_at.strftime("%Y-%m-%d")
+        safe_topic = "".join(c if c.isalnum() or c in " -_" else "" for c in session.topic)[:50]
+        filename = f"{date_str}_{safe_topic}_{session.id}.md"
+
+        lines = [
+            f"# {session.topic}",
+            "",
+            f"- **ID:** {session.id}",
+            f"- **Date:** {session.created_at.isoformat()}",
+            f"- **Mode:** {session.mode}",
+            f"- **Rounds:** {len(session.rounds)}",
+            f"- **Members:** {', '.join(m.role.value for m in session.members)}",
+            "",
+            "---",
+            "",
+        ]
+
+        for i, rnd in enumerate(session.rounds, 1):
+            lines.append(f"## Round {i}")
+            lines.append("")
+            for member in session.members:
+                response = rnd.responses.get(member.id, "")
+                lines.append(f"### [{member.role.value}]")
+                lines.append("")
+                lines.append(response)
+                lines.append("")
+
+        lines.append("## Synthesis")
+        lines.append("")
+        lines.append(session.synthesis)
+        lines.append("")
+
+        path = output_dir / filename
+        path.write_text("\n".join(lines), encoding="utf-8")
+        return path
+
+    def load(self, discussion_id: str) -> DiscussionSession | None:
+        """Load a discussion by ID."""
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT * FROM discussions WHERE id = ?", (discussion_id,)
+            ).fetchone()
+            if not row:
+                return None
+
+            # TODO: Properly reconstruct DiscussionSession from DB
+            # For now, return None (Phase 2 implementation)
+            raise NotImplementedError("Load not yet implemented — use save for now")
+
+    def list_recent(self, limit: int = 10) -> list[dict[str, Any]]:
+        """List recent discussions."""
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT id, topic, mode, rounds_count, created_at FROM discussions ORDER BY created_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def stats(self) -> dict[str, Any]:
+        """Get discussion statistics."""
+        with sqlite3.connect(self.db_path) as conn:
+            total = conn.execute("SELECT COUNT(*) FROM discussions").fetchone()[0]
+            by_mode = conn.execute(
+                "SELECT mode, COUNT(*) FROM discussions GROUP BY mode"
+            ).fetchall()
+            recent = conn.execute(
+                "SELECT COUNT(*) FROM discussions WHERE created_at > ?",
+                (datetime.now().isoformat()[:10],),
+            ).fetchone()[0]
+            return {
+                "total": total,
+                "by_mode": dict(by_mode),
+                "today": recent,
+            }
