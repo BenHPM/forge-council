@@ -182,13 +182,14 @@ class ProgressDisplay:
 
 
 def _print_header(topic: str, members: Sequence[str], rounds: int, tier: str):
+    member_count = len(members)
     console.print()
     console.print(
         Panel(
-            f"[bold cyan]Topic:[/bold cyan] {topic}\n"
-            f"[bold]Members:[/bold] {', '.join(members)}\n"
-            f"[bold]Rounds:[/bold] {rounds} | [bold]Tier:[/bold] {tier}",
-            title="[bold]ForgeCouncil[/bold]",
+            f"[bold]Topic:[/bold] {topic}\n"
+            f"[bold cyan]Experts:[/bold cyan] {member_count} — {', '.join(members)}\n"
+            f"[bold]Rounds:[/bold] {rounds}  [bold]Tier:[/bold] {tier}",
+            title=f"[bold]ForgeCouncil[/bold]  [dim]{member_count} experts, {rounds} rounds[/dim]",
             border_style="blue",
         )
     )
@@ -198,6 +199,18 @@ def _print_header(topic: str, members: Sequence[str], rounds: int, tier: str):
 def _print_results(session: DiscussionSession):
     if sys.stdout.encoding and sys.stdout.encoding.upper() not in ("UTF-8", "UTF8"):
         sys.stdout.reconfigure(encoding="utf-8")
+
+    member_count = len(session.members)
+    round_count = len(session.rounds)
+
+    # Summary banner
+    console.print(
+        f"[bold dim]────────────────────────────────────────────[/bold dim]\n"
+        f"[bold]{member_count}[/bold] experts  ·  [bold]{round_count}[/bold] rounds  ·  "
+        f"{', '.join(m.role.value for m in session.members)}\n"
+        f"[bold dim]────────────────────────────────────────────[/bold dim]\n"
+    )
+
     for i, round_data in enumerate(session.rounds, 1):
         console.print(f"[bold yellow]━━━ Round {i} ━━━[/bold yellow]")
         for member in session.members:
@@ -227,13 +240,16 @@ def _print_results(session: DiscussionSession):
 
 def _save_report(session: DiscussionSession, path: Path):
     """Save discussion as a markdown report."""
+    member_count = len(session.members)
+    round_count = len(session.rounds)
     lines = [
         f"# ForgeCouncil Discussion Report",
         f"",
         f"**Topic:** {session.topic}",
         f"**Date:** {session.created_at.isoformat()}",
         f"**Mode:** {session.mode}",
-        f"**Members:** {', '.join(m.role.value for m in session.members)}",
+        f"",
+        f"> **{member_count} experts · {round_count} rounds** — {', '.join(m.role.value for m in session.members)}",
         f"",
         f"---",
         f"",
@@ -259,7 +275,15 @@ def _save_report(session: DiscussionSession, path: Path):
 
 
 def _print_json(session: DiscussionSession):
+    member_count = len(session.members)
+    round_count = len(session.rounds)
     data: dict[str, Any] = {
+        "summary": {
+            "experts": member_count,
+            "rounds": round_count,
+            "roles": [m.role.value for m in session.members],
+            "description": f"{member_count} experts, {round_count} rounds",
+        },
         "id": session.id,
         "topic": session.topic,
         "mode": session.mode,
@@ -341,20 +365,32 @@ def discuss(
         print(f"FORGE_COUNCIL_TRIGGER={triggered_by}", file=sys.stderr, flush=True)
 
     parsed_roles = _parse_roles(roles)
-    if len(parsed_roles) > defaults.get("default_max_members", 8):
+    auto_roster = any(r.lower() == "auto" for r in roles)
+
+    if auto_roster:
+        parsed_roles = []  # will be auto-selected by build_session
+    elif len(parsed_roles) > defaults.get("default_max_members", 8):
         console.print("[red]Maximum 8 roles allowed per discussion.[/red]")
         sys.exit(1)
 
     engine = _make_engine()
-    session = engine.build_session(topic, parsed_roles, default_tier=ModelTier(tier))
+    session = engine.build_session(topic, parsed_roles, default_tier=ModelTier(tier), auto_roster=auto_roster)
+
+    # After build_session, parsed_roles may be empty if auto_roster — pull from session
+    effective_roles = parsed_roles if parsed_roles else session.members
+
+    # If auto mode, display rationale
+    if auto_roster and not as_json:
+        _, _, rationale = CouncilEngine.auto_select_roster(topic)
+        console.print(f"[dim]Auto-selected experts: {rationale}[/dim]\n")
 
     if not as_json:
-        role_values = [r.value for r in parsed_roles]
+        role_values = [r.value for r in effective_roles]
         _print_header(topic, role_values, rounds, tier)
 
     # Progress display
     use_spinner = not as_json and not quiet
-    progress = ProgressDisplay(topic, parsed_roles, rounds)
+    progress = ProgressDisplay(topic, effective_roles, rounds)
 
     try:
         if use_spinner:
@@ -392,6 +428,139 @@ def discuss(
         _print_json(session)
     else:
         _print_results(session)
+
+
+@cli.command(name="calibrate")
+@click.option("--session-id", "-s", required=True, help="Discussion session ID to calibrate.")
+@click.option("--json", "as_json", is_flag=True, help="Output as JSON.")
+def calibrate(session_id: str, as_json: bool):
+    """Calibrate experts' judgments from a past discussion (L2).
+
+    Asks each expert to self-assess how their position related to the
+    actual outcome. Results are stored in the experience database.
+    """
+    from forge_council.calibration import Calibrator, calibrate_session
+    from forge_council.memory import RoleMemory
+
+    store = _get_store()
+    memory = RoleMemory(store.db_path)
+
+    session = store.load(session_id)
+    if session is None:
+        console.print(f"[red]Session '{session_id}' not found.[/red]")
+        sys.exit(1)
+
+    if not session.synthesis:
+        console.print("[yellow]Session has no synthesis — calibrate after a completed discussion.[/yellow]")
+        sys.exit(1)
+
+    uncalibrated = [e for e in memory.load_uncalibrated(limit=50) if e.session_id == session_id]
+    if not uncalibrated:
+        console.print(f"[yellow]No uncalibrated experiences found for session '{session_id}'.[/yellow]")
+        console.print("[dim]Experiences are only recorded when RoleMemory is enabled.[/dim]")
+        sys.exit(0)
+
+    console.print(f"[cyan]Calibrating {len(uncalibrated)} experiences from session {session_id[:8]}...[/cyan]")
+
+    try:
+        result = asyncio.run(calibrate_session(session_id, store=store, memory=memory))
+    except Exception as e:
+        console.print(f"[red]Calibration failed: {e}[/red]")
+        sys.exit(1)
+
+    if as_json:
+        console.print(json.dumps(result, indent=2, ensure_ascii=False))
+        return
+
+    if result.get("note"):
+        console.print(f"[yellow]{result['note']}[/yellow]")
+        return
+
+    calibrated = [c for c in result.get("calibrations", []) if "outcome" in c and "error" not in c]
+    failed = [c for c in result.get("calibrations", []) if "error" in c]
+
+    if calibrated:
+        table = Table(title="Calibration Results")
+        table.add_column("Role", style="cyan")
+        table.add_column("Outcome", style="green")
+        table.add_column("Notes", style="dim")
+        for c in calibrated:
+            table.add_row(c["role"], c["outcome"], c.get("notes", "")[:60])
+        console.print(table)
+
+    if failed:
+        console.print(f"\n[yellow]{len(failed)} calibrations failed:[/yellow]")
+        for c in failed:
+            console.print(f"  [red]![/red] {c['role']}: {c['error'][:80]}")
+
+    console.print(f"\n[green]Calibrated {len(calibrated)}/{len(result.get('calibrations', []))} experiences.[/green]")
+
+
+@cli.command(name="evolve")
+@click.option("--role", "-r", required=True, type=click.Choice([r.value for r in AgentRole]),
+              help="Role to analyze and evolve.")
+@click.option("--min-calibrations", default=5, show_default=True, help="Minimum calibrated experiences needed.")
+@click.option("--json", "as_json", is_flag=True, help="Output as JSON.")
+def evolve(role: str, min_calibrations: int, as_json: bool):
+    """Analyze an expert's calibration history and propose improvements (L3).
+
+    Requires at least --min-calibrations calibrated experiences for the role.
+    """
+    from forge_council.evolution import EvolutionEngine, EvolutionReport
+    from forge_council.memory import RoleMemory
+
+    agent_role = AgentRole(role)
+    store = _get_store()
+    memory = RoleMemory(store.db_path)
+    engine = _make_engine()
+
+    console.print(f"[cyan]Analyzing {agent_role.value}'s calibration history...[/cyan]")
+
+    try:
+        report = asyncio.run(engine._async_evolve_role(agent_role, memory, min_calibrations))
+    except Exception as e:
+        console.print(f"[red]Evolution analysis failed: {e}[/red]")
+        sys.exit(1)
+
+    if report is None:
+        stats = memory.stats()
+        role_count = stats.get("by_role", {}).get(agent_role.value, 0)
+        console.print(f"[yellow]Insufficient data: {role_count} experiences for {agent_role.value} "
+                       f"(need {min_calibrations} calibrated).[/yellow]")
+        console.print("[dim]Run 'forge-council calibrate' first to build calibration history.[/dim]")
+        sys.exit(0)
+
+    if as_json:
+        console.print(json.dumps(report.to_dict(), indent=2, ensure_ascii=False))
+        return
+
+    console.print(f"\n[bold]Evolution Report: {agent_role.value}[/bold]")
+    console.print(f"Confidence: [cyan]{report.confidence}[/cyan]")
+
+    if report.blinders:
+        console.print("\n[bold yellow]Blind Spots:[/bold yellow]")
+        for b in report.blinders:
+            console.print(f"  - {b}")
+
+    if report.biases:
+        console.print("\n[bold yellow]Bias Patterns:[/bold yellow]")
+        for b in report.biases:
+            console.print(f"  - {b}")
+
+    if report.suggested_perspective_additions:
+        console.print("\n[bold green]Perspective Additions:[/bold green]")
+        for a in report.suggested_perspective_additions:
+            console.print(f"  + {a}")
+
+    if report.suggested_framework_changes:
+        console.print("\n[bold green]Framework Changes:[/bold green]")
+        for c in report.suggested_framework_changes:
+            console.print(f"  → {c}")
+
+    if report.summary:
+        console.print(f"\n[dim]{report.summary}[/dim]")
+
+    console.print(f"\n[green]Analysis complete.[/green] Apply perspective additions to defaults.yaml when ready.")
 
 
 @cli.command()

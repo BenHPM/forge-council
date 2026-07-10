@@ -393,14 +393,81 @@ Format as markdown with clear sections. Be decisive — the council trusts you t
             perspective=perspective,
         )
 
+    @staticmethod
+    def auto_select_roster(topic: str, max_members: int = 4) -> tuple[list[AgentRole], int, str]:
+        """Automatically select roles and rounds based on topic analysis.
+
+        Returns:
+            (roles, rounds, rationale)
+        """
+        topic_lower = topic.lower()
+
+        # Keyword → (roles, rounds, reason)
+        strategies: dict[str, tuple] = {
+            "security": (
+                [AgentRole.SECURITY, AgentRole.ARCHITECT, AgentRole.REVIEWER],
+                3,
+                "安全议题需要威胁建模+架构审查+反对意见",
+            ),
+            "auth": (
+                [AgentRole.SECURITY, AgentRole.ARCHITECT, AgentRole.REVIEWER, AgentRole.QA],
+                3,
+                "认证授权涉及安全+架构+测试，需全面评审",
+            ),
+            "deploy": (
+                [AgentRole.DEVOPS, AgentRole.DEVELOPER, AgentRole.REVIEWER],
+                2,
+                "部署问题关注运维可行性+实现+风险",
+            ),
+            "performance": (
+                [AgentRole.DEVOPS, AgentRole.ARCHITECT, AgentRole.REVIEWER],
+                2,
+                "性能问题需要架构+运维视角",
+            ),
+            "database": (
+                [AgentRole.DEVELOPER, AgentRole.ARCHITECT, AgentRole.REVIEWER],
+                2,
+                "数据库设计需要实现+架构+审查",
+            ),
+            "product": (
+                [AgentRole.PRODUCT, AgentRole.DEVELOPER, AgentRole.REVIEWER],
+                2,
+                "产品决策需要价值+实现+质疑",
+            ),
+            "test": (
+                [AgentRole.QA, AgentRole.DEVELOPER, AgentRole.REVIEWER],
+                2,
+                "测试策略需要 QA 视角+实现可行性",
+            ),
+        }
+
+        for keyword, (roles, rounds, reason) in strategies.items():
+            if keyword in topic_lower:
+                return roles[:max_members], rounds, reason
+
+        # Default: balanced trio for general topics
+        return (
+            [AgentRole.ARCHITECT, AgentRole.DEVELOPER, AgentRole.REVIEWER],
+            3,
+            "通用议题：架构+实现+质疑三视角",
+        )
+
     def build_session(
         self,
         topic: str,
         roles: list[AgentRole],
         mode: str = "standard",
         default_tier: ModelTier = ModelTier.FAST,
+        auto_roster: bool = False,
     ) -> DiscussionSession:
-        """Create a discussion session with the given topic and roles."""
+        """Create a discussion session with the given topic and roles.
+
+        If auto_roster=True, ignores the roles parameter and selects
+        specialists based on topic keywords.
+        """
+        if auto_roster:
+            roles, _, _ = self.auto_select_roster(topic)
+
         members = [self.create_member(role, tier=default_tier) for role in roles]
         return DiscussionSession(topic=topic, members=members, mode=mode)
 
@@ -592,6 +659,18 @@ Format as markdown with clear sections. Be decisive — the council trusts you t
                 "Recorded %d/%d experiences for session %s (others had errors)",
                 recorded, len(session.members), session.id,
             )
+
+    async def _async_evolve_role(
+        self,
+        role: AgentRole,
+        memory: "RoleMemory",
+        min_calibrations: int = 5,
+    ) -> "EvolutionReport | None":
+        """Async wrapper for EvolutionEngine.evolve_role (for CLI use)."""
+        from forge_council.evolution import EvolutionEngine
+
+        engine = EvolutionEngine(proxy_url=self.proxy_url, api_key=self.api_key)
+        return await engine.evolve_role(role, memory, self, min_calibrations)
 
     @staticmethod
     def _categorize_topic(topic: str) -> str:

@@ -156,6 +156,41 @@ class TestCLI:
         assert result.exit_code == 0
         assert "CustomRole" in result.output
 
+    def test_calibrate_no_session(self):
+        """calibrate exits with error when session ID not found."""
+        with patch("forge_council.cli._get_store") as mock_get:
+            mock_store = mock_get.return_value
+            mock_store.load.return_value = None
+            result = self.runner.invoke(cli, ["calibrate", "--session-id", "nonexistent"])
+            assert result.exit_code == 1
+            assert "not found" in result.output
+
+    def test_calibrate_no_uncalibrated(self):
+        """calibrate exits gracefully when no uncalibrated experiences exist."""
+        with patch("forge_council.cli._get_store") as mock_get, \
+             patch("forge_council.memory.RoleMemory") as MockMemory:
+            mock_store = mock_get.return_value
+            mock_session = DiscussionSession(topic="test", members=[], mode="standard", synthesis="result")
+            mock_store.load.return_value = mock_session
+            mock_mem = MockMemory.return_value
+            mock_mem.load_uncalibrated.return_value = []
+            result = self.runner.invoke(cli, ["calibrate", "--session-id", "abc"])
+            assert result.exit_code == 0
+            assert "No uncalibrated" in result.output
+
+    def test_evolve_no_data(self):
+        """evolve exits with guidance when insufficient calibration data."""
+        with patch("forge_council.cli._make_engine") as mock_make_engine, \
+             patch("forge_council.memory.RoleMemory") as MockMemory:
+            mock_engine_inst = mock_make_engine.return_value
+            # _async_evolve_role is async — needs AsyncMock for asyncio.run()
+            mock_engine_inst._async_evolve_role = AsyncMock(return_value=None)
+            mock_mem = MockMemory.return_value
+            mock_mem.stats.return_value = {"by_role": {}}
+            result = self.runner.invoke(cli, ["evolve", "--role", "SystemArchitect"])
+            assert result.exit_code == 0
+            assert "Insufficient data" in result.output
+
     def test_scan_placeholder(self, tmp_path):
         result = self.runner.invoke(cli, ["scan", str(tmp_path)])
         assert result.exit_code == 0
