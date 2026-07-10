@@ -16,14 +16,14 @@ import yaml
 
 CONFIG_PATH = Path(__file__).parent.parent / "config.yaml"
 
+# Default proxy endpoint (cc-switch)
+DEFAULT_PROXY_URL = "http://127.0.0.1:15721"
+
 # Default model mapping via cc-switch local proxy
 DEFAULT_MODELS: dict[str, str] = {
     "fast": "claude-sonnet-4-6",
     "strong": "claude-opus-4-8",
 }
-
-# Default proxy endpoint (cc-switch)
-DEFAULT_PROXY_URL = "http://127.0.0.1:15721"
 
 
 def load_config() -> dict[str, Any]:

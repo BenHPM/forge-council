@@ -19,6 +19,7 @@ from rich.text import Text
 
 from forge_council.config import get_defaults, get_proxy_url
 from forge_council.engine import CouncilEngine, ModelTier
+from forge_council.members import auto_select_roster
 from forge_council.memory import RoleMemory
 from forge_council.models import AgentRole, DiscussionSession
 from forge_council.store import DiscussionStore
@@ -397,7 +398,7 @@ def discuss(
 
     if auto_roster:
         parsed_roles = []
-        _, auto_rounds, _ = CouncilEngine.auto_select_roster(topic)
+        _, auto_rounds, _ = auto_select_roster(topic)
         rounds = auto_rounds
     else:
         parsed_roles = _parse_roles(raw_role_strs)

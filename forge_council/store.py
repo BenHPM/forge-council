@@ -6,11 +6,11 @@ import json
 import sqlite3
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import Any
 
 from forge_council.models import CouncilMember, DiscussionRound, DiscussionSession
 
-__all__ = ["DiscussionStore", "SessionStore"]
+__all__ = ["DiscussionStore"]
 
 
 class DiscussionStore:

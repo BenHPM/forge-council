@@ -6,7 +6,18 @@ import json
 import re
 from typing import Any
 
-__all__ = ["extract_json"]
+__all__ = ["extract_json", "extract_response_text"]
+
+
+def extract_response_text(response: Any) -> str:
+    """Extract text content from an Anthropic API response."""
+    texts = []
+    for block in response.content:
+        if hasattr(block, "text"):
+            texts.append(block.text)
+        elif hasattr(block, "thinking"):
+            texts.append(block.thinking)
+    return "\n".join(texts) if texts else "[empty response]"
 
 
 def extract_json(text: str) -> dict[str, Any]:
@@ -30,7 +41,7 @@ def extract_json(text: str) -> dict[str, Any]:
                     continue
 
     # Try to find a JSON object in the raw text
-    match = re.search(r'\{[\s\S]*\}', text)
+    match = re.search(r'\{[\s\S]*?\}', text)
     if match:
         try:
             return json.loads(match.group())

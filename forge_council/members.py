@@ -6,7 +6,6 @@ from forge_council.models import AgentRole, CouncilMember, DiscussionSession, Mo
 from forge_council.roles import get_perspective, get_prompt
 
 __all__ = [
-    "CouncilMemberFactory",
     "create_member",
     "build_session",
     "auto_select_roster",
@@ -39,40 +38,6 @@ def create_member(
         system_prompt=system_prompt,
         perspective=perspective,
     )
-
-
-class CouncilMemberFactory:
-    """Creates council members and discussion sessions."""
-
-    def __init__(
-        self,
-        default_models: dict[ModelTier, str],
-        perspectives: dict[AgentRole, str],
-        memory_context_builder=None,
-    ):
-        self.default_models = default_models
-        self.perspectives = perspectives
-        self._memory_context_builder = memory_context_builder
-
-    def create_member(
-        self,
-        role: AgentRole,
-        tier: ModelTier = ModelTier.FAST,
-    ) -> CouncilMember:
-        """Create a council member with role-specific prompt."""
-        # Subclasses or injected builder handle memory injection
-        perspective = self.perspectives.get(role, "")
-        prompt = get_prompt(role, perspective)
-        return CouncilMember(
-            role=role,
-            model=ModelConfig(
-                model_id=self.default_models[tier],
-                base_url="",  # Set by engine
-                api_key="",  # Set by engine
-            ),
-            system_prompt=prompt,
-            perspective=perspective,
-        )
 
 
 def auto_select_roster(

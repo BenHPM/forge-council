@@ -10,10 +10,11 @@ from typing import Any
 from anthropic import AsyncAnthropic
 
 from forge_council.config import _normalize_api_key
-from forge_council.engine import CouncilEngine, _extract_response_text
-from forge_council.json_utils import extract_json
+from forge_council.engine import CouncilEngine
+from forge_council.json_utils import extract_json, extract_response_text
 from forge_council.memory import RoleMemory
 from forge_council.models import AgentRole, Experience
+from forge_council.roles import ROLE_PERSPECTIVES
 
 logger = logging.getLogger(__name__)
 
@@ -140,7 +141,7 @@ class EvolutionEngine:
             for e in calibrated[:20]
         )
 
-        current_perspective = engine.ROLE_PERSPECTIVES.get(role, "")
+        current_perspective = ROLE_PERSPECTIVES.get(role, "")
 
         prompt = EVOLUTION_PROMPT.format(
             role=role.value,
@@ -157,7 +158,7 @@ class EvolutionEngine:
                 max_tokens=1024,
                 messages=[{"role": "user", "content": prompt}],
             )
-            text = _extract_response_text(response)
+            text = extract_response_text(response)
 
             # Parse JSON response using robust extractor
             data = extract_json(text)

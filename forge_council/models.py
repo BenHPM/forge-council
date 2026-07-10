@@ -84,7 +84,7 @@ class DiscussionSession(BaseModel):
     rounds: list[DiscussionRound] = Field(default_factory=list)
     synthesis: str = ""
     created_at: datetime = Field(default_factory=datetime.now)
-    mode: str = "standard"  # standard | autonomous | quick
+    mode: str = "standard"
 
 
 OutcomeType = Literal["confirmed", "rejected", "partial", "superseded", "unknown"]

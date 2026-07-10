@@ -9,6 +9,7 @@ from typing import Any
 from anthropic import AsyncAnthropic
 
 from forge_council.config import _normalize_api_key
+from forge_council.json_utils import extract_response_text
 from forge_council.memory import RoleMemory
 from forge_council.models import (
     AgentRole,
@@ -24,17 +25,6 @@ from forge_council.roles import ROLE_PERSPECTIVES, ROLE_PROMPTS
 logger = logging.getLogger(__name__)
 
 __all__ = ["CouncilEngine", "ModelTier"]
-
-
-def _extract_response_text(response: Any) -> str:
-    """Extract text content from an Anthropic API response."""
-    texts = []
-    for block in response.content:
-        if hasattr(block, "text"):
-            texts.append(block.text)
-        elif hasattr(block, "thinking"):
-            texts.append(block.thinking)
-    return "\n".join(texts) if texts else "[empty response]"
 
 
 class CouncilEngine:
@@ -192,7 +182,7 @@ Format as markdown with clear sections. Be decisive — the council trusts you t
                     ),
                     timeout=self.timeout,
                 )
-                return _extract_response_text(response)
+                return extract_response_text(response)
 
             except asyncio.TimeoutError:
                 last_error = TimeoutError(
@@ -309,7 +299,7 @@ Format as markdown with clear sections. Be decisive — the council trusts you t
             ),
             timeout=self.timeout,
         )
-        return _extract_response_text(response)
+        return extract_response_text(response)
 
     async def discuss(
         self,

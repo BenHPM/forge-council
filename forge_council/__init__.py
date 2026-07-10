@@ -1,7 +1,8 @@
 """ForgeCouncil — Multi-model council for technical decisions."""
 
 from forge_council.calibration import Calibrator, calibrate_session
-from forge_council.engine import CouncilEngine, _extract_response_text
+from forge_council.engine import CouncilEngine
+from forge_council.json_utils import extract_json, extract_response_text
 from forge_council.evolution import EvolutionEngine, EvolutionReport
 from forge_council.members import (
     auto_select_roster,
@@ -28,7 +29,8 @@ __version__ = "0.5.0"
 __all__ = [
     # Engine
     "CouncilEngine",
-    "_extract_response_text",
+    "extract_response_text",
+    "extract_json",
     # Models
     "AgentRole",
     "CouncilMember",

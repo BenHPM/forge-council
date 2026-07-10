@@ -9,8 +9,8 @@ from typing import Any
 from anthropic import AsyncAnthropic
 
 from forge_council.config import _normalize_api_key
-from forge_council.engine import CouncilEngine, _extract_response_text
-from forge_council.json_utils import extract_json
+from forge_council.engine import CouncilEngine
+from forge_council.json_utils import extract_json, extract_response_text
 from forge_council.memory import RoleMemory
 from forge_council.models import AgentRole, DiscussionSession, Experience
 
@@ -126,7 +126,7 @@ class Calibrator:
                 max_tokens=256,
                 messages=[{"role": "user", "content": prompt}],
             )
-            text = _extract_response_text(response)
+            text = extract_response_text(response)
 
             # Parse JSON from response using robust extractor
             data = extract_json(text)

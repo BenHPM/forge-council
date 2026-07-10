@@ -24,7 +24,8 @@ from forge_council.config import (
     get_role_overrides,
     load_config,
 )
-from forge_council.engine import CouncilEngine, ModelTier, _extract_response_text
+from forge_council.engine import CouncilEngine, ModelTier
+from forge_council.json_utils import extract_response_text
 from forge_council.scanner import ScannerResult, _basic_scan, _parse_imports, scan_project
 from forge_council.models import (
     AgentRole,
@@ -373,31 +374,31 @@ class TestModels:
         member = engine.create_member(AgentRole.DEVELOPER, ModelTier.STRONG)
         assert member.model.model_id == "claude-opus-4-8"
 
-    def test_extract_response_text_from_text_block(self):
-        """_extract_response_text should extract text from response blocks."""
+    def testextract_response_text_from_text_block(self):
+        """extract_response_text should extract text from response blocks."""
         mock_block = MagicMock()
         mock_block.text = "Hello world"
         mock_response = MagicMock()
         mock_response.content = [mock_block]
-        result = _extract_response_text(mock_response)
+        result = extract_response_text(mock_response)
         assert result == "Hello world"
 
-    def test_extract_response_text_from_thinking_block(self):
-        """_extract_response_text should handle thinking blocks (no .text attr)."""
+    def testextract_response_text_from_thinking_block(self):
+        """extract_response_text should handle thinking blocks (no .text attr)."""
         class ThinkingBlock:
             thinking = "Hidden reasoning"
             # No .text attribute
 
         mock_response = MagicMock()
         mock_response.content = [ThinkingBlock()]
-        result = _extract_response_text(mock_response)
+        result = extract_response_text(mock_response)
         assert result == "Hidden reasoning"
 
-    def test_extract_response_text_empty(self):
-        """_extract_response_text returns '[empty response]' for empty content."""
+    def testextract_response_text_empty(self):
+        """extract_response_text returns '[empty response]' for empty content."""
         mock_response = MagicMock()
         mock_response.content = []
-        assert _extract_response_text(mock_response) == "[empty response]"
+        assert extract_response_text(mock_response) == "[empty response]"
 
 
 # ─── Engine Tests ─────────────────────────────────────────────────────────────
