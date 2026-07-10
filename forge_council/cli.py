@@ -44,7 +44,10 @@ def _get_store() -> DiscussionStore:
 
 
 def _parse_roles(role_strings: tuple[str, ...]) -> list[AgentRole]:
-    """Parse role strings, supporting comma-separated values."""
+    """Parse role strings, supporting comma-separated values.
+
+    Raises ValueError for unknown role names (caller should validate).
+    """
     roles = []
     for rs in role_strings:
         for r in rs.split(","):
@@ -364,14 +367,18 @@ def discuss(
     if triggered_by:
         print(f"FORGE_COUNCIL_TRIGGER={triggered_by}", file=sys.stderr, flush=True)
 
-    parsed_roles = _parse_roles(roles)
-    auto_roster = any(r.lower() == "auto" for r in roles)
+    raw_role_strs = list(roles)
+    auto_roster = any(r.lower() == "auto" for r in raw_role_strs)
 
     if auto_roster:
-        parsed_roles = []  # will be auto-selected by build_session
-    elif len(parsed_roles) > defaults.get("default_max_members", 8):
-        console.print("[red]Maximum 8 roles allowed per discussion.[/red]")
-        sys.exit(1)
+        parsed_roles = []
+        _, auto_rounds, _ = CouncilEngine.auto_select_roster(topic)
+        rounds = auto_rounds
+    else:
+        parsed_roles = _parse_roles(raw_role_strs)
+        if len(parsed_roles) > defaults.get("default_max_members", 8):
+            console.print("[red]Maximum 8 roles allowed per discussion.[/red]")
+            sys.exit(1)
 
     engine = _make_engine()
     session = engine.build_session(topic, parsed_roles, default_tier=ModelTier(tier), auto_roster=auto_roster)

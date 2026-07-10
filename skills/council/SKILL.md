@@ -32,7 +32,16 @@ If the user does not specify roles, use this sensible default:
 - SoftwareDeveloper — implementation feasibility
 - TheOpponent — critical review, devil's advocate
 
-### Role Selection Guide
+### Role Selection
+
+**When the user doesn't specify roles**, use the default trio:
+- SystemArchitect — system design perspective
+- SoftwareDeveloper — implementation feasibility
+- TheOpponent — critical review, devil's advocate
+
+**When the user specifies `-r auto`**, the engine auto-selects experts based on topic keywords. You don't need to decide — the engine picks roles and round count. Tell the user: "系统已根据话题自动选择了专家组合。"
+
+**When the user explicitly requests specific roles**, honor their choice and add TheOpponent if not already included.
 
 | User Intent | Recommended Roles |
 |-------------|-------------------|
@@ -43,15 +52,17 @@ If the user does not specify roles, use this sensible default:
 | Performance / scaling | SystemArchitect, DevOpsEngineer, TheOpponent |
 | Quick opinion (1 min) | SoftwareDeveloper only, --rounds 1 |
 | Deep analysis | SystemArchitect, SoftwareDeveloper, SecurityArchitect, TheOpponent, DevOpsEngineer, ProductManager |
+| Auto-select (any topic) | `-r auto` — engine picks based on keywords |
 
 ### Options
 
 | Flag | Values | Default | Description |
 |------|--------|---------|-------------|
-| `--rounds` / `-n` | 1-5 | 3 | Discussion rounds (1 = quick, 3 = standard) |
+| `--rounds` / `-n` | 1-5 | 3 | Discussion rounds (1 = quick, 3 = standard). Overridden by `-r auto` |
 | `--tier` / `-t` | fast, strong | fast | Model tier: fast=Sonnet, strong=Opus |
 | `--output` / `-o` | path | none | Save discussion report to file |
 | `--json` | flag | false | Output as JSON for programmatic use |
+| `--triggered-by` | skill | none | Internal: emit machine-readable marker on stderr |
 
 ## Before Running
 
@@ -86,6 +97,32 @@ forge-council discuss "Database migration strategy" -r SystemArchitect SoftwareD
 
 # Save report
 forge-council discuss "Caching strategy" -o output/discussions/cache-strategy.md
+
+# Auto-select experts based on topic
+forge-council discuss "我们的认证系统有安全问题" -r auto
+```
+
+## Post-Discussion Actions
+
+### Calibrate (L2)
+
+After a discussion, you can calibrate each expert's judgment against the actual outcome:
+
+```bash
+forge-council calibrate --session-id <discussion-id>
+```
+
+This asks each expert to self-assess how their position related to the final recommendation. Results are stored automatically.
+
+### Evolve (L3)
+
+After accumulating enough calibrations for a role (default: 5), analyze their blind spots:
+
+```bash
+forge-council evolve --role SystemArchitect
+```
+
+This produces a report of blind spots, bias patterns, and suggested prompt improvements. Apply the suggestions to `defaults.yaml` when ready.
 ```
 
 ## After the Discussion
