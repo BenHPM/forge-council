@@ -476,25 +476,40 @@ Format as markdown with clear sections. Be decisive — the council trusts you t
             return await self._call_model(member, prompt)
 
         tasks = [_call_with_context(m) for m in session.members]
-        responses = await asyncio.gather(*tasks, return_exceptions=True)
+        results = await asyncio.gather(*tasks, return_exceptions=True)
 
         round_data = DiscussionRound(round_number=round_number)
-        for member, response in zip(session.members, responses):
-            if isinstance(response, Exception):
-                round_data.responses[member.id] = f"[ERROR: {response}]"
+        error_count = 0
+        for member, result in zip(session.members, results):
+            if isinstance(result, Exception):
+                round_data.responses[member.id] = ""
+                round_data.errors[member.id] = str(result)
+                error_count += 1
             else:
-                round_data.responses[member.id] = response
+                round_data.responses[member.id] = result
+
+        # All members failed — escalate so caller knows
+        if error_count == len(session.members):
+            errors_summary = "; ".join(f"{m.role.value}: {round_data.errors[m.id]}" for m in session.members)
+            raise RuntimeError(
+                f"All {len(session.members)} members failed in round {round_number}: {errors_summary}"
+            )
 
         return round_data
 
     async def _synthesize(self, session: DiscussionSession) -> str:
         """Synthesize all discussion rounds into a final recommendation."""
         all_responses = []
+        has_any_response = False
         for round_data in session.rounds:
             for member_id, response in round_data.responses.items():
                 member = next((m for m in session.members if m.id == member_id), None)
-                if member:
+                if member and response.strip():
                     all_responses.append(f"[{member.role.value}]: {response}")
+                    has_any_response = True
+
+        if not has_any_response:
+            raise RuntimeError("No valid responses from any member — cannot synthesize")
 
         transcript = "\n\n".join(all_responses)
 
@@ -539,16 +554,23 @@ Format as markdown with clear sections. Be decisive — the council trusts you t
         return session
 
     def _record_experiences(self, session: DiscussionSession) -> None:
-        """Record each member's final-round response as an experience (L1)."""
+        """Record each member's final-round response as an experience (L1).
+
+        Only records successful (non-error) responses.
+        """
         if not session.rounds:
             return
 
         last_round = session.rounds[-1]
         category = self._categorize_topic(session.topic)
+        recorded = 0
 
         for member in session.members:
             response = last_round.responses.get(member.id, "")
-            if not response:
+            # Skip empty responses and error entries
+            if not response or not response.strip():
+                continue
+            if member.id in last_round.errors:
                 continue
 
             # Extract a 1-2 sentence summary of the key argument
@@ -563,6 +585,13 @@ Format as markdown with clear sections. Be decisive — the council trusts you t
                 session_id=session.id,
             )
             self.memory.record(experience)
+            recorded += 1
+
+        if recorded < len(session.members):
+            logger.info(
+                "Recorded %d/%d experiences for session %s (others had errors)",
+                recorded, len(session.members), session.id,
+            )
 
     @staticmethod
     def _categorize_topic(topic: str) -> str:

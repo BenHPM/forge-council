@@ -72,30 +72,42 @@ def _run_discuss_with_progress(
     session: DiscussionSession,
     rounds: int,
     on_progress: ProgressCb | None = None,
-) -> DiscussionSession:
-    """Run discuss() in a sync context with progress callbacks."""
+) -> tuple[DiscussionSession, bool]:
+    """Run discuss() in a sync context with progress callbacks.
+
+    Returns:
+        (session, success) — success is False when the discussion failed.
+    """
+    success = False
 
     def _report(phase: str, detail: str) -> None:
         if on_progress:
             on_progress(phase, detail)
 
-    async def _run() -> DiscussionSession:
-        _report("start", f"Starting {rounds} rounds with {len(session.members)} members")
+    try:
+        async def _run() -> DiscussionSession:
+            _report("start", f"Starting {rounds} rounds with {len(session.members)} members")
 
-        for i in range(1, rounds + 1):
-            _report("round_start", f"Round {i}/{rounds}")
-            for member in session.members:
-                _report("member_call", f"{member.role.value} responding...")
-            round_data = await engine._round(session, i)
-            session.rounds.append(round_data)
-            _report("round_complete", f"Round {i} done")
+            for i in range(1, rounds + 1):
+                _report("round_start", f"Round {i}/{rounds}")
+                for member in session.members:
+                    _report("member_call", f"{member.role.value} responding...")
+                round_data = await engine._round(session, i)
+                session.rounds.append(round_data)
+                _report("round_complete", f"Round {i} done")
 
-        _report("synthesizing", "Synthesizing final recommendation...")
-        session.synthesis = await engine._synthesize(session)
-        _report("done", "Complete")
-        return session
+            _report("synthesizing", "Synthesizing final recommendation...")
+            session.synthesis = await engine._synthesize(session)
+            _report("done", "Complete")
+            return session
 
-    return asyncio.run(_run())
+        result = asyncio.run(_run())
+        success = True
+        return result, success
+
+    except Exception as e:
+        _report("error", str(e))
+        return session, False
 
 
 # ─── Progress display (Rich Live) ─────────────────────────────────────────────
@@ -189,17 +201,28 @@ def _print_results(session: DiscussionSession):
     for i, round_data in enumerate(session.rounds, 1):
         console.print(f"[bold yellow]━━━ Round {i} ━━━[/bold yellow]")
         for member in session.members:
-            response = round_data.responses.get(member.id, "[no response]")
-            console.print(
-                f"\n[bold cyan][{member.role.value}][/bold cyan]\n"
-                f"{response[:500]}{'...' if len(response) > 500 else ''}"
-            )
+            response = round_data.responses.get(member.id, "")
+            error = round_data.errors.get(member.id, "")
+            if error:
+                console.print(
+                    f"\n[bold red][{member.role.value}][/bold red] [dim](error)[/dim]\n"
+                    f"[red]{error}[/red]"
+                )
+            else:
+                console.print(
+                    f"\n[bold cyan][{member.role.value}][/bold cyan]\n"
+                    f"{response[:500]}{'...' if len(response) > 500 else ''}"
+                )
         console.print()
 
-    console.print("[bold green]━━━ Synthesis ━━━[/bold green]")
-    console.print()
-    console.print(Markdown(session.synthesis))
-    console.print()
+    if session.synthesis:
+        console.print("[bold green]━━━ Synthesis ━━━[/bold green]")
+        console.print()
+        console.print(Markdown(session.synthesis))
+        console.print()
+    else:
+        console.print("[bold red]━━━ 无法生成综合结论（无有效响应）━━━[/bold red]")
+        console.print()
 
 
 def _save_report(session: DiscussionSession, path: Path):
@@ -253,9 +276,11 @@ def _print_json(session: DiscussionSession):
             {
                 "round": r.round_number,
                 "responses": r.responses,
+                "errors": r.errors,
             }
             for r in session.rounds
         ],
+        "success": bool(session.synthesis),
         "synthesis": session.synthesis,
         "created_at": session.created_at.isoformat(),
     }
@@ -334,12 +359,25 @@ def discuss(
     try:
         if use_spinner:
             with Live(progress._render(), console=console, refresh_per_second=4, transient=True):
-                session = _run_discuss_with_progress(engine, session, rounds, on_progress=progress)
+                session, success = _run_discuss_with_progress(engine, session, rounds, on_progress=progress)
         else:
-            session = _run_discuss_with_progress(engine, session, rounds)
+            session, success = _run_discuss_with_progress(engine, session, rounds)
     except Exception as e:
         console.print(f"[red]Error during discussion: {e}[/red]")
+        print(f"FORGE_COUNCIL_DONE=failed error={e}", file=sys.stderr, flush=True)
         sys.exit(1)
+
+    # Emit completion marker for relay / skill consumers
+    status = "success" if success else "failed"
+    error_detail = ""
+    if not success:
+        # Check if any round had all-member failures
+        for rnd in session.rounds:
+            error_responses = [v for v in rnd.responses.values() if v.startswith("[ERROR:")]
+            if len(error_responses) == len(rnd.responses):
+                error_detail = " all_members_failed"
+                break
+    print(f"FORGE_COUNCIL_DONE={status}{error_detail}", file=sys.stderr, flush=True)
 
     if defaults.get("save_reports", True) and not output:
         report_dir = defaults.get("report_dir", "output/discussions")

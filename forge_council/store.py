@@ -109,10 +109,17 @@ class DiscussionStore:
             lines.append("")
             for member in session.members:
                 response = rnd.responses.get(member.id, "")
-                lines.append(f"### [{member.role.value}]")
-                lines.append("")
-                lines.append(response)
-                lines.append("")
+                error = rnd.errors.get(member.id, "")
+                if error:
+                    lines.append(f"### [{member.role.value}] <span style='color:red'>失败</span>")
+                    lines.append("")
+                    lines.append(f"> {error}")
+                    lines.append("")
+                else:
+                    lines.append(f"### [{member.role.value}]")
+                    lines.append("")
+                    lines.append(response)
+                    lines.append("")
 
         lines.append("## Synthesis")
         lines.append("")

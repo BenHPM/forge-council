@@ -68,7 +68,10 @@ class TestCLI:
     def test_version(self):
         result = self.runner.invoke(cli, ["--version"])
         assert result.exit_code == 0
-        assert "0.4.0" in result.output
+        assert "version" in result.output
+        import re
+        match = re.search(r'\d+\.\d+\.\d+', result.output)
+        assert match is not None
 
     def test_discuss_default_roles(self):
         """Default roles: SystemArchitect, SoftwareDeveloper, TheOpponent."""
@@ -77,7 +80,7 @@ class TestCLI:
             mock_engine = MockEngine.return_value
             mock_session = DiscussionSession(topic="test topic", members=[], mode="standard")
             mock_engine.build_session.return_value = mock_session
-            mock_run.return_value = mock_session
+            mock_run.return_value = (mock_session, True)
 
             result = self.runner.invoke(cli, ["discuss", "test topic", "--json"])
             assert result.exit_code == 0
@@ -94,7 +97,7 @@ class TestCLI:
             mock_engine = MockEngine.return_value
             mock_session = DiscussionSession(topic="test", members=[], mode="standard")
             mock_engine.build_session.return_value = mock_session
-            mock_run.return_value = mock_session
+            mock_run.return_value = (mock_session, True)
 
             result = self.runner.invoke(cli, [
                 "discuss", "test",
@@ -120,7 +123,7 @@ class TestCLI:
             mock_engine = MockEngine.return_value
             mock_session = DiscussionSession(topic="test", members=[], mode="standard")
             mock_engine.build_session.return_value = mock_session
-            mock_run.return_value = mock_session
+            mock_run.return_value = (mock_session, True)
 
             self.runner.invoke(cli, ["discuss", "test", "-n", "2", "--json"])
             mock_run.assert_called_once()
@@ -134,7 +137,7 @@ class TestCLI:
             mock_engine = MockEngine.return_value
             mock_session = DiscussionSession(topic="test", members=[], mode="standard")
             mock_engine.build_session.return_value = mock_session
-            mock_run.return_value = mock_session
+            mock_run.return_value = (mock_session, True)
 
             result = self.runner.invoke(cli, [
                 "discuss", "test", "-t", "strong", "--json"
@@ -165,7 +168,7 @@ class TestCLI:
             mock_engine = MockEngine.return_value
             mock_session = DiscussionSession(topic="test", members=[], mode="standard")
             mock_engine.build_session.return_value = mock_session
-            mock_run.return_value = mock_session
+            mock_run.return_value = (mock_session, True)
 
             result = self.runner.invoke(cli, [
                 "discuss", "test", "--triggered-by", "skill", "--json"
@@ -219,7 +222,7 @@ class TestCLI:
                 synthesis="# Synthesis\n\nTest result.",
             )
             mock_engine.build_session.return_value = mock_session
-            mock_run.return_value = mock_session
+            mock_run.return_value = (mock_session, True)
 
             out_file = tmp_path / "report.md"
             result = self.runner.invoke(cli, [
@@ -399,16 +402,35 @@ class TestEngine:
 
     @pytest.mark.asyncio
     async def test_round_error_handling(self, engine):
+        """Errors are isolated to round_data.errors, responses are clean."""
+
         async def failing_call(member, prompt, max_tokens=4096):
             raise RuntimeError("API timeout")
 
         engine._call_model = failing_call
-        session = engine.build_session("test", [AgentRole.ARCHITECT])
-        rnd = await engine._round(session, 1)
 
-        assert len(rnd.responses) == 1
-        for response in rnd.responses.values():
-            assert "[ERROR:" in response
+        # Test 1: single member failure → raises RuntimeError
+        session = engine.build_session("test", [AgentRole.ARCHITECT])
+        with pytest.raises(RuntimeError, match="All .* members failed"):
+            await engine._round(session, 1)
+
+        # Test 2: partial failure — 1 succeeds, 1 fails
+        arch_id = session.members[0].id if session.members else "arch"
+
+        async def mixed_call(member, prompt, max_tokens=4096):
+            if member.role == AgentRole.ARCHITECT:
+                return "Architect says OK"
+            raise RuntimeError("Developer timeout")
+
+        engine._call_model = mixed_call
+        session2 = engine.build_session("test", [AgentRole.ARCHITECT, AgentRole.DEVELOPER])
+        rnd = await engine._round(session2, 1)
+        assert len(rnd.responses) == 2
+        assert len(rnd.errors) == 1
+        # Failed member has empty response; error recorded separately
+        assert "[ERROR:" not in str(rnd.responses.values())
+        for err in rnd.errors.values():
+            assert "timeout" in err
 
     @pytest.mark.asyncio
     async def test_retry_on_timeout(self, engine):
@@ -460,13 +482,14 @@ class TestEngine:
 
     @pytest.mark.asyncio
     async def test_discuss_propagates_member_error(self, engine):
+        """When all members fail, _round raises RuntimeError."""
         async def fail(member, prompt, max_tokens=4096):
             raise RuntimeError("API down")
 
         engine._call_model = fail
         session = engine.build_session("test", [AgentRole.ARCHITECT])
-        rnd = await engine._round(session, 1)
-        assert all("[ERROR:" in v for v in rnd.responses.values())
+        with pytest.raises(RuntimeError, match="API down"):
+            await engine._round(session, 1)
 
 
 # ─── Store Tests ──────────────────────────────────────────────────────────────
@@ -652,7 +675,7 @@ class TestPublicAPI:
 
     def test_version_accessible(self):
         from forge_council import __version__
-        assert __version__ == "0.4.0"
+        assert __version__ == "0.5.0"
         parts = __version__.split(".")
         assert len(parts) == 3  # semver format
 

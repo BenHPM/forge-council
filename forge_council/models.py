@@ -71,6 +71,7 @@ class DiscussionRound(BaseModel):
 
     round_number: int
     responses: dict[str, str] = Field(default_factory=dict)  # member_id -> response
+    errors: dict[str, str] = Field(default_factory=dict)    # member_id -> error message
     timestamp: datetime = Field(default_factory=datetime.now)
 
 

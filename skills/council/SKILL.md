@@ -96,3 +96,15 @@ Present the results to the user:
 3. If the user asked a specific question, highlight the recommendation with confidence level
 
 Do NOT run the discussion in the background. Wait for the full output and present it directly.
+
+### Completion Signal
+
+When the CLI finishes, it emits a completion marker on stderr:
+```
+FORGE_COUNCIL_DONE=success
+```
+or on failure:
+```
+FORGE_COUNCIL_DONE=failed all_members_failed
+```
+This lets calling integrations (relay, skill) know the discussion ended. Do not treat the absence of this marker as an ongoing task — if you've already received the output, the discussion is done.
