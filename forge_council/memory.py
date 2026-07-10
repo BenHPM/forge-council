@@ -27,6 +27,7 @@ class RoleMemory:
 
     def _init_db(self):
         with sqlite3.connect(self.db_path) as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS experiences (
                     id TEXT PRIMARY KEY,
@@ -78,13 +79,18 @@ class RoleMemory:
         return experience.id
 
     def load_for_role(self, role: AgentRole, limit: int = 5) -> list[Experience]:
-        """Load recent experiences for a specific role."""
+        """Load recent experiences for a specific role.
+
+        Loads all experiences regardless of calibration status, so that
+        newly recorded experiences from L1 can be injected into future
+        discussion prompts immediately (without waiting for L2 calibration).
+        """
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
                 """SELECT * FROM experiences
-                   WHERE role = ? AND outcome IS NOT NULL
-                   ORDER BY calibrated_at DESC LIMIT ?""",
+                   WHERE role = ?
+                   ORDER BY created_at DESC LIMIT ?""",
                 (role.value, limit),
             ).fetchall()
             return [self._row_to_experience(r) for r in rows]

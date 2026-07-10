@@ -6,11 +6,11 @@ import json
 import sqlite3
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
 from forge_council.models import CouncilMember, DiscussionRound, DiscussionSession
 
-__all__ = ["DiscussionStore"]
+__all__ = ["DiscussionStore", "SessionStore"]
 
 
 class DiscussionStore:
@@ -24,6 +24,7 @@ class DiscussionStore:
     def _init_db(self):
         """Create tables if they don't exist."""
         with sqlite3.connect(self.db_path) as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS discussions (
                     id TEXT PRIMARY KEY,
@@ -42,9 +43,29 @@ class DiscussionStore:
                     discussion_id TEXT NOT NULL,
                     round_number INTEGER NOT NULL,
                     member_responses TEXT NOT NULL,
+                    member_errors TEXT NOT NULL DEFAULT '',
                     FOREIGN KEY (discussion_id) REFERENCES discussions(id)
                 )
             """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS schema_version (
+                    version INTEGER PRIMARY KEY,
+                    applied_at TEXT DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            conn.execute(
+                "INSERT OR IGNORE INTO schema_version (version) VALUES (?)",
+                (1,),
+            )
+            # Migration: add member_errors column to existing databases (v1 -> v2)
+            try:
+                conn.execute("ALTER TABLE discussion_rounds ADD COLUMN member_errors TEXT NOT NULL DEFAULT ''")
+                conn.execute(
+                    "INSERT OR IGNORE INTO schema_version (version) VALUES (?)",
+                    (2,),
+                )
+            except sqlite3.OperationalError:
+                pass  # Column already exists
             conn.execute("""
                 CREATE INDEX IF NOT EXISTS idx_discussions_created
                 ON discussions(created_at)
@@ -73,8 +94,8 @@ class DiscussionStore:
             conn.execute("DELETE FROM discussion_rounds WHERE discussion_id = ?", (session.id,))
             for rnd in session.rounds:
                 conn.execute(
-                    "INSERT INTO discussion_rounds (discussion_id, round_number, member_responses) VALUES (?, ?, ?)",
-                    (session.id, rnd.round_number, json.dumps(rnd.responses)),
+                    "INSERT INTO discussion_rounds (discussion_id, round_number, member_responses, member_errors) VALUES (?, ?, ?, ?)",
+                    (session.id, rnd.round_number, json.dumps(rnd.responses), json.dumps(rnd.errors)),
                 )
             conn.commit()
 
@@ -147,7 +168,7 @@ class DiscussionStore:
 
             # Load rounds
             round_rows = conn.execute(
-                "SELECT round_number, member_responses FROM discussion_rounds "
+                "SELECT round_number, member_responses, member_errors FROM discussion_rounds "
                 "WHERE discussion_id = ? ORDER BY round_number",
                 (discussion_id,),
             ).fetchall()
@@ -156,6 +177,7 @@ class DiscussionStore:
                 DiscussionRound(
                     round_number=r["round_number"],
                     responses=json.loads(r["member_responses"]),
+                    errors=json.loads(r["member_errors"]),
                 )
                 for r in round_rows
             ]

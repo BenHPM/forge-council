@@ -25,9 +25,6 @@ DEFAULT_MODELS: dict[str, str] = {
 # Default proxy endpoint (cc-switch)
 DEFAULT_PROXY_URL = "http://127.0.0.1:15721"
 
-# Available roles with their perspectives
-AVAILABLE_ROLES: dict[str, str] = {}
-
 
 def load_config() -> dict[str, Any]:
     """Load config.yaml if it exists, return empty dict otherwise."""
@@ -65,6 +62,21 @@ def get_role_overrides(config: dict[str, Any] | None = None) -> dict[str, str]:
     return config.get("role_overrides", {})
 
 
+def _normalize_api_key(raw_key: str | None) -> str:
+    """Normalize API key for use with the local proxy.
+
+    The cc-switch proxy at 127.0.0.1:15721 accepts any non-empty key
+    (or the literal "x") to pass through to the upstream provider.
+    Sentinel values like "PROXY_MANAGED", empty string, or "sk-dummy"
+    are replaced with "x" so the Anthropic SDK doesn't try to validate
+    them as real credentials.
+    """
+    raw_key = raw_key or os.environ.get("ANTHROPIC_API_KEY", "")
+    if raw_key in ("PROXY_MANAGED", "", "sk-dummy"):
+        return "x"
+    return raw_key
+
+
 def get_defaults(config: dict[str, Any] | None = None) -> dict[str, Any]:
     """Get discussion defaults (rounds, max_members, etc.) from config."""
     config = config or load_config()
@@ -74,4 +86,5 @@ def get_defaults(config: dict[str, Any] | None = None) -> dict[str, Any]:
         "checkpoint_after_round_1": config.get("checkpoint_after_round_1", False),
         "save_reports": config.get("save_reports", True),
         "report_dir": config.get("report_dir", "output/discussions"),
+        "memory_limit": config.get("memory_limit", 3),
     }

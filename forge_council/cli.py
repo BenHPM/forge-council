@@ -19,6 +19,7 @@ from rich.text import Text
 
 from forge_council.config import get_defaults, get_proxy_url
 from forge_council.engine import CouncilEngine, ModelTier
+from forge_council.memory import RoleMemory
 from forge_council.models import AgentRole, DiscussionSession
 from forge_council.store import DiscussionStore
 
@@ -46,22 +47,36 @@ def _get_store() -> DiscussionStore:
 def _parse_roles(role_strings: tuple[str, ...]) -> list[AgentRole]:
     """Parse role strings, supporting comma-separated values.
 
-    Raises ValueError for unknown role names (caller should validate).
+    Raises click.BadParameter for unknown role names with available options.
     """
     roles = []
     for rs in role_strings:
         for r in rs.split(","):
             r = r.strip()
-            if r:
+            if not r:
+                continue
+            try:
                 roles.append(AgentRole(r))
+            except ValueError:
+                available = ", ".join(sorted(role.value for role in AgentRole))
+                raise click.BadParameter(
+                    f"Unknown role: '{r}'. Available roles: {available}"
+                )
     return roles
 
 
-def _make_engine() -> CouncilEngine:
-    """Create a CouncilEngine from config (proxy_url from config/env)."""
+def _make_engine() -> tuple[CouncilEngine, RoleMemory]:
+    """Create a CouncilEngine and RoleMemory from config (proxy_url from config/env).
+
+    Returns:
+        (engine, memory) — both share the same SQLite database.
+    """
     defaults = get_defaults()
     proxy_url = get_proxy_url()
-    return CouncilEngine(proxy_url=proxy_url)
+    store = _get_store()
+    memory = RoleMemory(store.db_path)
+    engine = CouncilEngine(proxy_url=proxy_url, memory=memory, memory_limit=defaults.get("memory_limit", 3))
+    return engine, memory
 
 
 # ─── Progress callback type ──────────────────────────────────────────────────
@@ -359,13 +374,23 @@ def discuss(
         forge-council discuss "How to handle ASR failures?" -r "SystemArchitect,SecurityArchitect"
         forge-council discuss "Pick a caching strategy" -r "SoftwareDeveloper,DevOpsEngineer" -n 2
     """
+    # Validate topic length
+    if len(topic) > 2000:
+        console.print("[red]Topic too long (max 2000 characters). Please be more concise.[/red]")
+        sys.exit(1)
+
+    if not topic.strip():
+        console.print("[red]Topic cannot be empty.[/red]")
+        sys.exit(1)
+
     defaults = get_defaults()
     rounds = rounds or defaults.get("default_rounds", 3)
     tier = tier or "fast"
 
     # Emit a machine-readable marker on stderr when triggered by skill/relay
     if triggered_by:
-        print(f"FORGE_COUNCIL_TRIGGER={triggered_by}", file=sys.stderr, flush=True)
+        safe = triggered_by.replace("\n", "").replace("\r", "")[:64]
+        print(f"FORGE_COUNCIL_TRIGGER={safe}", file=sys.stderr, flush=True)
 
     raw_role_strs = list(roles)
     auto_roster = any(r.lower() == "auto" for r in raw_role_strs)
@@ -380,7 +405,7 @@ def discuss(
             console.print("[red]Maximum 8 roles allowed per discussion.[/red]")
             sys.exit(1)
 
-    engine = _make_engine()
+    engine, memory = _make_engine()
     session = engine.build_session(topic, parsed_roles, default_tier=ModelTier(tier), auto_roster=auto_roster)
 
     # After build_session, parsed_roles may be empty if auto_roster — pull from session
@@ -401,7 +426,7 @@ def discuss(
 
     try:
         if use_spinner:
-            with Live(progress._render(), console=console, refresh_per_second=4, transient=True):
+            with Live(progress._render, console=console, refresh_per_second=4, transient=True):
                 session, success = _run_discuss_with_progress(engine, session, rounds, on_progress=progress)
         else:
             session, success = _run_discuss_with_progress(engine, session, rounds)
@@ -414,13 +439,18 @@ def discuss(
     status = "success" if success else "failed"
     error_detail = ""
     if not success:
-        # Check if any round had all-member failures
+        # Check if any round had all-member failures (errors stored in round.errors dict)
         for rnd in session.rounds:
-            error_responses = [v for v in rnd.responses.values() if v.startswith("[ERROR:")]
-            if len(error_responses) == len(rnd.responses):
+            if len(rnd.errors) == len(rnd.responses) and rnd.errors:
                 error_detail = " all_members_failed"
                 break
     print(f"FORGE_COUNCIL_DONE={status}{error_detail}", file=sys.stderr, flush=True)
+
+    # Persist session to SQLite + Markdown (P0 fix: discuss was never saving)
+    try:
+        _get_store().save(session)
+    except Exception as e:
+        console.print(f"[yellow]Warning: failed to save session to database: {e}[/yellow]")
 
     if defaults.get("save_reports", True) and not output:
         report_dir = defaults.get("report_dir", "output/discussions")
@@ -519,7 +549,7 @@ def evolve(role: str, min_calibrations: int, as_json: bool):
     agent_role = AgentRole(role)
     store = _get_store()
     memory = RoleMemory(store.db_path)
-    engine = _make_engine()
+    engine, _ = _make_engine()
 
     console.print(f"[cyan]Analyzing {agent_role.value}'s calibration history...[/cyan]")
 

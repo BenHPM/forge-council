@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 import sys
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 __all__ = ["ScannerResult", "scan_project"]
 
@@ -42,7 +42,7 @@ class ScannerResult:
         }
 
 
-def _try_tach(project_path: Path) -> Optional[ScannerResult]:
+def _try_tach(project_path: Path) -> ScannerResult | None:
     """Run tach-based scan if tach is available and project has tach.yml."""
     if not _tach_available:
         return None
@@ -143,7 +143,7 @@ def _parse_imports(file_path: Path) -> set[str]:
     return imports
 
 
-def scan_project(project_path: str, tool: Optional[str] = None) -> ScannerResult:
+def scan_project(project_path: str, tool: str | None = None) -> ScannerResult:
     """Scan a project for architecture health.
 
     Args:

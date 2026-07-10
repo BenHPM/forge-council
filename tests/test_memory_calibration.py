@@ -41,8 +41,10 @@ class TestRoleMemory:
         memory.record(exp)
 
         results = memory.load_for_role(AgentRole.ARCHITECT)
-        # No calibrated experiences yet
-        assert results == []
+        # Uncalibrated experiences ARE loaded (needed for L1 memory injection)
+        assert len(results) == 1
+        assert results[0].topic == "Microservices debate"
+        assert results[0].outcome is None
 
     def test_record_calibrated_experience(self, tmp_path):
         memory = RoleMemory(db_path=tmp_path / "memory.db")

@@ -9,7 +9,9 @@ from typing import Any
 
 from anthropic import AsyncAnthropic
 
+from forge_council.config import _normalize_api_key
 from forge_council.engine import CouncilEngine, _extract_response_text
+from forge_council.json_utils import extract_json
 from forge_council.memory import RoleMemory
 from forge_council.models import AgentRole, Experience
 
@@ -77,13 +79,21 @@ class EvolutionReport:
 class EvolutionEngine:
     """Analyzes calibration history to propose expert prompt improvements."""
 
-    def __init__(self, proxy_url: str = "http://127.0.0.1:15721", api_key: str | None = None):
-        raw_key = api_key or ""
-        if raw_key in ("PROXY_MANAGED", "", "sk-dummy"):
-            self.api_key = "x"
+    DEFAULT_MODEL = "claude-sonnet-4-6"
+
+    def __init__(
+        self,
+        proxy_url: str = "http://127.0.0.1:15721",
+        api_key: str | None = None,
+        model: str | None = None,
+        client: Any | None = None,
+    ):
+        self.model = model or self.DEFAULT_MODEL
+        if client is not None:
+            self.client = client
         else:
-            self.api_key = raw_key
-        self.client = AsyncAnthropic(api_key=self.api_key, base_url=proxy_url)
+            self.api_key = _normalize_api_key(api_key)
+            self.client = AsyncAnthropic(api_key=self.api_key, base_url=proxy_url)
 
     async def evolve_role(
         self,
@@ -143,17 +153,14 @@ class EvolutionEngine:
 
         try:
             response = await self.client.messages.create(
-                model="claude-sonnet-4-6",
+                model=self.model,
                 max_tokens=1024,
                 messages=[{"role": "user", "content": prompt}],
             )
             text = _extract_response_text(response)
 
-            # Parse JSON response
-            if "```" in text:
-                text = text.split("```")[1].replace("json", "").strip()
-
-            data = json.loads(text)
+            # Parse JSON response using robust extractor
+            data = extract_json(text)
             report.blinders = data.get("blinders", [])
             report.biases = data.get("biases", [])
             report.suggested_perspective_additions = data.get("suggested_perspective_additions", [])

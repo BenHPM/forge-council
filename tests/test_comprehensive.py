@@ -181,8 +181,9 @@ class TestCLI:
     def test_evolve_no_data(self):
         """evolve exits with guidance when insufficient calibration data."""
         with patch("forge_council.cli._make_engine") as mock_make_engine, \
-             patch("forge_council.memory.RoleMemory") as MockMemory:
-            mock_engine_inst = mock_make_engine.return_value
+             patch("forge_council.cli.RoleMemory") as MockMemory:
+            mock_engine_inst = MagicMock()
+            mock_make_engine.return_value = (mock_engine_inst, MagicMock())
             # _async_evolve_role is async — needs AsyncMock for asyncio.run()
             mock_engine_inst._async_evolve_role = AsyncMock(return_value=None)
             mock_mem = MockMemory.return_value
