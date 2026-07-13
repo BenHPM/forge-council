@@ -84,8 +84,8 @@ make clean       # 移除 build/ 产物
               先从 GitHub 开始。做好一个集成胜过
               做四个做得差的。在 10 个团队验证后再碰 GitLab。"
   WebResearcher: "SoftwareDeveloper 的'GitHub 优先'与数据一致——73%
-              的企业团队使用 GitHub。但 SystemArchitect 应该提醒：GitHub 
-              API 速率限制（每小时 5000 次）将成为超过 
+              的企业团队使用 GitHub。但 SystemArchitect 应该提醒：GitHub
+              API 速率限制（每小时 5000 次）将成为超过
               200 名开发者的团队的瓶颈。"
 
 第 3 轮 — 收敛：
