@@ -122,8 +122,34 @@ After accumulating enough calibrations for a role (default: 5), analyze their bl
 forge-council evolve --role SystemArchitect
 ```
 
-This produces a report of blind spots, bias patterns, and suggested prompt improvements. Apply the suggestions to `defaults.yaml` when ready.
+This produces a report of blind spots, bias patterns, and suggested prompt improvements.
+
+### Project data isolation
+
+When a project calls forge-council as a service, it should use `--data-dir` to keep all data inside its own repo:
+
+```bash
+# Project's own data lives in its repo
+forge-council discuss "My architecture question" --data-dir /path/to/my-project/.forge-council
+forge-council calibrate --session-id <id> --data-dir /path/to/my-project/.forge-council
+forge-council evolve --role SystemArchitect --data-dir /path/to/my-project/.forge-council
 ```
+
+This ensures discussion history, calibration records, and experience data all live in the project's own directory, not in ForgeCouncil's defaults.
+
+### Applying evolution suggestions
+
+After `evolve` produces suggestions, use `--apply` to write them back:
+
+```bash
+# Preview changes
+forge-council evolve --role SystemArchitect --dry-run --data-dir /path/to/my-project/.forge-council
+
+# Apply changes to the project's own roles definition
+forge-council evolve --role SystemArchitect --apply --roles-file /path/to/my-project/roles.py --data-dir /path/to/my-project/.forge-council
+```
+
+The `--roles-file` flag targets the project's role definitions (not ForgeCouncil's). Apply the suggestions when ready.
 
 ## After the Discussion
 
