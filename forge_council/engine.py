@@ -11,6 +11,14 @@ from anthropic import AsyncAnthropic
 from forge_council.config import _normalize_api_key
 from forge_council.json_utils import extract_response_text
 from forge_council.memory import RoleMemory
+from forge_council.members import auto_select_roster, categorize_topic
+from forge_council.model_allocation import (
+    SYNTHESIZER_TIER,
+    TIER_LADDER,
+    allocate_models,
+    format_allocation,
+    resolve_model_id,
+)
 from forge_council.models import (
     AgentRole,
     CouncilMember,
@@ -30,17 +38,12 @@ __all__ = ["CouncilEngine", "ModelTier"]
 class CouncilEngine:
     """Orchestrates multi-model council discussions."""
 
-    DEFAULT_MODELS: dict[ModelTier, str] = {
-        ModelTier.FAST: "claude-sonnet-4-6",
-        ModelTier.STRONG: "claude-opus-4-8",
-    }
-
-    # Default timeouts (seconds) per model call
+    # Timeout (seconds) per model call
     DEFAULT_TIMEOUT: int = 120
     DEFAULT_MAX_RETRIES: int = 2
     DEFAULT_RETRY_DELAY: float = 2.0
 
-    # Backward-compatible aliases — defined in forge_council.roles
+    # Backward-compatible aliases
     ROLE_PERSPECTIVES = ROLE_PERSPECTIVES  # type: ignore[misc]
     ROLE_PROMPTS = ROLE_PROMPTS  # type: ignore[misc]
 
@@ -77,6 +80,7 @@ Format as markdown with clear sections. Be decisive — the council trusts you t
         retry_delay: float = DEFAULT_RETRY_DELAY,
         memory: RoleMemory | None = None,
         memory_limit: int = 3,
+        model_overrides: dict[ModelTier, str] | None = None,
     ):
         self.proxy_url = proxy_url
         self.timeout = timeout
@@ -86,6 +90,7 @@ Format as markdown with clear sections. Be decisive — the council trusts you t
         self.memory_limit = memory_limit
         self.api_key = _normalize_api_key(api_key)
         self.client = AsyncAnthropic(api_key=self.api_key, base_url=proxy_url)
+        self.model_overrides = model_overrides or {}
 
     def _build_memory_context(self, role: AgentRole) -> str:
         """Build a memory context block from role's past experiences."""
@@ -117,11 +122,11 @@ Format as markdown with clear sections. Be decisive — the council trusts you t
     def create_member(
         self,
         role: AgentRole,
-        tier: ModelTier = ModelTier.FAST,
+        tier: ModelTier = ModelTier.SONNET,
         perspective: str = "",
     ) -> CouncilMember:
         """Create a council member with the given role and model tier."""
-        model_id = self.DEFAULT_MODELS[tier]
+        model_id = resolve_model_id(tier, self.model_overrides)
         perspective = perspective or ROLE_PERSPECTIVES.get(role, "")
         base_prompt = ROLE_PROMPTS[role].format(perspective=perspective)
 
@@ -148,10 +153,15 @@ Format as markdown with clear sections. Be decisive — the council trusts you t
         topic: str,
         roles: list[AgentRole],
         mode: str = "standard",
-        default_tier: ModelTier = ModelTier.FAST,
+        default_tier: ModelTier = ModelTier.SONNET,
         auto_roster: bool = False,
+        n_rounds: int = 3,
     ) -> DiscussionSession:
-        """Create a discussion session with the given topic and roles.
+        """Create a discussion session with per-role, per-round model allocation.
+
+        Uses smart allocation: each role gets its default tier in R1,
+        upgrades in R2, and at least SONNET in R3. The synthesizer always
+        gets OPUS.
 
         If auto_roster=True, ignores the roles parameter and selects
         specialists based on topic keywords.
@@ -159,8 +169,15 @@ Format as markdown with clear sections. Be decisive — the council trusts you t
         if auto_roster:
             roles, _, _ = auto_select_roster(topic)
 
+        # Compute allocation plan (used for display + metadata)
+        allocation = allocate_models(roles, n_rounds=n_rounds)
+        logger.info("Model allocation:\n%s", format_allocation(allocation))
+
+        # R1 tier = each role's default — this is what build_session creates
         members = [self.create_member(role, tier=default_tier) for role in roles]
-        return DiscussionSession(topic=topic, members=members, mode=mode)
+        session = DiscussionSession(topic=topic, members=members, mode=mode)
+        session._model_allocation = allocation  # type: ignore[attr-defined]
+        return session
 
     async def _call_model(
         self,
@@ -195,7 +212,6 @@ Format as markdown with clear sections. Be decisive — the council trusts you t
                 logger.warning(
                     "[%s] error on attempt %d: %s", member.role.value, attempt, exc
                 )
-                # Don't retry non-retryable errors (auth, bad request)
                 retryable = isinstance(exc, (
                     asyncio.TimeoutError,
                     ConnectionError,
@@ -214,7 +230,16 @@ Format as markdown with clear sections. Be decisive — the council trusts you t
         session: DiscussionSession,
         round_number: int,
     ) -> DiscussionRound:
-        """Execute one round of discussion."""
+        """Execute one round of discussion with per-role tier escalation."""
+        # Apply round-tier escalation: update each member's model for this round
+        allocation = getattr(session, "_model_allocation", {})
+        round_tiers = allocation.get(round_number, {})
+        for member in session.members:
+            tier = round_tiers.get(member.role, member.model.model_id)
+            if isinstance(tier, ModelTier):
+                new_model_id = resolve_model_id(tier, self.model_overrides)
+                member.model.model_id = new_model_id  # type: ignore[assignment]
+
         previous = ""
         if round_number > 1 and session.rounds:
             previous_parts = []
@@ -254,7 +279,6 @@ Format as markdown with clear sections. Be decisive — the council trusts you t
             else:
                 round_data.responses[member.id] = result
 
-        # All members failed — escalate so caller knows
         if error_count == len(session.members):
             errors_summary = "; ".join(f"{m.role.value}: {round_data.errors[m.id]}" for m in session.members)
             raise RuntimeError(
@@ -285,14 +309,18 @@ Format as markdown with clear sections. Be decisive — the council trusts you t
             f"Provide your synthesis now."
         )
 
-        strong_member = next(
-            (m for m in session.members if m.model.model_id == self.DEFAULT_MODELS[ModelTier.STRONG]),
-            session.members[0],
-        )
-
+        # Synthesizer uses strongest tier from R3 plan, clamped to user ceiling
+        allocation = getattr(session, "_model_allocation", {})
+        r3_tiers = allocation.get(3, {})
+        if r3_tiers:
+            strongest_role = max(r3_tiers.keys(), key=lambda r: TIER_LADDER.index(r3_tiers[r]))
+            synthesizer_tier = r3_tiers[strongest_role]
+        else:
+            synthesizer_tier = SYNTHESIZER_TIER
+        synthesizer_model_id = resolve_model_id(synthesizer_tier, self.model_overrides)
         response = await asyncio.wait_for(
             self.client.messages.create(
-                model=strong_member.model.model_id,
+                model=synthesizer_model_id,
                 max_tokens=8192,
                 system=self.SYNTHESIZER_PROMPT,
                 messages=[{"role": "user", "content": synthesis_prompt}],
@@ -333,13 +361,11 @@ Format as markdown with clear sections. Be decisive — the council trusts you t
 
         for member in session.members:
             response = last_round.responses.get(member.id, "")
-            # Skip empty responses and error entries
             if not response or not response.strip():
                 continue
             if member.id in last_round.errors:
                 continue
 
-            # Extract a 1-2 sentence summary of the key argument
             summary = response.strip().split("\n")[0][:200]
 
             experience = Experience(
@@ -368,5 +394,7 @@ Format as markdown with clear sections. Be decisive — the council trusts you t
         """Async wrapper for EvolutionEngine.evolve_role (for CLI use)."""
         from forge_council.evolution import EvolutionEngine
 
-        engine = EvolutionEngine(client=self.client, model=self.DEFAULT_MODELS[ModelTier.STRONG])
+        # Use OPUS for evolution analysis (strongest reasoning)
+        opus_model = resolve_model_id(SYNTHESIZER_TIER, self.model_overrides)
+        engine = EvolutionEngine(client=self.client, model=opus_model)
         return await engine.evolve_role(role, memory, self, min_calibrations)

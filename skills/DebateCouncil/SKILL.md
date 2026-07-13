@@ -1,7 +1,7 @@
 ---
 name: DebateCouncil
 version: 0.1.0
-description: "Convene a PAI-style council — 3-round debate where specialists challenge each other. USE WHEN multi-perspective discussion, architecture debate, strategy decisions, cross-domain analysis."
+description: "Convene a PAI-style council — 3-round debate where specialists challenge each other. USE WHEN multi-perspective discussion, architecture debate, strategy decisions, cross-domain analysis, needs multiple viewpoints, wants experts to weigh in, decision needs cross-role input, 多专家讨论/不同角度/交叉分析/决策评审/帮我看看/让大家评评."
 argument-hint: "[topic or question to debate] [with security|with opponent|with docs] [autonomous|interactive|quick]"
 ---
 

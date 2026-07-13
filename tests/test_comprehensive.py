@@ -284,8 +284,16 @@ class TestModels:
         assert Provider.GEMINI == "gemini"
 
     def test_model_tier_values(self):
-        assert ModelTier.FAST == "fast"
-        assert ModelTier.STRONG == "strong"
+        assert ModelTier.SONNET.value == "sonnet"
+        assert ModelTier.OPUS.value == "opus"
+        assert ModelTier.HAIKU.value == "haiku"
+        assert ModelTier.FABLE.value == "fable"
+        # Backward-compatible aliases
+        assert ModelTier.FAST is ModelTier.SONNET
+        assert ModelTier.STRONG is ModelTier.OPUS
+        # Legacy names still parseable via _missing_
+        assert ModelTier("fast") == ModelTier.SONNET
+        assert ModelTier("strong") == ModelTier.OPUS
 
     def test_agent_role_values(self):
         assert AgentRole.ARCHITECT == "SystemArchitect"
@@ -361,8 +369,11 @@ class TestModels:
             assert "{perspective}" in engine.ROLE_PROMPTS[role]
 
     def test_tier_model_mapping(self):
-        assert CouncilEngine.DEFAULT_MODELS[ModelTier.FAST] == "claude-sonnet-4-6"
-        assert CouncilEngine.DEFAULT_MODELS[ModelTier.STRONG] == "claude-opus-4-8"
+        from forge_council.model_allocation import resolve_model_id
+        assert resolve_model_id(ModelTier.SONNET) == "claude-sonnet-4-6"
+        assert resolve_model_id(ModelTier.OPUS) == "claude-opus-4-8"
+        assert resolve_model_id(ModelTier.HAIKU) == "claude-haiku-4-5"
+        assert resolve_model_id(ModelTier.FABLE) == "claude-fable-5"
 
     def test_create_member_custom_perspective(self):
         engine = CouncilEngine()
@@ -727,7 +738,13 @@ class TestPublicAPI:
             CouncilMember, DiscussionSession, DiscussionRound, ModelConfig,
         )
         assert AgentRole.ARCHITECT == "SystemArchitect"
-        assert ModelTier.FAST == "fast"
+        # FAST/STRONG are aliases mapping to sonnet/opus
+        assert ModelTier.FAST.value == "sonnet"
+        assert ModelTier.STRONG.value == "opus"
+        assert ModelTier.SONNET.value == "sonnet"
+        assert ModelTier.OPUS.value == "opus"
+        assert ModelTier.HAIKU.value == "haiku"
+        assert ModelTier.FABLE.value == "fable"
         assert Provider.ANTHROPIC == "anthropic"
 
     def test_store_importable(self):

@@ -1,7 +1,7 @@
 ---
 name: ResearchCouncil
 version: 0.1.0
-description: "Convene a research council — 3-round debate where specialists with different epistemic stances investigate a topic and challenge each other's findings. USE WHEN deep multi-perspective research, evaluating evidence quality, controversial or uncertain topics, strategic intel-gathering before a decision, surveying a landscape across vendor / academic / community sources, or when a single-pass ResearchTopic skill won't pressure-test findings hard enough."
+description: "Convene a research council — 3-round debate where specialists with different epistemic stances investigate a topic and challenge each other's findings. USE WHEN deep multi-perspective research, evaluating evidence quality, controversial or uncertain topics, strategic intel-gathering before a decision, surveying a landscape across vendor / academic / community sources, or when a single-pass ResearchTopic skill won't pressure-test findings hard enough. Also: needs research from multiple angles, wants evidence cross-checked, 深度调研/多方验证/证据评审/帮我查查这个."
 argument-hint: "[topic to investigate] [with forensic|with docs|with opponent] [autonomous|interactive|quick]"
 ---
 

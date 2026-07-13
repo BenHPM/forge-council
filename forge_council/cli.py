@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import json
 import sys
@@ -50,6 +51,95 @@ def _make_engine() -> tuple[CouncilEngine, RoleMemory]:
     memory = RoleMemory(store.db_path)
     engine = CouncilEngine(proxy_url=proxy_url, memory=memory, memory_limit=defaults.get("memory_limit", 3))
     return engine, memory
+
+
+# ─── Auto-context from project files ──────────────────────────────────────────
+
+# Maximum bytes to read per file (controls context size sent to experts)
+_MAX_FILE_BYTES = 8_000  # ~8KB per file, enough for key code sections
+
+# File patterns to collect, organized by type
+# Each entry: (glob_pattern, label, max_files)
+_CONTEXT_GATHERERS: list[tuple[str, str, int]] = [
+    # Project config
+    ("**/pyproject.toml", "构建配置", 1),
+    ("**/setup.py", "构建配置", 1),
+    ("**/setup.cfg", "构建配置", 1),
+    ("**/package.json", "项目配置", 1),
+    ("**/CLAUDE.md", "项目指令", 1),
+    # Entry points
+    ("**/main.py", "入口文件", 1),
+    ("**/__main__.py", "入口文件", 1),
+    ("**/index.{ts,js}", "入口文件", 1),
+    ("**/app.{ts,js,py}", "入口文件", 1),
+    # Core modules
+    ("**/engine.{py,ts,js}", "核心引擎", 1),
+    ("**/config.{py,ts,js,json}", "配置文件", 2),
+    ("**/models.{py,ts,js}", "数据模型", 1),
+    # Key implementation
+    ("**/strategies/**/*.{py,ts,js}", "策略模块", 2),
+    ("**/services/**/*.{py,ts,js}", "服务层", 2),
+    ("**/factors/**/*.{py,ts,js}", "因子模块", 2),
+    ("**/backtest*.{py,ts,js}", "回测引擎", 1),
+    ("**/*_test.{py,ts,js}", "测试文件", 1),
+    # Architecture files
+    ("**/SPECS/*.md", "规格文档", 3),
+    ("**/docs/**/*.md", "文档", 3),
+    ("**/src/**/*.{ts,js}", "源码", 4),
+]
+
+
+def _collect_project_context(project_path: str) -> str:
+    """Collect code context from a project directory for ForgeCouncil experts.
+
+    Reads key files (entry points, configs, core modules) and returns
+    a structured summary that gets injected into the discussion topic.
+
+    This gives experts actual code to reason about instead of guessing.
+    """
+    root = Path(project_path)
+    if not root.is_dir():
+        return ""
+
+    sections: list[str] = []
+    sections.append(f"### 项目路径\n`{project_path}`\n")
+    sections.append(f"### 目录结构")
+
+    # Collect top-level structure
+    try:
+        top_dirs = sorted([
+            d.name for d in root.iterdir()
+            if d.is_dir() and not d.name.startswith('.') and d.name not in ('node_modules', '__pycache__', '.git', 'venv', '.venv', 'dist', 'build')
+        ])
+        sections.append("\n".join(f"- {d}/" for d in top_dirs))
+    except OSError:
+        sections.append("(无法读取目录)")
+
+    # Collect key files by pattern
+    sections.append(f"\n### 关键文件内容")
+    files_collected = 0
+
+    for pattern, label, max_files in _CONTEXT_GATHERERS:
+        if files_collected >= 20:  # Cap total files to keep context manageable
+            break
+        matched = sorted(root.glob(pattern))[:max_files]
+        for filepath in matched:
+            if files_collected >= 20:
+                break
+            try:
+                content = filepath.read_text(encoding="utf-8", errors="replace")
+                if len(content) > _MAX_FILE_BYTES:
+                    content = content[:_MAX_FILE_BYTES] + f"\n\n... (截断，共 {len(content)} 字节)"
+                rel = filepath.relative_to(root)
+                sections.append(f"\n---\n**{label}** `{rel}`:\n```\n{content}\n```")
+                files_collected += 1
+            except (OSError, UnicodeDecodeError):
+                continue
+
+    if files_collected == 0:
+        return ""
+
+    return "\n".join(sections)
 
 
 def _parse_roles(role_strings: tuple[str, ...]) -> list[AgentRole]:
@@ -256,19 +346,21 @@ def cli():
               default=["SystemArchitect", "SoftwareDeveloper", "TheOpponent"],
               help="Council member roles, comma-separated.")
 @click.option("--rounds", "-n", default=None, type=int, help="Number of discussion rounds (default from config).")
-@click.option("--tier", "-t", type=click.Choice(["fast", "strong"]), default=None,
-              help="Model tier: fast (Sonnet) or strong (Opus) (default from config).")
+@click.option("--tier", "-t", type=click.Choice(["haiku", "fable", "sonnet", "opus", "fast", "strong"]), default=None,
+              help="Model tier: haiku/fable/sonnet/opus (CC Switch models). Legacy: fast=sonnet, strong=opus. Default: fable (role defaults apply).")
 @click.option("--output", "-o", type=click.Path(), help="Save discussion to markdown file.")
 @click.option("--json", "as_json", is_flag=True, help="Output as JSON.")
 @click.option("--quiet", "-q", is_flag=True, help="Minimal output.")
+@click.option("--context", "context_text", default=None, help="Additional context (code, project info) to inject into the discussion. Pipe with - to read from stdin.")
+@click.option("--project", "project_path", type=click.Path(exists=True), help="Project path to auto-collect code context from. CLI will read key files and inject them as context for experts.")
 @click.option("--triggered-by", hidden=True, help="Internal: who triggered this discussion.")
 @click.option("--auto-calibrate", "auto_calibrate", is_flag=True,
               help="Automatically calibrate all experts after the discussion (L2).")
 @click.option("--auto-evolve", "auto_evolve", is_flag=True,
               help="After calibration, automatically evolve experts that qualify (L3).")
 def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | None,
-            output: str | None, as_json: bool, quiet: bool, triggered_by: str | None,
-            auto_calibrate: bool, auto_evolve: bool):
+            output: str | None, as_json: bool, quiet: bool, context_text: str | None,
+            project_path: str | None, triggered_by: str | None, auto_calibrate: bool, auto_evolve: bool):
     """Run a council discussion on TOPIC."""
     if len(topic) > 2000:
         console.print("[red]Topic too long (max 2000 characters).[/red]")
@@ -277,9 +369,29 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
         console.print("[red]Topic cannot be empty.[/red]")
         sys.exit(1)
 
+    # Step 0: Collect context from project files (auto mode)
+    if project_path:
+        if not quiet:
+            console.print(f"[dim]Collecting context from {project_path}...[/dim]")
+        project_context = _collect_project_context(project_path)
+        if project_context:
+            if context_text:
+                context_text = context_text + "\n\n" + project_context
+            else:
+                context_text = project_context
+            if not quiet:
+                console.print(f"[dim]Context collected: {len(project_context)} chars from project files.[/dim]")
+
+    # Step 0b: Inject explicit context into topic if provided
+    if context_text:
+        if context_text == '-':
+            context_text = sys.stdin.read()
+        context_block = f"\n\n## 上下文（由调用方注入）\n{context_text}\n"
+        topic = topic + context_block
+
     defaults = get_defaults()
     rounds = rounds or defaults.get("default_rounds", 3)
-    tier = tier or "fast"
+    tier = tier or "fable"
 
     if triggered_by:
         safe = triggered_by.replace("\n", "").replace("\r", "")[:64]

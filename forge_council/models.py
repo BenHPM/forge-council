@@ -28,8 +28,32 @@ class Provider(str, Enum):
 
 
 class ModelTier(str, Enum):
-    FAST = "fast"
-    STRONG = "strong"
+    """Model tiers for ForgeCouncil discussions.
+
+    Primary names match CC Switch model identifiers (haiku, fable, sonnet, opus).
+    Backward-compatible aliases FAST/STRONG map to sonnet/opus respectively.
+    """
+
+    HAIKU = "haiku"
+    FABLE = "fable"
+    SONNET = "sonnet"
+    OPUS = "opus"
+
+    # Backward-compatible aliases: name differs but maps to same API model
+    # _value2member_map_ handles the "fast" → SONNET, "strong" → OPUS mapping
+    FAST = "sonnet"     # legacy name for sonnet
+    STRONG = "opus"     # legacy name for opus
+
+    @classmethod
+    def _missing_(cls, value: str) -> "ModelTier":
+        """Allow legacy tier names ('fast', 'strong') as input."""
+        mapping = {
+            "fast": cls.SONNET,
+            "strong": cls.OPUS,
+        }
+        if value.lower() in mapping:
+            return mapping[value.lower()]
+        raise ValueError(f"'{value}' is not a valid ModelTier")
 
 
 class AgentRole(str, Enum):
@@ -43,6 +67,17 @@ class AgentRole(str, Enum):
     PRODUCT = "ProductManager"
     RESEARCHER = "WebResearcher"
     QA = "QaTester"
+    UX_DESIGNER = "UxDesigner"
+    DATABASE = "DatabaseEngineer"
+    ANALYST = "DataAnalyst"
+    FORENSIC = "ForensicAgent"
+    DOCUMENTER = "DocumentationWriter"
+    TALENT = "TalentAcquisition"
+    HIRING_MGR = "HiringManager"
+    COMPENSATION = "CompensationAnalyst"
+    EXECUTIVE = "ExecutiveAdvisor"
+    CZECH_LAW = "CzechLawAdvisor"
+    INDUSTRY = "IndustryExpert"
 
 
 class ModelConfig(BaseModel):

@@ -1,7 +1,7 @@
 ---
 name: HiringCouncil
 version: 0.4.0
-description: "Convene a hiring council -- multi-agent review of job postings, role definitions, and hiring strategy. USE WHEN job posting review, role design, hiring decisions, compensation review, recruitment strategy."
+description: "Convene a hiring council -- multi-agent review of job postings, role definitions, and hiring strategy. USE WHEN job posting review, role design, hiring decisions, compensation review, recruitment strategy, needs hiring advice from multiple perspectives, wants to evaluate a job posting, 招聘评审/职位评审/JD评审/帮我看看这个招聘."
 argument-hint: "[job posting file, role description, or hiring question] [autonomous|interactive|quick]"
 ---
 

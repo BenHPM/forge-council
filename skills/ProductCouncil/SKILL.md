@@ -1,7 +1,7 @@
 ---
 name: ProductCouncil
 version: 0.2.0
-description: "Convene a product council — multi-agent review of requirements, features, and product strategy. USE WHEN requirements review, feature scoping, product decisions, go/no-go, payments review."
+description: "Convene a product council — multi-agent review of requirements, features, and product strategy. USE WHEN requirements review, feature scoping, product decisions, go/no-go, payments review, needs product feedback from multiple roles, wants to evaluate a feature idea, product strategy discussion, 产品评审/需求评审/功能评审/帮我看看这个方案/大家评评这个功能."
 argument-hint: "[requirements doc, feature spec, product question, or strategy decision] [autonomous|interactive|quick]"
 ---
 

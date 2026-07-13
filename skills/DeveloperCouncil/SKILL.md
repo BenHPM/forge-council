@@ -1,7 +1,7 @@
 ---
 name: DeveloperCouncil
 version: 0.1.0
-description: "Convene a developer council — 3-round debate for code review, architecture, and debugging. USE WHEN multi-perspective code review, architecture decisions, team-based problem solving, developer council."
+description: "Convene a developer council — 3-round debate for code review, architecture, and debugging. USE WHEN multi-perspective code review, architecture decisions, team-based problem solving, developer council, needs code reviewed by multiple experts, PR review, implementation quality check, 代码评审/多人评审/架构评审/让大家看看这段代码/帮我review一下."
 argument-hint: "[task description, PR reference, file paths, or architectural question] [autonomous|interactive|quick]"
 ---
 

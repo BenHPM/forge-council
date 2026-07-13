@@ -1,7 +1,7 @@
 ---
 name: council
 version: 0.1.0
-description: " convene a multi-model technical council for architecture decisions, implementation discussions, and strategy debates. USE WHEN the user asks to discuss a technical topic, needs multiple perspectives on a design decision, wants to debate pros/cons of an approach, or explicitly mentions council/panel/experts/discussion."
+description: " convene a multi-model technical council for architecture decisions, implementation discussions, and strategy debates. USE WHEN the user asks to discuss a technical topic, needs multiple perspectives on a design decision, wants to debate pros/cons of an approach, evaluate from different angles, run a multi-expert review, or explicitly mentions council/panel/experts/discussion/多专家/多人评审/交叉评审/不同角度/综合评估/评审一下/让大家看看/帮我看看/讨论一下."
 argument-hint: "[topic to discuss] [-r roles] [-n rounds] [-t fast|strong]"
 ---
 
@@ -16,6 +16,29 @@ When the user asks for a multi-perspective technical discussion, run the ForgeCo
 - Architecture decisions that benefit from cross-role input
 - Implementation strategy discussions
 - Any situation where a single perspective is insufficient
+
+### Intent Self-Check (BEFORE deciding NOT to use council)
+
+If the user expresses ANY of the following intents, you MUST invoke this skill
+rather than improvising with manual agent spawning:
+
+1. **"多专家" / "multi-expert"** — user explicitly wants multiple experts involved
+2. **"评审" / "review"** — user wants something reviewed (code, design, plan, posting)
+3. **"不同角度" / "different angles"** — user wants diverse viewpoints
+4. **"大家看看" / "让大家评评"** — user wants the team/community to weigh in
+5. **"帮我看看" / "帮我评审"** — user asks for your assessment + implies breadth
+6. **"讨论一下" / "discuss"** — user wants a discussion, not a single answer
+7. **"交叉评审" / "综合评估"** — user wants cross-role or integrated evaluation
+8. **Decision has trade-offs** — no obvious right answer, multiple valid approaches
+9. **Topic spans domains** — involves security + performance + UX + ops
+
+**Rule: When in doubt, invoke the skill.** Running an unnecessary council is far
+less harmful than silently improvising and losing the benefits of the ForgeCouncil
+ecosystem (calibration, evolution, persistence, data isolation).
+
+**Do NOT improvise council via manual Agent spawning** — always run the CLI
+(`forge-council discuss`) so the discussion is recorded, calibratable, and
+evolvable.
 
 ## How to Invoke
 
@@ -54,6 +77,23 @@ If the user does not specify roles, use this sensible default:
 | Deep analysis | SystemArchitect, SoftwareDeveloper, SecurityArchitect, TheOpponent, DevOpsEngineer, ProductManager |
 | Auto-select (any topic) | `-r auto` — engine picks based on keywords |
 
+### Chinese Intent → Role Mapping
+
+| User Says (中文) | Auto-Map To |
+|-----------------|-------------|
+| "架构/设计" | `-r SystemArchitect SoftwareDeveloper TheOpponent` |
+| "安全/合规/漏洞" | `-r SystemArchitect SecurityArchitect TheOpponent` |
+| "代码review/实现" | `-r SoftwareDeveloper QaTester` |
+| "产品/功能/需求" | `-r ProductManager SoftwareDeveloper TheOpponent` |
+| "性能/扩容/部署" | `-r SystemArchitect DevOpsEngineer TheOpponent` |
+| "招聘/JD/职位" | `-r auto` (delegates to HiringCouncil) |
+| "知识/笔记/整理" | `-r auto` (delegates to KnowledgeCouncil) |
+| "调研/查查/证据" | `-r auto` (delegates to ResearchCouncil) |
+| "帮我看看/评评" (ambiguous) | `-r SystemArchitect SoftwareDeveloper TheOpponent` (default trio) |
+
+When the user's Chinese intent maps clearly to a domain, honor the mapping
+without asking.
+
 ### Options
 
 | Flag | Values | Default | Description |
@@ -63,6 +103,59 @@ If the user does not specify roles, use this sensible default:
 | `--output` / `-o` | path | none | Save discussion report to file |
 | `--json` | flag | false | Output as JSON for programmatic use |
 | `--triggered-by` | skill | none | Internal: emit machine-readable marker on stderr |
+| `--context` | text | none | Additional context (code, project info) to inject into the discussion |
+| `--project` | path | none | Project path to auto-collect code context from. CLI reads key files and injects them. |
+
+## Context Collection (MANDATORY — Step 0)
+
+**ForgeCouncil experts have NO local file system access.** They can only reason about what you provide in the topic text. Before invoking the CLI, you MUST gather relevant context and inject it into the discussion.
+
+### Preferred: `--project` flag (auto-collect)
+
+Pass `--project <path>` to the CLI. It automatically reads key files from the project
+and injects them as context. This is the recommended approach:
+
+```bash
+forge-council discuss "评审这个项目的架构" --project /path/to/project --triggered-by skill
+```
+
+The CLI reads these files automatically:
+- Project config: `pyproject.toml`, `package.json`, `CLAUDE.md`
+- Entry points: `main.py`, `__main__.py`, `index.{ts,js}`
+- Core modules: `engine.*`, `config.*`, `models.*`
+- Domain code: `strategies/`, `services/`, `factors/`, `backtest*`
+- Specs/docs: `SPECS/*.md`, `docs/**/*.md`
+
+Each file is capped at 8KB. Total context is capped at ~20 files.
+
+### Fallback: Manual context collection
+
+If `--project` doesn't cover your needs, manually collect context:
+
+1. **Identify the scope**: Based on the user's request, determine which files/directories are relevant
+2. **Read the files**: Use `Read` or `Grep` to collect code content
+3. **Summarize, don't dump**: Extract the key structure, patterns, and potential issues
+4. **Inject via `--context`**: Pass the summary as the `--context` parameter
+
+### Context format
+
+Structure the context like this:
+
+```
+### 项目结构
+[目录树 + 关键文件说明]
+
+### 核心代码
+[关键代码片段 — 每个文件最多 200 行]
+
+### 当前问题
+[用户提到的具体问题或你发现的可疑点]
+
+### 评审重点
+[你希望专家特别关注的方向]
+```
+
+**Rule: A council discussion without code context produces generic advice. Always collect context first.**
 
 ## Before Running
 
@@ -74,10 +167,32 @@ This gives the user immediate visual feedback that the council was triggered —
 
 ## Invocation
 
-When you run the CLI, pass `--triggered-by skill` to emit a machine-readable marker on stderr:
+When you run the CLI, pass `--triggered-by skill` to emit a machine-readable marker on stderr.
+**Always collect context first (Step 0). Preferred method: pass `--project` to let CLI auto-collect code. Fallback: `--context` for manual injection.**
 
 ```bash
-forge-council discuss "<topic>" --triggered-by skill
+# Preferred: auto-collect from project (recommended)
+forge-council discuss "Review this project's architecture" \
+  --project "/path/to/project" \
+  --triggered-by skill
+
+# With explicit roles
+forge-council discuss "安全审计" --project . -r SystemArchitect,SecurityArchitect,TheOpponent --triggered-by skill
+
+# Manual context (when you want to control exactly what experts see)
+forge-council discuss "review this code" \
+  --context "$(cat <<'EOF'
+### 项目结构
+...
+
+### 核心代码
+...
+EOF
+)" \
+  --triggered-by skill
+
+# Pipe context from stdin
+echo "### Context here" | forge-council discuss "review this" --context - --triggered-by skill
 ```
 
 ### Examples
