@@ -16,13 +16,13 @@ jobs:
               with:
                   python-version: "3.12"
 
-            - name: Setup forge
-              uses: [替换为你的 GitHub 用户名]/forge-cli/.github/actions/setup-forge@main
-
-            - name: Install tools
+            - name: Install dependencies
               run: |
+                  pip install -e ".[dev]"
                   pip install semgrep
                   sudo apt-get install -y gitleaks
 
-            - name: Validate
-              uses: j178/prek-action@v2
+            - name: Run quality checks
+              run: |
+                  pip install pre-commit
+                  pre-commit run --all-files
