@@ -1,30 +1,18 @@
 ---
 name: DebateCouncil
-version: 0.1.0
+version: 0.2.0
 description: "Convene a PAI-style council — 3-round debate where specialists challenge each other. USE WHEN multi-perspective discussion, architecture debate, strategy decisions, cross-domain analysis, needs multiple viewpoints, wants experts to weigh in, decision needs cross-role input, 多专家讨论/不同角度/交叉分析/决策评审/帮我看看/让大家评评."
 argument-hint: "[topic or question to debate] [with security|with opponent|with docs] [autonomous|interactive|quick]"
+extends: _shared
 ---
 
 # DebateCouncil
 
-You are the **moderator** of a council debate. Your job is to convene diverse specialists, run a structured 3-round debate where they respond to each other's points, and synthesize the discussion into a clear recommendation.
+> Extends: [Council Skill Template](../_shared/SKILL.md)
+>
+> This skill adds the debate-specific roster, optional extras, and verdict format on top of the shared template.
 
-## Step 1: Parse Input
-
-Extract from the user's input:
-
-1. **Topic**: The question or subject to debate
-2. **Optional extras**: "with security" → add SecurityArchitect, "with opponent" → add TheOpponent, "with docs" → add DocumentationWriter
-3. **Mode**: Detected from keywords (default if none specified):
-
-| Keyword | Mode | Behavior |
-|---------|------|----------|
-| _(none)_ | checkpoint | Pause after Round 1 for user input |
-| "autonomous", "fast", "no checkpoints" | autonomous | All 3 rounds without interruption |
-| "interactive", "step by step" | interactive | Pause after every round |
-| "quick", "quick check" | quick | Round 1 only + synthesis |
-
-## Step 2: Select Roster
+## Roster
 
 **Default (always)**: SystemArchitect, UxDesigner, SoftwareDeveloper, WebResearcher
 
@@ -35,22 +23,6 @@ Extract from the user's input:
 | "with security", auth/data/compliance topics | SecurityArchitect |
 | "with opponent", high-stakes decision, major pivot | TheOpponent |
 | "with docs", public-facing, API, documentation | DocumentationWriter |
-
-## Step 3: Spawn Team
-
-1. **TeamCreate** with name `council`
-2. For each roster member, spawn via **Task** tool:
-   - `team_name: "council"`
-   - `subagent_type: "{AgentName}"` (e.g., `SystemArchitect`, `UxDesigner`, `SoftwareDeveloper`, `WebResearcher`)
-   - `name: "council-{role}"` (e.g., `council-arch`, `council-design`, `council-dev`, `council-research`)
-   - `mode: "bypassPermissions"`
-   - Prompt includes:
-     - The topic/question
-     - Their specific perspective to bring
-     - Round 1 instruction: "Give your initial position on this topic from your specialist perspective. 50-150 words. Be specific and direct."
-     - Instruction to send findings via SendMessage
-
-3. **TaskCreate** for each specialist
 
 ## Step 4: Round 1 — Initial Positions
 
@@ -75,47 +47,7 @@ Then ask via **AskUserQuestion**:
 
 If user adds context, include it in Round 2 prompts. If user skips, go to Step 6.
 
-## Step 5: Rounds 2 & 3 — Debate
-
-### Round 2: Responses & Challenges
-
-Send each specialist (via **SendMessage**) the full Round 1 transcript plus any user context:
-
-```
-Here are the Round 1 positions from all specialists:
-
-[Full Round 1 transcript]
-
-[User context if provided]
-
-ROUND 2 INSTRUCTION: Respond to specific points from other specialists BY NAME. Challenge assumptions, build on ideas, point out what others missed. You MUST reference at least one other specialist's position. 50-150 words.
-```
-
-Collect all Round 2 responses.
-
-**If interactive mode**: Present Round 2 and ask user before proceeding to Round 3.
-
-### Round 3: Synthesis & Convergence
-
-Send each specialist the full Round 1 + Round 2 transcript:
-
-```
-Here is the full debate transcript (Rounds 1-2):
-
-[Full transcript]
-
-ROUND 3 INSTRUCTION: Given the full discussion, identify:
-1. Where the council AGREES (convergence points)
-2. Where you still DISAGREE and why
-3. Your FINAL recommendation considering all perspectives
-50-150 words. Be direct about your position.
-```
-
-Collect all Round 3 responses.
-
-## Step 6: Synthesize and Teardown
-
-Produce the final verdict:
+## Step 6: Synthesize and Teardown — Verdict Format
 
 ```markdown
 ### Council Debate: [Topic]
@@ -143,29 +75,3 @@ Where specialists still differ — present both sides fairly.
 #### Recommended Path
 Synthesized recommendation that accounts for all perspectives. Prioritized action items.
 ```
-
-After synthesis:
-1. Send **shutdown_request** to each teammate
-2. **TeamDelete** to clean up
-
-## Step 7: Sequential Fallback
-
-If agent teams are not available:
-
-> **Gemini CLI Note**: In the Gemini CLI, the `Task` tool is replaced by direct `@`-invocation. Instead of spawning a task, invoke the specialist directly in your prompt using `@AgentName` (e.g., `Hey @SystemArchitect, please review...`). This pulls the specialist's instructions and context into the current session.
-
-1. **Round 1**: For each roster member, use **Task** tool (no `team_name`) with `subagent_type: "{AgentName}"`. Collect results.
-2. **[Checkpoint]**: Present positions, ask user (same as Step 4).
-3. **Round 2**: For each, spawn new Task with Round 1 transcript + Round 2 instruction.
-4. **Round 3**: For each, spawn new Task with Round 1+2 transcript + Round 3 instruction.
-5. Synthesize using the same verdict format.
-
-Each round's Tasks can run in parallel. Total: 3 rounds × N agents as separate Task calls.
-
-## Constraints
-
-- The main session IS the moderator — do not spawn a `council-moderator` agent
-- Provide full context in every prompt — agents don't inherit conversation or previous rounds
-- In Round 2+, agents MUST reference other specialists by name — generic responses should be flagged
-- If the topic is trivial or has an obvious answer, skip the council and just answer — tell the user a debate isn't warranted
-- Maximum roster size: 7 (4 default + 3 optional). More voices doesn't mean better debate.

@@ -2,15 +2,41 @@
 
 from __future__ import annotations
 
+import logging
+import sqlite3
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-import sqlite3
-
 from forge_council.models import AgentRole, Experience
 
+logger = logging.getLogger(__name__)
+
 __all__ = ["RoleMemory"]
+
+
+# ─── SQLite retry helper ───────────────────────────────────────────────────────
+
+_MAX_RETRIES = 5
+_RETRY_BASE_DELAY = 0.05  # seconds
+
+
+def _with_retry(fn, max_retries: int = _MAX_RETRIES):
+    """Execute a SQLite operation with automatic retry on database-locked errors."""
+    last_error: Exception | None = None
+    for attempt in range(1, max_retries + 1):
+        try:
+            return fn()
+        except sqlite3.OperationalError as e:
+            if "database is locked" in str(e):
+                last_error = e
+                delay = _RETRY_BASE_DELAY * (2 ** (attempt - 1))
+                logger.warning("SQLite locked, retry %d/%d after %.2fs", attempt, max_retries, delay)
+                time.sleep(delay)
+                continue
+            raise
+    raise last_error or RuntimeError("SQLite operation failed with no error recorded")
 
 
 class RoleMemory:
@@ -26,57 +52,74 @@ class RoleMemory:
         self._init_db()
 
     def _init_db(self):
-        with sqlite3.connect(self.db_path) as conn:
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("""
-                CREATE TABLE IF NOT EXISTS experiences (
-                    id TEXT PRIMARY KEY,
-                    role TEXT NOT NULL,
-                    topic TEXT NOT NULL,
-                    topic_category TEXT DEFAULT '',
-                    position TEXT NOT NULL,
-                    reasoning_summary TEXT DEFAULT '',
-                    outcome TEXT,
-                    outcome_notes TEXT DEFAULT '',
-                    session_id TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    calibrated_at TEXT
+        def _create_tables():
+            with sqlite3.connect(self.db_path) as conn:
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS schema_version (
+                        version INTEGER PRIMARY KEY,
+                        applied_at TEXT DEFAULT CURRENT_TIMESTAMP
+                    )
+                """)
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS experiences (
+                        id TEXT PRIMARY KEY,
+                        role TEXT NOT NULL,
+                        topic TEXT NOT NULL,
+                        topic_category TEXT DEFAULT '',
+                        position TEXT NOT NULL,
+                        reasoning_summary TEXT DEFAULT '',
+                        outcome TEXT,
+                        outcome_notes TEXT DEFAULT '',
+                        session_id TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        calibrated_at TEXT
+                    )
+                """)
+                conn.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_experiences_role
+                    ON experiences(role)
+                """)
+                conn.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_experiences_outcome
+                    ON experiences(outcome)
+                """)
+                # v1: initial schema
+                conn.execute(
+                    "INSERT OR IGNORE INTO schema_version (version) VALUES (?)",
+                    (1,),
                 )
-            """)
-            conn.execute("""
-                CREATE INDEX IF NOT EXISTS idx_experiences_role
-                ON experiences(role)
-            """)
-            conn.execute("""
-                CREATE INDEX IF NOT EXISTS idx_experiences_outcome
-                ON experiences(outcome)
-            """)
-            conn.commit()
+                conn.commit()
+
+        _with_retry(_create_tables)
 
     def record(self, experience: Experience) -> str:
         """Store a new experience (uncallibrated). Returns the ID."""
-        with sqlite3.connect(self.db_path) as conn:
-            conn.execute(
-                """INSERT INTO experiences
-                   (id, role, topic, topic_category, position, reasoning_summary,
-                    outcome, outcome_notes, session_id, created_at, calibrated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    experience.id,
-                    experience.role.value,
-                    experience.topic,
-                    experience.topic_category,
-                    experience.position,
-                    experience.reasoning_summary,
-                    experience.outcome,
-                    experience.outcome_notes,
-                    experience.session_id,
-                    experience.created_at.isoformat(),
-                    experience.calibrated_at.isoformat() if experience.calibrated_at else None,
-                ),
-            )
-            conn.commit()
-        return experience.id
+        def _do_insert():
+            with sqlite3.connect(self.db_path) as conn:
+                conn.execute(
+                    """INSERT INTO experiences
+                       (id, role, topic, topic_category, position, reasoning_summary,
+                        outcome, outcome_notes, session_id, created_at, calibrated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        experience.id,
+                        experience.role.value,
+                        experience.topic,
+                        experience.topic_category,
+                        experience.position,
+                        experience.reasoning_summary,
+                        experience.outcome,
+                        experience.outcome_notes,
+                        experience.session_id,
+                        experience.created_at.isoformat(),
+                        experience.calibrated_at.isoformat() if experience.calibrated_at else None,
+                    ),
+                )
+                conn.commit()
+            return experience.id
+
+        return _with_retry(_do_insert)
 
     def load_for_role(self, role: AgentRole, limit: int = 5) -> list[Experience]:
         """Load recent experiences for a specific role.
@@ -109,15 +152,18 @@ class RoleMemory:
 
     def calibrate(self, experience_id: str, outcome: str, notes: str = "") -> bool:
         """Mark an experience as calibrated with its outcome."""
-        with sqlite3.connect(self.db_path) as conn:
-            cursor = conn.execute(
-                """UPDATE experiences
-                   SET outcome = ?, outcome_notes = ?, calibrated_at = ?
-                   WHERE id = ?""",
-                (outcome, notes, datetime.now().isoformat(), experience_id),
-            )
-            conn.commit()
-            return cursor.rowcount > 0
+        def _do_update():
+            with sqlite3.connect(self.db_path) as conn:
+                cursor = conn.execute(
+                    """UPDATE experiences
+                       SET outcome = ?, outcome_notes = ?, calibrated_at = ?
+                       WHERE id = ?""",
+                    (outcome, notes, datetime.now().isoformat(), experience_id),
+                )
+                conn.commit()
+                return cursor.rowcount > 0
+
+        return _with_retry(_do_update)
 
     def stats(self) -> dict[str, Any]:
         """Get memory statistics."""
@@ -149,7 +195,7 @@ class RoleMemory:
             position=row["position"],
             reasoning_summary=row["reasoning_summary"],
             outcome=row["outcome"],
-            outcome_notes=row["outcome_notes"],
+            outcome_notes=row["outcome_notes"] or "",
             session_id=row["session_id"],
             created_at=datetime.fromisoformat(row["created_at"]),
             calibrated_at=(

@@ -421,7 +421,7 @@ class TestEngine:
 
     @pytest.mark.asyncio
     async def test_discuss_runs_all_rounds(self, engine):
-        async def mock_call(member, prompt, max_tokens=4096):
+        async def mock_call(member, prompt, max_tokens=4096, model_override=None):
             return "Mock response from model."
 
         engine._call_model = mock_call
@@ -434,7 +434,7 @@ class TestEngine:
     async def test_round_builds_context_from_previous(self, engine):
         prompts_seen = []
 
-        async def tracking_call(member, prompt, max_tokens=4096):
+        async def tracking_call(member, prompt, max_tokens=4096, model_override=None):
             prompts_seen.append(prompt)
             return "Response"
 
@@ -452,7 +452,7 @@ class TestEngine:
     async def test_round_error_handling(self, engine):
         """Errors are isolated to round_data.errors, responses are clean."""
 
-        async def failing_call(member, prompt, max_tokens=4096):
+        async def failing_call(member, prompt, max_tokens=4096, model_override=None):
             raise RuntimeError("API timeout")
 
         engine._call_model = failing_call
@@ -465,7 +465,7 @@ class TestEngine:
         # Test 2: partial failure — 1 succeeds, 1 fails
         arch_id = session.members[0].id if session.members else "arch"
 
-        async def mixed_call(member, prompt, max_tokens=4096):
+        async def mixed_call(member, prompt, max_tokens=4096, model_override=None):
             if member.role == AgentRole.ARCHITECT:
                 return "Architect says OK"
             raise RuntimeError("Developer timeout")
@@ -531,7 +531,7 @@ class TestEngine:
     @pytest.mark.asyncio
     async def test_discuss_propagates_member_error(self, engine):
         """When all members fail, _round raises RuntimeError."""
-        async def fail(member, prompt, max_tokens=4096):
+        async def fail(member, prompt, max_tokens=4096, model_override=None):
             raise RuntimeError("API down")
 
         engine._call_model = fail
@@ -828,7 +828,7 @@ class TestEdgeCases:
             session = engine.build_session("test", [AgentRole.ARCHITECT])
             prompts = []
 
-            async def track_call(member, prompt, max_tokens=4096):
+            async def track_call(member, prompt, max_tokens=4096, model_override=None):
                 prompts.append(prompt)
                 return "response"
 

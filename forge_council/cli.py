@@ -32,22 +32,28 @@ console = Console()
 
 # ─── Helpers ──────────────────────────────────────────────────────────────────
 
-# Shared store instance (uses default path)
+# Per-context store instance (default path only; custom data_dir always fresh)
 _default_store: DiscussionStore | None = None
 
 
-def _get_store() -> DiscussionStore:
+def _get_store(data_dir: str | None = None) -> DiscussionStore:
+    """Get or create a DiscussionStore for the given data directory."""
+    if data_dir:
+        # Custom data_dir: always fresh (no caching to avoid test cleanup issues)
+        db_path = Path(data_dir) / "forge_council.db"
+        return DiscussionStore(db_path=db_path)
+
     global _default_store
     if _default_store is None:
         _default_store = DiscussionStore()
     return _default_store
 
 
-def _make_engine() -> tuple[CouncilEngine, RoleMemory]:
+def _make_engine(data_dir: str | None = None) -> tuple[CouncilEngine, RoleMemory]:
     """Create engine + memory sharing the same SQLite database."""
     defaults = get_defaults()
     proxy_url = get_proxy_url()
-    store = _get_store()
+    store = _get_store(data_dir)
     memory = RoleMemory(store.db_path)
     engine = CouncilEngine(proxy_url=proxy_url, memory=memory, memory_limit=defaults.get("memory_limit", 3))
     return engine, memory
@@ -57,6 +63,9 @@ def _make_engine() -> tuple[CouncilEngine, RoleMemory]:
 
 # Maximum bytes to read per file (controls context size sent to experts)
 _MAX_FILE_BYTES = 8_000  # ~8KB per file, enough for key code sections
+
+# Total context size limit (all files combined) — prevents sending megabytes
+_MAX_TOTAL_BYTES = 100_000  # 100KB total
 
 # File patterns to collect, organized by type
 # Each entry: (glob_pattern, label, max_files)
@@ -88,6 +97,70 @@ _CONTEXT_GATHERERS: list[tuple[str, str, int]] = [
     ("**/src/**/*.{ts,js}", "源码", 4),
 ]
 
+# Sensitive file names — never include these in context sent to external APIs.
+# These files contain secrets, keys, tokens, or credentials.
+_SENSITIVE_FILES: set[str] = {
+    # Env files with secrets
+    ".env", ".env.local", ".env.production", ".env.staging", ".env.test",
+    ".envrc", ".flaskenv", ".djangoenv",
+    # Private key file names
+    "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
+    # Cloud/container credentials
+    "credentials.json", "service_account.json", "application_default_credentials.json",
+    "kubeconfig", "kubelet.conf",
+    # Tool credentials
+    ".npmrc", ".pypirc", ".netrc", ".git-credentials",
+    ".s3cfg",
+    # Other secret files
+    "htpasswd", ".htpasswd",
+}
+
+# Sensitive file extensions — glob patterns checked against relative path
+_SENSITIVE_EXTS: tuple[str, ...] = (".pem", ".key", ".p12", ".pfx", ".secret", ".token")
+
+# Maximum files to collect (keeps context manageable for LLM)
+_MAX_FILES = 20
+
+
+def _is_sensitive(filepath: Path, root: Path) -> bool:
+    """Check if a file matches sensitive file patterns."""
+    try:
+        rel_path = filepath.relative_to(root)
+        name = rel_path.name
+    except ValueError:
+        return True  # Outside root → treat as sensitive
+    # Check exact name matches
+    if name in _SENSITIVE_FILES:
+        return True
+    # Check sensitive extensions against the relative path
+    for ext in _SENSITIVE_EXTS:
+        if rel_path.name.endswith(ext):
+            return True
+    return False
+
+
+def _is_safe_within_root(filepath: Path, root: Path) -> bool:
+    """Verify that filepath is within root (no path traversal)."""
+    try:
+        filepath.resolve().relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+# Excluded directories for context collection
+_CONTEXT_EXCLUDE_DIRS = frozenset({
+    "node_modules", "__pycache__", ".git", "venv", ".venv",
+    "dist", "build", ".tox", ".mypy_cache", ".pytest_cache",
+})
+
+
+def _should_exclude(filepath: Path, root: Path) -> bool:
+    """Check if a filepath should be excluded from context collection."""
+    rel = filepath.relative_to(root)
+    parts = set(rel.parts)
+    return bool(parts & _CONTEXT_EXCLUDE_DIRS)
+
 
 def _collect_project_context(project_path: str) -> str:
     """Collect code context from a project directory for ForgeCouncil experts.
@@ -95,9 +168,11 @@ def _collect_project_context(project_path: str) -> str:
     Reads key files (entry points, configs, core modules) and returns
     a structured summary that gets injected into the discussion topic.
 
-    This gives experts actual code to reason about instead of guessing.
+    Security: All file paths are resolved and verified to be within the
+    project root. Common non-source directories (node_modules, .git, etc.)
+    are excluded. Sensitive files (keys, tokens, .env) are never included.
     """
-    root = Path(project_path)
+    root = Path(project_path).resolve()
     if not root.is_dir():
         return ""
 
@@ -118,14 +193,22 @@ def _collect_project_context(project_path: str) -> str:
     # Collect key files by pattern
     sections.append(f"\n### 关键文件内容")
     files_collected = 0
+    total_bytes = 0
 
     for pattern, label, max_files in _CONTEXT_GATHERERS:
-        if files_collected >= 20:  # Cap total files to keep context manageable
+        if files_collected >= _MAX_FILES or total_bytes >= _MAX_TOTAL_BYTES:
             break
         matched = sorted(root.glob(pattern))[:max_files]
         for filepath in matched:
-            if files_collected >= 20:
+            if files_collected >= _MAX_FILES or total_bytes >= _MAX_TOTAL_BYTES:
                 break
+            # Security: verify path is within root and not excluded
+            if not _is_safe_within_root(filepath, root):
+                continue
+            if _should_exclude(filepath, root):
+                continue
+            if _is_sensitive(filepath, root):
+                continue
             try:
                 content = filepath.read_text(encoding="utf-8", errors="replace")
                 if len(content) > _MAX_FILE_BYTES:
@@ -133,6 +216,7 @@ def _collect_project_context(project_path: str) -> str:
                 rel = filepath.relative_to(root)
                 sections.append(f"\n---\n**{label}** `{rel}`:\n```\n{content}\n```")
                 files_collected += 1
+                total_bytes += len(content)
             except (OSError, UnicodeDecodeError):
                 continue
 
@@ -335,9 +419,10 @@ def _print_json(session: DiscussionSession):
 
 @click.group()
 @click.version_option()
-def cli():
+@click.pass_context
+def cli(ctx: click.Context):
     """ForgeCouncil — Multi-model council for technical decisions."""
-    pass
+    ctx.ensure_object(dict)
 
 
 @cli.command(name="discuss")
@@ -358,9 +443,12 @@ def cli():
               help="Automatically calibrate all experts after the discussion (L2).")
 @click.option("--auto-evolve", "auto_evolve", is_flag=True,
               help="After calibration, automatically evolve experts that qualify (L3).")
+@click.option("--data-dir", "data_dir", type=click.Path(file_okay=False, dir_okay=True),
+              help="Directory for ForgeCouncil data (discussions, experiences). Defaults to output/discussions/.")
 def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | None,
             output: str | None, as_json: bool, quiet: bool, context_text: str | None,
-            project_path: str | None, triggered_by: str | None, auto_calibrate: bool, auto_evolve: bool):
+            project_path: str | None, triggered_by: str | None, auto_calibrate: bool, auto_evolve: bool,
+            data_dir: str | None):
     """Run a council discussion on TOPIC."""
     if len(topic) > 2000:
         console.print("[red]Topic too long (max 2000 characters).[/red]")
@@ -410,12 +498,12 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
             console.print("[red]Maximum 8 roles allowed per discussion.[/red]")
             sys.exit(1)
 
-    engine, memory = _make_engine()
+    engine, memory = _make_engine(data_dir)
     session = engine.build_session(topic, parsed_roles, default_tier=ModelTier(tier), auto_roster=auto_roster)
     effective_roles = parsed_roles if parsed_roles else session.members
 
     if auto_roster and not as_json:
-        _, _, rationale = CouncilEngine.auto_select_roster(topic)
+        _, _, rationale = auto_select_roster(topic)
         console.print(f"[dim]Auto-selected experts: {rationale}[/dim]\n")
 
     if not as_json:
@@ -446,7 +534,7 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
     print(f"FORGE_COUNCIL_DONE={status}{error_detail}", file=sys.stderr, flush=True)
 
     try:
-        _get_store().save(session)
+        _get_store(data_dir).save(session)
     except Exception as e:
         console.print(f"[yellow]Warning: failed to save session: {e}[/yellow]")
 
@@ -466,16 +554,15 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
 
     # ── Auto-calibrate (L2) ──────────────────────────────────────────────────
     if auto_calibrate:
-        _run_auto_calibrate(session.id, as_json)
+        _run_auto_calibrate(data_dir, session.id, as_json)
 
-    # ── Auto-evolve (L3) ────────────────────────────────────────────────────
     if auto_evolve:
-        _run_auto_evolve(as_json)
+        _run_auto_evolve(data_dir, as_json, dry_run=True)  # auto-evolve is dry-run only; use --apply for writes
 
 
-def _run_auto_calibrate(session_id: str, as_json: bool = False) -> None:
+def _run_auto_calibrate(data_dir: str | None, session_id: str, as_json: bool = False) -> None:
     """Automatically calibrate all uncalibrated experiences from a session."""
-    store = _get_store()
+    store = _get_store(data_dir)
     memory = RoleMemory(store.db_path)
 
     uncalibrated = [e for e in memory.load_uncalibrated(limit=50) if e.session_id == session_id]
@@ -517,14 +604,19 @@ def _run_auto_calibrate(session_id: str, as_json: bool = False) -> None:
     console.print(f"\n[green]Calibrated {len(calibrated)}/{len(result.get('calibrations', []))} experiences.[/green]")
 
 
-def _run_auto_evolve(as_json: bool) -> None:
-    """Check all roles for evolution eligibility and evolve those that qualify."""
-    store = _get_store()
+def _run_auto_evolve(data_dir: str | None, as_json: bool, dry_run: bool = True) -> None:
+    """Check all roles for evolution eligibility and evolve those that qualify.
+
+    dry_run=True (default): only reports suggestions, does not write to roles.py.
+    dry_run=False: applies suggestions to roles.py. Requires explicit opt-in.
+    """
+    store = _get_store(data_dir)
     memory = RoleMemory(store.db_path)
-    engine = _make_engine()[0]
+    engine = _make_engine(data_dir)[0]
 
     if not as_json:
-        console.print("\n[cyan]Checking which experts qualify for evolution...[/cyan]")
+        mode = "[cyan](dry-run)[/cyan]" if dry_run else "[yellow](writing)[/yellow]"
+        console.print(f"\n[cyan]Checking which experts qualify for evolution... {mode}[/cyan]")
 
     stats = memory.stats()
     evolved_any = False
@@ -557,16 +649,20 @@ def _run_auto_evolve(as_json: bool) -> None:
                 console.print(f"  [dim]{role.value}: no suggestions this round[/dim]")
             continue
 
-        # Auto-apply: write suggestions into roles.py
+        # Apply or preview changes
         writer = EvolutionWriter()
         try:
-            result = writer.apply(report, dry_run=False)
+            result = writer.apply(report, dry_run=dry_run)
             applied = result.get("applied", [])
             skipped = result.get("skipped", [])
             if not as_json:
-                console.print(f"  [green]{role.value}: applied {len(applied)} changes to roles.py[/green]")
+                if dry_run:
+                    console.print(f"  [cyan]{role.value}: {len(applied)} suggestions (dry-run — not written)[/cyan]")
+                    console.print(f"  [dim]Use 'forge-council evolve --role {role.value} --apply' to apply.[/dim]")
+                else:
+                    console.print(f"  [green]{role.value}: applied {len(applied)} changes to roles.py[/green]")
                 for item in applied:
-                    console.print(f"    ✓ {item}")
+                    console.print(f"    {'+ ' if dry_run else '✓ '}{item}")
                 if skipped:
                     console.print(f"  [dim]{role.value}: {len(skipped)} already present[/dim]")
             evolved_any = True
@@ -583,11 +679,13 @@ def _run_auto_evolve(as_json: bool) -> None:
 @cli.command(name="calibrate")
 @click.option("--session-id", "-s", required=True, help="Discussion session ID to calibrate.")
 @click.option("--json", "as_json", is_flag=True, help="Output as JSON.")
-def calibrate(session_id: str, as_json: bool):
+@click.pass_context
+def calibrate(ctx: click.Context, session_id: str, as_json: bool):
     """Calibrate experts' judgments from a past discussion (L2)."""
     from forge_council.calibration import Calibrator, calibrate_session
 
-    store = _get_store()
+    data_dir = ctx.obj.get("data_dir") if ctx.obj else None
+    store = _get_store(data_dir)
     memory = RoleMemory(store.db_path)
 
     session = store.load(session_id)
@@ -653,7 +751,8 @@ def calibrate(session_id: str, as_json: bool):
               help="Apply suggestions to forge_council/roles.py (writes to source).")
 @click.option("--dry-run", "dry_run", is_flag=True,
               help="Preview changes without writing.")
-def evolve(role: str | None, evolve_all: bool, min_calibrations: int, as_json: bool,
+@click.pass_context
+def evolve(ctx: click.Context, role: str | None, evolve_all: bool, min_calibrations: int, as_json: bool,
            apply_changes: bool, dry_run: bool):
     """Analyze experts' calibration history and propose improvements (L3).
 
@@ -667,8 +766,9 @@ def evolve(role: str | None, evolve_all: bool, min_calibrations: int, as_json: b
         console.print("[red]--role and --all are mutually exclusive.[/red]")
         sys.exit(1)
 
-    engine, memory = _make_engine()
-    store = _get_store()
+    data_dir = ctx.obj.get("data_dir") if ctx.obj else None
+    engine, memory = _make_engine(data_dir)
+    store = _get_store(data_dir)
 
     roles_to_process: list[tuple[AgentRole, str]] = []
 
@@ -794,9 +894,11 @@ def config(roles: tuple[str, ...], add_role: str | None):
 @click.option("--limit", "-n", default=10, help="Number of discussions to show.")
 @click.option("--id", "discussion_id", help="Show full discussion by ID.")
 @click.option("--json", "as_json", is_flag=True, help="Output as JSON.")
-def history(limit: int, discussion_id: str | None, as_json: bool):
+@click.pass_context
+def history(ctx: click.Context, limit: int, discussion_id: str | None, as_json: bool):
     """View saved discussion history."""
-    store = _get_store()
+    data_dir = ctx.obj.get("data_dir") if ctx.obj else None
+    store = _get_store(data_dir)
     if discussion_id:
         session = store.load(discussion_id)
         if session is None:

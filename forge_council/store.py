@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from forge_council.models import CouncilMember, DiscussionRound, DiscussionSession
+
+logger = logging.getLogger(__name__)
 
 __all__ = ["DiscussionStore"]
 
@@ -73,45 +76,73 @@ class DiscussionStore:
             conn.commit()
 
     def save(self, session: DiscussionSession) -> str:
-        """Save a discussion session. Returns the file path."""
-        # Save to SQLite
-        with sqlite3.connect(self.db_path) as conn:
-            conn.execute(
-                """INSERT OR REPLACE INTO discussions
-                   (id, topic, mode, members, rounds_count, synthesis, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    session.id,
-                    session.topic,
-                    session.mode,
-                    json.dumps([m.model_dump() for m in session.members]),
-                    len(session.rounds),
-                    session.synthesis,
-                    session.created_at.isoformat(),
-                ),
-            )
-            # Save rounds
-            conn.execute("DELETE FROM discussion_rounds WHERE discussion_id = ?", (session.id,))
-            for rnd in session.rounds:
-                conn.execute(
-                    "INSERT INTO discussion_rounds (discussion_id, round_number, member_responses, member_errors) VALUES (?, ?, ?, ?)",
-                    (session.id, rnd.round_number, json.dumps(rnd.responses), json.dumps(rnd.errors)),
-                )
-            conn.commit()
+        """Save a discussion session atomically to SQLite + Markdown.
 
-        # Save to Markdown
-        md_path = self._save_markdown(session)
-        return str(md_path)
-
-    def _save_markdown(self, session: DiscussionSession) -> Path:
-        """Save discussion as a readable Markdown file."""
+        Writes Markdown to a temp file first, then commits SQLite, then
+        atomically renames the temp file into place. If Markdown fails,
+        SQLite is not committed — preventing dual-write inconsistency.
+        """
         output_dir = self.db_path.parent / "sessions"
         output_dir.mkdir(parents=True, exist_ok=True)
-
         date_str = session.created_at.strftime("%Y-%m-%d")
-        safe_topic = "".join(c if c.isalnum() or c in " -_" else "" for c in session.topic)[:50]
+        safe_topic = self._safe_topic(session.topic)
         filename = f"{date_str}_{safe_topic}_{session.id}.md"
+        final_path = output_dir / filename
+        temp_path = output_dir / f"{filename}.tmp"
 
+        # ── Step 1: Write Markdown content to a temp file ──────────────────────
+        lines = self._build_markdown_lines(session)
+        try:
+            temp_path.write_text("\n".join(lines), encoding="utf-8")
+        except OSError as e:
+            logger.error("Failed to write markdown report to temp file: %s", e)
+            raise
+
+        # ── Step 2: Commit to SQLite ──────────────────────────────────────────
+        try:
+            with sqlite3.connect(self.db_path) as conn:
+                conn.execute(
+                    """INSERT OR REPLACE INTO discussions
+                       (id, topic, mode, members, rounds_count, synthesis, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        session.id,
+                        session.topic,
+                        session.mode,
+                        json.dumps([m.model_dump() for m in session.members]),
+                        len(session.rounds),
+                        session.synthesis,
+                        session.created_at.isoformat(),
+                    ),
+                )
+                # Use INSERT OR REPLACE per round (idempotent, no DELETE race)
+                for rnd in session.rounds:
+                    conn.execute(
+                        """INSERT OR REPLACE INTO discussion_rounds
+                           (discussion_id, round_number, member_responses, member_errors)
+                           VALUES (?, ?, ?, ?)""",
+                        (
+                            session.id,
+                            rnd.round_number,
+                            json.dumps(rnd.responses),
+                            json.dumps(rnd.errors),
+                        ),
+                    )
+                conn.commit()
+
+            # ── Step 3: Atomically rename temp → final (handle overwrite on Windows) ─
+            if final_path.exists():
+                final_path.unlink()
+            temp_path.rename(final_path)
+            return str(final_path)
+
+        except Exception:
+            # Clean up temp file on any failure
+            temp_path.unlink(missing_ok=True)
+            raise
+
+    def _build_markdown_lines(self, session: DiscussionSession) -> list[str]:
+        """Build markdown content lines for a discussion session."""
         lines = [
             f"# {session.topic}",
             "",
@@ -146,10 +177,12 @@ class DiscussionStore:
         lines.append("")
         lines.append(session.synthesis)
         lines.append("")
+        return lines
 
-        path = output_dir / filename
-        path.write_text("\n".join(lines), encoding="utf-8")
-        return path
+    @staticmethod
+    def _safe_topic(topic: str) -> str:
+        """Sanitize topic string for use in filenames."""
+        return "".join(c if c.isalnum() or c in " -_" else "" for c in topic)[:50]
 
     def load(self, discussion_id: str) -> DiscussionSession | None:
         """Load a discussion by ID from SQLite + Markdown."""

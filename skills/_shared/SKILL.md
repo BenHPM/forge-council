@@ -1,0 +1,92 @@
+---
+name: _shared
+version: 0.1.0
+description: "Shared council skill template. Do not invoke directly — extended by domain-specific skills."
+---
+
+# Council Skill Template
+
+> **DO NOT use this skill directly.** This is the shared template. Domain-specific skills
+> extend this template with their own roster, trigger keywords, and specialization details.
+
+## Shared Structure
+
+All council skills follow this 7-step structure:
+
+### Step 1: Parse Input
+
+Extract from the user's input:
+
+1. **Topic**: The question or subject
+2. **Mode**: Detected from keywords (default: checkpoint)
+
+| Keyword | Mode | Behavior |
+|---------|------|----------|
+| _(none)_ | checkpoint | Pause after Round 1 for user input |
+| "autonomous", "fast" | autonomous | All 3 rounds without interruption |
+| "interactive", "step by step" | interactive | Pause after every round |
+| "quick", "quick check" | quick | Round 1 only + synthesis |
+
+### Step 2: Select Roster
+
+See the extending skill for default roster and conditional additions.
+
+**General rule**: 3-7 specialists. More voices doesn't mean better debate.
+
+### Step 3: Spawn Team
+
+1. **TeamCreate** with name `council`
+2. For each roster member, spawn via **Task** tool with:
+   - `team_name: "council"`
+   - `subagent_type: "{AgentName}"`
+   - `name: "council-{role}"`
+   - `mode: "bypassPermissions"`
+   - Prompt: topic + their perspective + round instruction
+3. **TaskCreate** for each specialist
+
+### Step 4: Round 1 — Initial Positions
+
+Collect all specialist positions via SendMessage. Wait for all to report.
+
+**If quick mode**: Skip to Step 6.
+
+**If checkpoint/interactive**: Present Round 1 positions to the user, then ask via AskUserQuestion:
+- "Continue to debate" / "Add context" / "Skip to synthesis"
+
+### Step 5: Rounds 2 & 3 — Debate
+
+**Round 2**: Send each specialist the full Round 1 transcript + user context.
+Instruction: "Respond to specific points from other specialists BY NAME. Challenge assumptions. 50-150 words."
+
+**Round 3**: Send each specialist the full Round 1+2 transcript.
+Instruction: "Identify convergence points, remaining disagreements, and your final recommendation. 50-150 words."
+
+**If interactive mode**: Present Round 2 and ask user before Round 3.
+
+### Step 6: Synthesize and Teardown
+
+Produce the final verdict (format varies by domain — see extending skill).
+
+After synthesis:
+1. Send **shutdown_request** to each teammate
+2. **TeamDelete** to clean up
+
+### Step 7: Sequential Fallback
+
+If agent teams are not available:
+
+1. **Round 1**: For each roster member, use **Task** tool (no `team_name`). Collect results.
+2. **[Checkpoint]**: Present positions, ask user (same as Step 4).
+3. **Round 2**: For each, spawn new Task with Round 1 transcript + Round 2 instruction.
+4. **Round 3**: For each, spawn new Task with Round 1+2 transcript + Round 3 instruction.
+5. Synthesize using the same verdict format.
+
+Each round's Tasks can run in parallel.
+
+### Constraints (all skills)
+
+- The main session IS the moderator — do not spawn a moderator agent
+- Provide full context in every prompt — agents don't inherit conversation
+- In Round 2+, agents MUST reference other specialists by name
+- If the topic is trivial with an obvious answer, skip the council and just answer
+- Maximum roster size: 7

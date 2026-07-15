@@ -8,11 +8,14 @@ Override defaults by editing config.yaml (gitignored) or via environment variabl
 
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 from typing import Any
 
 import yaml
+
+logger = logging.getLogger(__name__)
 
 CONFIG_PATH = Path(__file__).parent.parent / "config.yaml"
 
@@ -25,13 +28,41 @@ DEFAULT_MODELS: dict[str, str] = {
     "strong": "claude-opus-4-8",
 }
 
+# Module-level config cache: (content, mtime)
+_config_cache: tuple[dict[str, Any], float] | None = None
+
 
 def load_config() -> dict[str, Any]:
-    """Load config.yaml if it exists, return empty dict otherwise."""
-    if CONFIG_PATH.exists():
+    """Load config.yaml if it exists, return empty dict otherwise.
+
+    Result is cached and only re-read when the file's mtime changes.
+    """
+    global _config_cache
+    if not CONFIG_PATH.exists():
+        return {}
+
+    try:
+        mtime = CONFIG_PATH.stat().st_mtime
+    except OSError:
+        return {}
+
+    if _config_cache is not None:
+        cached_content, cached_mtime = _config_cache
+        if cached_mtime == mtime:
+            return cached_content
+
+    try:
         with open(CONFIG_PATH, encoding="utf-8") as f:
-            return yaml.safe_load(f) or {}
-    return {}
+            content = yaml.safe_load(f) or {}
+    except yaml.YAMLError as e:
+        logger.error("Failed to parse config.yaml: %s. Using defaults.", e)
+        return {}
+    except OSError as e:
+        logger.error("Failed to read config.yaml: %s. Using defaults.", e)
+        return {}
+
+    _config_cache = (content, mtime)
+    return content
 
 
 def _env_or(key: str, default: str) -> str:
@@ -41,7 +72,13 @@ def _env_or(key: str, default: str) -> str:
 
 
 def get_model(tier: str, config: dict[str, Any] | None = None) -> str:
-    """Get model ID for a given tier (fast/strong)."""
+    """Get model ID for a given tier (fast/strong).
+
+    Resolution order: env var > config file > DEFAULT_MODELS.
+    """
+    env_model = os.environ.get(f"FORGE_COUNCIL_MODEL_{tier.upper()}")
+    if env_model:
+        return env_model
     config = config or load_config()
     models = config.get("models", {})
     return models.get(tier, DEFAULT_MODELS.get(tier, "claude-sonnet-4-6"))

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import Any
 
 from anthropic import AsyncAnthropic
+from anthropic.types import RateLimitError  # type: ignore[attr-defined]
 
 from forge_council.config import _normalize_api_key
 from forge_council.json_utils import extract_response_text
@@ -33,6 +35,54 @@ from forge_council.roles import ROLE_PERSPECTIVES, ROLE_PROMPTS
 logger = logging.getLogger(__name__)
 
 __all__ = ["CouncilEngine", "ModelTier"]
+
+
+def _log_event(level: str, event: str, **fields: Any) -> None:
+    """Log a structured event with key-value fields.
+
+    Uses ``extra`` dict so downstream handlers (JSON formatters, Loki, etc.)
+    can extract fields without parsing the message string.
+    """
+    fn = getattr(logger, level, logger.info)
+    fn("[%s] %s", event, " ".join(f"{k}={v}" for k, v in fields.items()))
+
+
+# ─── Circuit Breaker ───────────────────────────────────────────────────────────
+
+
+class _CircuitBreaker:
+    """Per-endpoint circuit breaker: opens after N failures, half-opens after cooldown."""
+
+    def __init__(self, threshold: int = 5, cooldown: float = 30.0):
+        self.threshold = threshold
+        self.cooldown = cooldown
+        self.failures = 0
+        self.last_failure: float = 0.0
+        self.state: str = "closed"  # closed | open | half_open
+
+    def allow_request(self) -> bool:
+        if self.state == "closed":
+            return True
+        if self.state == "open":
+            if time.monotonic() - self.last_failure > self.cooldown:
+                self.state = "half_open"
+                return True  # Allow one probe
+            return False
+        return True  # half_open: allow probe
+
+    def record_success(self) -> None:
+        self.failures = 0
+        self.state = "closed"
+
+    def record_failure(self) -> None:
+        self.failures += 1
+        self.last_failure = time.monotonic()
+        if self.failures >= self.threshold:
+            self.state = "open"
+            logger.warning("Circuit breaker OPEN after %d failures", self.failures)
+
+
+# ─── Engine ────────────────────────────────────────────────────────────────────
 
 
 class CouncilEngine:
@@ -91,6 +141,8 @@ Format as markdown with clear sections. Be decisive — the council trusts you t
         self.api_key = _normalize_api_key(api_key)
         self.client = AsyncAnthropic(api_key=self.api_key, base_url=proxy_url)
         self.model_overrides = model_overrides or {}
+        # Circuit breaker: protects against cascading failures when proxy is down
+        self._circuit_breaker = _CircuitBreaker()
 
     def _build_memory_context(self, role: AgentRole) -> str:
         """Build a memory context block from role's past experiences."""
@@ -184,21 +236,33 @@ Format as markdown with clear sections. Be decisive — the council trusts you t
         member: CouncilMember,
         prompt: str,
         max_tokens: int = 4096,
+        model_override: str | None = None,
     ) -> str:
-        """Call a single model with retry and timeout handling."""
+        """Call a single model with retry, circuit breaker, and timeout handling."""
         last_error: Exception | None = None
+        model_id = model_override or member.model.model_id
 
         for attempt in range(1, self.max_retries + 2):
+            # ── Circuit breaker check ───────────────────────────────────────────
+            if not self._circuit_breaker.allow_request():
+                last_error = ConnectionError(
+                    f"Circuit breaker OPEN — proxy may be down. "
+                    f"Will retry after {self._circuit_breaker.cooldown}s cooldown."
+                )
+                logger.error("[%s] circuit breaker open", member.role.value)
+                break
+
             try:
                 response = await asyncio.wait_for(
                     self.client.messages.create(
-                        model=member.model.model_id,
+                        model=model_id,
                         max_tokens=max_tokens,
                         system=member.system_prompt,
                         messages=[{"role": "user", "content": prompt}],
                     ),
                     timeout=self.timeout,
                 )
+                self._circuit_breaker.record_success()
                 return extract_response_text(response)
 
             except asyncio.TimeoutError:
@@ -206,19 +270,32 @@ Format as markdown with clear sections. Be decisive — the council trusts you t
                     f"Model call timed out after {self.timeout}s (attempt {attempt}/{self.max_retries + 1})"
                 )
                 logger.warning("[%s] timeout on attempt %d", member.role.value, attempt)
+                self._circuit_breaker.record_failure()
+
+            except RateLimitError:
+                last_error = RateLimitError(
+                    f"Rate limited (429) on attempt {attempt} — backing off"
+                )
+                logger.warning("[%s] rate limited on attempt %d", member.role.value, attempt)
+                # Rate limit: extended backoff, but don't count as hard failure for circuit breaker
+                if attempt <= self.max_retries:
+                    await asyncio.sleep(self.retry_delay * (4 ** (attempt - 1)))
+                continue
+
+            except (ConnectionError, OSError) as exc:
+                last_error = exc
+                logger.warning(
+                    "[%s] connection error on attempt %d: %s", member.role.value, attempt, exc
+                )
+                self._circuit_breaker.record_failure()
 
             except Exception as exc:
                 last_error = exc
                 logger.warning(
-                    "[%s] error on attempt %d: %s", member.role.value, attempt, exc
+                    "[%s] non-retryable error on attempt %d: %s", member.role.value, attempt, exc
                 )
-                retryable = isinstance(exc, (
-                    asyncio.TimeoutError,
-                    ConnectionError,
-                    OSError,
-                ))
-                if not retryable:
-                    break
+                # Non-retryable (4xx auth, etc.) — break immediately
+                break
 
             if attempt <= self.max_retries:
                 await asyncio.sleep(self.retry_delay * (2 ** (attempt - 1)))
@@ -230,15 +307,21 @@ Format as markdown with clear sections. Be decisive — the council trusts you t
         session: DiscussionSession,
         round_number: int,
     ) -> DiscussionRound:
-        """Execute one round of discussion with per-role tier escalation."""
-        # Apply round-tier escalation: update each member's model for this round
+        """Execute one round of discussion with per-role tier escalation.
+
+        Resolves each member's round-specific model without mutating the
+        member object (no side effects on the session's member list).
+        """
+        # Resolve per-role model overrides for this round (no mutation)
         allocation = getattr(session, "_model_allocation", {})
         round_tiers = allocation.get(round_number, {})
+        round_model_ids: dict[str, str] = {}
         for member in session.members:
             tier = round_tiers.get(member.role, member.model.model_id)
             if isinstance(tier, ModelTier):
-                new_model_id = resolve_model_id(tier, self.model_overrides)
-                member.model.model_id = new_model_id  # type: ignore[assignment]
+                round_model_ids[member.id] = resolve_model_id(tier, self.model_overrides)
+            else:
+                round_model_ids[member.id] = member.model.model_id
 
         previous = ""
         if round_number > 1 and session.rounds:
@@ -251,6 +334,7 @@ Format as markdown with clear sections. Be decisive — the council trusts you t
             previous = "\n\n".join(previous_parts)
 
         async def _call_with_context(member: CouncilMember) -> str:
+            round_model_id = round_model_ids.get(member.id, member.model.model_id)
             if previous:
                 prompt = (
                     f"Discussion Round {round_number} on: {session.topic}\n\n"
@@ -264,7 +348,7 @@ Format as markdown with clear sections. Be decisive — the council trusts you t
                     f"Topic: {session.topic}\n\n"
                     f"Be concise but thorough. State your position clearly with reasoning."
                 )
-            return await self._call_model(member, prompt)
+            return await self._call_model(member, prompt, model_override=round_model_id)
 
         tasks = [_call_with_context(m) for m in session.members]
         results = await asyncio.gather(*tasks, return_exceptions=True)
