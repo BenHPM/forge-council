@@ -151,8 +151,12 @@ def _is_safe_within_root(filepath: Path, root: Path) -> bool:
 
 
 # Excluded directories for context collection
-# Tier 1: always excluded (build artifacts, caches, env dirs)
+# These are automatically excluded — no user configuration needed.
+# ForgeCouncil infers project boundaries from directory structure,
+# git metadata, and naming conventions rather than requiring the
+# calling project to contain ForgeCouncil-specific files.
 _CONTEXT_EXCLUDE_DIRS = frozenset({
+    # Tier 1: build artifacts, caches, env dirs (never source code)
     "node_modules", "__pycache__", ".git", "venv", ".venv",
     "dist", "build", ".tox", ".mypy_cache", ".pytest_cache",
     # Tier 2: third-party / vendor code — not written by the project team
@@ -165,16 +169,22 @@ _CONTEXT_EXCLUDE_DIRS = frozenset({
     "output", "outputs", "results", "logs", ".cache",
 })
 
-# Directories that are vendor/third-party (shown with [vendor] tag)
+# Directories that indicate a third-party package (shown with [vendor] tag)
 _VENDOR_DIR_NAMES = frozenset({
     "vendor", "third_party", "external", "3rdparty", "deps",
     "submodules", "vendored",
 })
 
-# Directories that are archived/dead (shown with [archived] tag)
+# Directories that indicate archived/dead code (shown with [archived] tag)
 _ARCHIVE_DIR_NAMES = frozenset({
     "_archive", "archive", "archived", "_deprecated", "deprecated",
     "legacy", "old", "backup", "_backup",
+})
+
+# Directories that typically contain the project's own source code.
+# When present, context collection prioritizes these directories.
+_PROJECT_SOURCE_DIRS = frozenset({
+    "src", "lib", "app", "pkg", "core", "internal",
 })
 
 
@@ -210,11 +220,12 @@ def _should_exclude(filepath: Path, root: Path, submodule_dirs: set[str] | None 
                      extra_excludes: set[str] | None = None) -> bool:
     """Check if a filepath should be excluded from context collection.
 
-    Resolution order:
-      1. Hardcoded _CONTEXT_EXCLUDE_DIRS (always excluded)
+    Resolution order (all automatic — no user config files needed):
+      1. Hardcoded _CONTEXT_EXCLUDE_DIRS (vendor, archive, build, etc.)
       2. --exclude CLI option (extra_excludes)
-      3. Git submodules (parsed from .gitmodules)
-      4. .forgeignore file in project root (user-defined exclusions)
+      3. Git submodules (parsed from .gitmodules — project's own file)
+      4. Nested project detection (sub-directory has its own .git or pyproject.toml
+         and is not the project root — indicates a vendored/submodule dependency)
     """
     rel = filepath.relative_to(root)
     parts = set(rel.parts)
@@ -227,112 +238,43 @@ def _should_exclude(filepath: Path, root: Path, submodule_dirs: set[str] | None 
     # Step 3: git submodules
     if submodule_dirs and parts & submodule_dirs:
         return True
-    # Step 4: .forgeignore rules
-    ignore_rules = _load_forgeignore(root)
-    if ignore_rules:
-        rel_str = str(rel)
-        for pattern in ignore_rules:
-            if _match_forgeignore_pattern(rel_str, pattern):
+    # Step 4: nested project detection — a subdirectory has its own .git/
+    # or pyproject.toml, indicating it's a separate project (vendor/submodule)
+    # that happens to live inside this project tree.
+    # Check each intermediate directory for independence markers.
+    rel_parts = rel.parts
+    if len(rel_parts) > 1:
+        # Walk up from the deepest parent to the shallowest
+        for i in range(len(rel_parts) - 1):
+            parent = root
+            for j in range(i + 1):
+                parent = parent / rel_parts[j]
+            if _is_nested_project(parent, root):
                 return True
     return False
 
 
-def _load_forgeignore(root: Path) -> list[str] | None:
-    """Load .forgeignore rules from project root, cached per root path.
+def _is_nested_project(directory: Path, root: Path) -> bool:
+    """Check if a directory appears to be an independent project nested inside root.
 
-    .forgeignore follows .gitignore syntax:
-      - Lines starting with # are comments
-      - Blank lines are ignored
-      - Patterns are matched against relative paths
-      - A pattern without / matches any path component
-      - A pattern ending with / matches directories only
-      - A pattern starting with / is anchored to root
-      - ! prefix negates (un-excludes a previously excluded pattern)
+    Heuristics (any one is sufficient):
+      - Has its own .git/ directory (submodule or vendored git repo)
+      - Has pyproject.toml/setup.py AND is not the project root
+      - Has .git directory (not a file — file means worktree, dir means clone)
     """
-    global _forgeignore_cache
-    forgeignore_path = root / ".forgeignore"
-    if not forgeignore_path.exists():
-        return None
+    if directory == root:
+        return False
 
-    root_key = str(root)
-    if _forgeignore_cache and _forgeignore_cache[0] == root_key:
-        mtime = _forgeignore_cache[1]
-        try:
-            current_mtime = forgeignore_path.stat().st_mtime
-            if current_mtime == mtime:
-                return _forgeignore_cache[2]
-        except OSError:
-            return _forgeignore_cache[2]
+    # .git/ directory inside a subdirectory → almost certainly a submodule
+    if (directory / ".git").is_dir():
+        return True
 
-    try:
-        mtime = forgeignore_path.stat().st_mtime
-        content = forgeignore_path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return None
+    # pyproject.toml in a subdirectory that's not the root → likely a vendored package
+    # Exception: the root itself always has pyproject.toml, so skip that
+    if (directory / "pyproject.toml").exists() and directory != root:
+        return True
 
-    rules: list[str] = []
-    for line in content.splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        rules.append(line)
-
-    _forgeignore_cache = (root_key, mtime, rules)
-    return rules
-
-
-# Cache: (root_key, mtime, rules)
-_forgeignore_cache: tuple[str, float, list[str]] | None = None
-
-
-def _match_forgeignore_pattern(rel_path: str, pattern: str) -> bool:
-    """Match a relative path against a .forgeignore pattern.
-
-    Simplified .gitignore-style matching:
-      - pattern without slash → match any path component (directory name)
-      - pattern with leading slash → anchored to root
-      - pattern ending with slash → only match directories (path ends with /)
-      - ! prefix → negation (un-exclude)
-    """
-    import fnmatch
-
-    # Negation patterns
-    negate = False
-    if pattern.startswith("!"):
-        negate = True
-        pattern = pattern[1:]
-
-    # Directory-only patterns
-    dir_only = False
-    if pattern.endswith("/"):
-        dir_only = True
-        pattern = pattern.rstrip("/")
-
-    # Anchored patterns (leading /)
-    anchored = False
-    if pattern.startswith("/"):
-        anchored = True
-        pattern = pattern.lstrip("/")
-
-    # For anchored patterns, match against full relative path
-    if anchored:
-        match = fnmatch.fnmatch(rel_path, pattern) or fnmatch.fnmatch(rel_path, pattern + "/**")
-    else:
-        # For unanchored patterns, match against any path component
-        parts = rel_path.replace("\\", "/").split("/")
-        # Direct component match (e.g., "FinRL" matches FinRL directory)
-        match = any(fnmatch.fnmatch(part, pattern) for part in parts)
-        # Also match as a path prefix (e.g., "FinRL" matches "FinRL/docs/guide.md")
-        if not match:
-            for part in parts:
-                if fnmatch.fnmatch(part, pattern):
-                    match = True
-                    break
-
-    # Negate if pattern started with !
-    if negate:
-        return not match
-    return match
+    return False
 
 
 def _collect_project_context(project_path: str, extra_excludes: set[str] | None = None) -> str:
@@ -345,11 +287,11 @@ def _collect_project_context(project_path: str, extra_excludes: set[str] | None 
     project root. Common non-source directories (node_modules, .git, etc.)
     are excluded. Sensitive files (keys, tokens, .env) are never included.
 
-    Exclusion layers (in order):
+    Exclusion layers (all automatic — no user config files needed):
       1. Hardcoded _CONTEXT_EXCLUDE_DIRS (vendor, archive, build, etc.)
       2. --exclude CLI option (extra_excludes)
-      3. Git submodules (parsed from .gitmodules)
-      4. .forgeignore rules (user-defined, similar to .gitignore)
+      3. Git submodules (parsed from .gitmodules — project's own file)
+      4. Nested project detection (sub-dir has own .git or pyproject.toml)
     """
     root = Path(project_path).resolve()
     if not root.is_dir():
@@ -599,7 +541,7 @@ def _build_error_guidance(error: Exception, project_path: str | None) -> str:
     if "timeout" in error_str or "timed out" in error_str:
         if project_path:
             lines.append("1. [cyan]Context may be too large.[/cyan] The --project flag collected too many files.")
-            lines.append("   → Add a .forgeignore file to exclude vendor/archive directories")
+            lines.append("   → Use --exclude to filter out vendor/archive directories")
             lines.append("   → Or use --context to manually inject only relevant files")
         else:
             lines.append("1. [cyan]API proxy may be down.[/cyan] Check cc-switch at http://127.0.0.1:15721")
@@ -616,13 +558,12 @@ def _build_error_guidance(error: Exception, project_path: str | None) -> str:
     else:
         lines.append("1. [cyan]Check API proxy.[/cyan] Verify cc-switch is running at http://127.0.0.1:15721")
 
-    # Always suggest .forgeignore if --project was used
+    # Always suggest --exclude if --project was used
     if project_path:
         lines.append("")
         lines.append("2. [cyan]Optimize project context:[/cyan]")
-        lines.append("   → Create .forgeignore in project root (similar to .gitignore)")
-        lines.append("   → Exclude vendor/, _archive/, third_party/ directories")
-        lines.append("   → Example: echo 'vendor/' >> .forgeignore")
+        lines.append("   → Use --exclude to filter out vendor/archive directories")
+        lines.append("   → Example: --exclude FinRL,vendor,qlib")
 
     return "\n".join(lines)
 
@@ -645,7 +586,7 @@ def _print_failure_guidance(session: DiscussionSession, project_path: str | None
     if topic_len > 10000:
         lines.append(f"• [yellow]Topic is {topic_len:,} chars[/yellow] — likely too much context for experts")
         if project_path:
-            lines.append("  → Create .forgeignore to exclude vendor/archive/third-party directories")
+            lines.append("  → Use --exclude to filter out vendor/archive/third-party directories")
             lines.append("  → Or use --context instead of --project to inject only relevant files")
 
     # Diagnose: all members failed (API issue)
@@ -744,8 +685,10 @@ def cli(ctx: click.Context):
 @click.option("--context", "context_text", default=None, help="Additional context (code, project info) to inject into the discussion. Pipe with - to read from stdin.")
 @click.option("--project", "project_path", type=click.Path(exists=True), help="Project path to auto-collect code context from. CLI will read key files and inject them as context for experts.")
 @click.option("--exclude", "exclude_dirs", multiple=True,
-              help="Additional directories to exclude from --project context (comma-separated). "
-                   "Example: --exclude FinRL,vendor/_archive. Also supported via .forgeignore file.")
+              help="Directories to exclude from --project context (comma-separated). "
+                   "Example: --exclude FinRL,vendor. "
+                   "ForgeCouncil also auto-excludes vendor/, _archive/, git submodules, "
+                   "and nested projects (sub-dirs with own .git or pyproject.toml).")
 @click.option("--triggered-by", hidden=True, help="Internal: who triggered this discussion.")
 @click.option("--auto-calibrate", "auto_calibrate", is_flag=True,
               help="Automatically calibrate all experts after the discussion (L2).")

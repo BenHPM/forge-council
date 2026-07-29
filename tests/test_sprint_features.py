@@ -376,23 +376,6 @@ class TestContextCollection:
             assert "old engine" not in result
             assert "_archive" in result  # shown with [archived] tag
 
-    def test_forgeignore_file(self):
-        """_collect_project_context should respect .forgeignore rules."""
-        from forge_council.cli import _collect_project_context
-        with tempfile.TemporaryDirectory() as tmpdir:
-            root = Path(tmpdir) / "project"
-            root.mkdir()
-            # Create a directory that would normally be included
-            custom = root / "FinRL"
-            custom.mkdir()
-            (custom / "main.py").write_text("# FinRL code")
-            (root / "main.py").write_text("# main")
-            # Create .forgeignore to exclude FinRL
-            (root / ".forgeignore").write_text("# Exclude FinRL library\nFinRL\n")
-
-            result = _collect_project_context(str(root))
-            assert "FinRL code" not in result
-
     def test_exclude_cli_option(self):
         """_collect_project_context should respect --exclude CLI option."""
         from forge_council.cli import _collect_project_context
@@ -408,6 +391,38 @@ class TestContextCollection:
             result = _collect_project_context(str(root), extra_excludes={"customlib"})
             assert "custom engine" not in result
             assert "main" in result
+
+    def test_nested_project_detection(self):
+        """_collect_project_context should exclude sub-dirs that are independent projects."""
+        from forge_council.cli import _collect_project_context
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / "project"
+            root.mkdir()
+            # Create a nested project (FinRL with its own .git/)
+            finrl = root / "FinRL"
+            finrl.mkdir()
+            (finrl / ".git").mkdir()  # Indicates a submodule/vendored repo
+            (finrl / "engine.py").write_text("# FinRL engine")
+            (root / "main.py").write_text("# main")
+
+            result = _collect_project_context(str(root))
+            assert "FinRL engine" not in result
+            assert "main" in result
+
+    def test_nested_project_with_pyproject(self):
+        """_collect_project_context should exclude sub-dirs that have pyproject.toml."""
+        from forge_council.cli import _collect_project_context
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / "project"
+            root.mkdir()
+            qlib = root / "qlib"
+            qlib.mkdir()
+            (qlib / "pyproject.toml").write_text("# qlib's own config")
+            (qlib / "config.py").write_text("# qlib config")
+            (root / "main.py").write_text("# main")
+
+            result = _collect_project_context(str(root))
+            assert "qlib config" not in result
 
     def test_git_submodules_excluded(self):
         """_collect_project_context should exclude git submodule directories."""
