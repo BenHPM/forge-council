@@ -172,6 +172,9 @@ def format_allocation(plan: dict[int, dict[AgentRole, ModelTier]]) -> str:
 
 # ─── Model ID resolution ──────────────────────────────────────────────────────
 
+# Built-in fallback map — used when no config.yaml overrides exist.
+# The canonical source of truth is config.get_tier_models() which reads
+# from defaults.yaml / config.yaml / env vars.
 _TIER_MODEL_MAP: dict[ModelTier, str] = {
     ModelTier.HAIKU: "claude-haiku-4-5",
     ModelTier.FABLE: "claude-fable-5",
@@ -183,8 +186,22 @@ _TIER_MODEL_MAP: dict[ModelTier, str] = {
 def resolve_model_id(tier: ModelTier, overrides: dict[ModelTier, str] | None = None) -> str:
     """Resolve a tier to a concrete CC Switch model ID.
 
-    Overrides (from defaults.yaml) take precedence over the built-in map.
+    Resolution order:
+      1. Explicit ``overrides`` dict (from engine constructor)
+      2. Config file / env vars via :func:`config.get_tier_models`
+      3. Built-in ``_TIER_MODEL_MAP`` fallback
     """
     if overrides and tier in overrides:
         return overrides[tier]
+
+    # Try config layer (reads defaults.yaml / config.yaml / env vars)
+    try:
+        from forge_council.config import get_tier_models
+        tier_models = get_tier_models()
+        tier_name = tier.value  # "haiku", "fable", "sonnet", "opus"
+        if tier_name in tier_models:
+            return tier_models[tier_name]
+    except Exception:
+        pass  # Config unavailable — fall through to built-in map
+
     return _TIER_MODEL_MAP.get(tier, _TIER_MODEL_MAP[ModelTier.FABLE])

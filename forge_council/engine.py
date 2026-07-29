@@ -93,6 +93,12 @@ class CouncilEngine:
     DEFAULT_MAX_RETRIES: int = 2
     DEFAULT_RETRY_DELAY: float = 2.0
 
+    # Round from which previous-round context is summarized instead of
+    # injected verbatim.  R1 has no prior context; R2+ uses summaries
+    # to stay within token budgets.  The synthesizer always receives
+    # the full verbatim transcript.
+    SUMMARIZE_FROM_ROUND: int = 2
+
     # Backward-compatible aliases
     ROLE_PERSPECTIVES = ROLE_PERSPECTIVES  # type: ignore[misc]
     ROLE_PROMPTS = ROLE_PROMPTS  # type: ignore[misc]
@@ -302,6 +308,63 @@ Format as markdown with clear sections. Be decisive — the council trusts you t
 
         raise last_error or RuntimeError("Model call failed with no error recorded")
 
+    # ─── Transcript summarization ─────────────────────────────────────────────
+
+    _SUMMARY_PROMPT = (
+        "Summarize the following council member's response in ~100 words. "
+        "Capture their key position and top 2-3 arguments. "
+        "Be concise and factual — do not add opinions.\n\n"
+        "## Response to summarize\n{response}"
+    )
+
+    _SUMMARY_MAX_TOKENS: int = 256  # ~100 words fits comfortably
+
+    async def _summarize_round(
+        self,
+        round_data: DiscussionRound,
+        members: list[CouncilMember],
+    ) -> str:
+        """Condense each member's response in *round_data* to a brief summary.
+
+        Uses a haiku-tier model to save cost.  Falls back to simple
+        truncation (first 300 chars + ellipsis) if the model call fails.
+        """
+        haiku_model_id = resolve_model_id(ModelTier.HAIKU, self.model_overrides)
+        summaries: list[str] = []
+
+        for member_id, response in round_data.responses.items():
+            if not response.strip():
+                continue
+            member = next((m for m in members if m.id == member_id), None)
+            role_label = member.role.value if member else member_id
+
+            try:
+                prompt = self._SUMMARY_PROMPT.format(response=response)
+                result = await asyncio.wait_for(
+                    self.client.messages.create(
+                        model=haiku_model_id,
+                        max_tokens=self._SUMMARY_MAX_TOKENS,
+                        messages=[{"role": "user", "content": prompt}],
+                    ),
+                    timeout=self.timeout,
+                )
+                summary_text = extract_response_text(result).strip()
+                if not summary_text:
+                    raise ValueError("Empty summary returned")
+                summaries.append(f"[{role_label}]: {summary_text}")
+            except Exception:
+                # Fallback: simple truncation
+                truncated = response.strip()[:300]
+                if len(response.strip()) > 300:
+                    truncated += "..."
+                summaries.append(f"[{role_label}]: {truncated}")
+                logger.debug(
+                    "Summarization failed for %s in round %d, using truncation fallback",
+                    role_label, round_data.round_number,
+                )
+
+        return "\n\n".join(summaries)
+
     async def _round(
         self,
         session: DiscussionSession,
@@ -325,13 +388,25 @@ Format as markdown with clear sections. Be decisive — the council trusts you t
 
         previous = ""
         if round_number > 1 and session.rounds:
-            previous_parts = []
-            for prev_round in session.rounds:
-                for member_id, response in prev_round.responses.items():
-                    member = next((m for m in session.members if m.id == member_id), None)
-                    if member:
-                        previous_parts.append(f"[{member.role.value}]: {response}")
-            previous = "\n\n".join(previous_parts)
+            if round_number >= self.SUMMARIZE_FROM_ROUND:
+                # Summarize each previous round to stay within token budget
+                summarized_parts: list[str] = []
+                for prev_round in session.rounds:
+                    summarized = await self._summarize_round(prev_round, session.members)
+                    if summarized:
+                        summarized_parts.append(
+                            f"--- Round {prev_round.round_number} (summarized) ---\n{summarized}"
+                        )
+                previous = "\n\n".join(summarized_parts)
+            else:
+                # R1 context (only reached when SUMMARIZE_FROM_ROUND > 2)
+                previous_parts = []
+                for prev_round in session.rounds:
+                    for member_id, response in prev_round.responses.items():
+                        member = next((m for m in session.members if m.id == member_id), None)
+                        if member:
+                            previous_parts.append(f"[{member.role.value}]: {response}")
+                previous = "\n\n".join(previous_parts)
 
         async def _call_with_context(member: CouncilMember) -> str:
             round_model_id = round_model_ids.get(member.id, member.model.model_id)
@@ -417,13 +492,35 @@ Format as markdown with clear sections. Be decisive — the council trusts you t
         self,
         session: DiscussionSession,
         rounds: int = 3,
+        on_progress: Any | None = None,
     ) -> DiscussionSession:
-        """Run a full discussion and return the completed session."""
+        """Run a full discussion and return the completed session.
+
+        Args:
+            session: The discussion session to run.
+            rounds: Number of discussion rounds.
+            on_progress: Optional callback ``(phase, detail)`` for progress
+                reporting.  When provided, the engine emits events at each
+                round start, per-member call, synthesis, and completion —
+                allowing the CLI to show a live spinner without bypassing
+                this public method.
+        """
+        def _report(phase: str, detail: str) -> None:
+            if on_progress:
+                on_progress(phase, detail)
+
+        _report("start", f"Starting {rounds} rounds with {len(session.members)} members")
         for i in range(1, rounds + 1):
+            _report("round_start", f"Round {i}/{rounds}")
+            for member in session.members:
+                _report("member_call", f"{member.role.value} responding...")
             round_data = await self._round(session, i)
             session.rounds.append(round_data)
+            _report("round_complete", f"Round {i} done")
 
+        _report("synthesizing", "Synthesizing final recommendation...")
         session.synthesis = await self._synthesize(session)
+        _report("done", "Complete")
 
         # L1: Auto-record experiences for each member's last round response
         if self.memory is not None and session.rounds:

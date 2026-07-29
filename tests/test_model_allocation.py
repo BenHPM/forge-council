@@ -1,4 +1,5 @@
-"""Comprehensive verification of the model allocation system."""
+"""Comprehensive verification of the model allocation system — pytest version."""
+
 from forge_council.model_allocation import (
     allocate_models, format_allocation, get_role_tier, get_round_tier,
     resolve_model_id, ROLE_TIER_DEFAULT, ROUND_TIER_STRATEGY, SYNTHESIZER_TIER,
@@ -6,129 +7,104 @@ from forge_council.model_allocation import (
 )
 from forge_council.models import AgentRole, ModelTier
 
-errors = []
 
-# T1: All 19 roles have a default tier
-missing = [r for r in AgentRole if r not in ROLE_TIER_DEFAULT]
-status1 = "PASS" if not missing else f"FAIL (missing: {missing})"
-print(f"T1: All roles have default tier: {status1}")
+class TestModelAllocation:
+    """T1–T15 from the original verification script, now as proper pytest."""
 
-# T2: No role defaults to OPUS
-opus_defaults = [r for r, t in ROLE_TIER_DEFAULT.items() if t == ModelTier.OPUS]
-status2 = "PASS" if not opus_defaults else f"FAIL ({[r.value for r in opus_defaults]})"
-print(f"T2: No role defaults to OPUS: {status2}")
+    def test_all_roles_have_default_tier(self):
+        """T1: All 19 roles have a default tier."""
+        missing = [r for r in AgentRole if r not in ROLE_TIER_DEFAULT]
+        assert not missing, f"Missing default tiers for: {missing}"
 
-# T3: Round escalation (R2 >= R1, R3 >= SONNET)
-escalation_ok = True
-for role in [AgentRole.ARCHITECT, AgentRole.REVIEWER, AgentRole.DEVELOPER,
-             AgentRole.QA, AgentRole.UX_DESIGNER]:
-    r1 = get_round_tier(role, 1)
-    r2 = get_round_tier(role, 2)
-    r3 = get_round_tier(role, 3)
-    if TIER_LADDER.index(r2) < TIER_LADDER.index(r1):
-        errors.append(f"{role.value}: R2 ({r2}) < R1 ({r1})")
-        escalation_ok = False
-    if TIER_LADDER.index(r3) < TIER_LADDER.index(ModelTier.SONNET):
-        errors.append(f"{role.value}: R3 ({r3}) below SONNET")
-        escalation_ok = False
-print(f"T3: Round escalation (R2>=R1, R3>=SONNET): {'PASS' if escalation_ok else 'FAIL'}")
+    def test_no_role_defaults_to_opus(self):
+        """T2: No role defaults to OPUS (opus is reserved for synthesizer)."""
+        opus_defaults = [r for r, t in ROLE_TIER_DEFAULT.items() if t == ModelTier.OPUS]
+        assert not opus_defaults, f"These roles default to OPUS: {[r.value for r in opus_defaults]}"
 
-# T4: User ceiling = haiku clamps everything
-plan_h = allocate_models([AgentRole.ARCHITECT, AgentRole.REVIEWER], n_rounds=3, user_ceiling=ModelTier.HAIKU)
-violations = [(r, t) for tiers in plan_h.values() for r, t in tiers.items() if t != ModelTier.HAIKU]
-status4 = "PASS" if not violations else f"FAIL (violations: {violations})"
-print(f"T4: Ceiling=haiku respected: {status4}")
+    def test_round_escalation(self):
+        """T3: R2 >= R1, R3 >= SONNET for all checked roles."""
+        for role in [AgentRole.ARCHITECT, AgentRole.REVIEWER, AgentRole.DEVELOPER,
+                     AgentRole.QA, AgentRole.UX_DESIGNER]:
+            r1 = get_round_tier(role, 1)
+            r2 = get_round_tier(role, 2)
+            r3 = get_round_tier(role, 3)
+            assert TIER_LADDER.index(r2) >= TIER_LADDER.index(r1), \
+                f"{role.value}: R2 ({r2}) < R1 ({r1})"
+            assert TIER_LADDER.index(r3) >= TIER_LADDER.index(ModelTier.SONNET), \
+                f"{role.value}: R3 ({r3}) below SONNET"
 
-# T5: User ceiling = sonnet clamps R3 to sonnet, allows R1 haiku
-plan_s = allocate_models([AgentRole.REVIEWER], n_rounds=3, user_ceiling=ModelTier.SONNET)
-r1_tier = plan_s[1][AgentRole.REVIEWER]
-r3_tier = plan_s[3][AgentRole.REVIEWER]
-status5 = "PASS" if r1_tier == ModelTier.HAIKU and r3_tier == ModelTier.SONNET else f"FAIL (R1={r1_tier}, R3={r3_tier})"
-print(f"T5: Ceiling=sonnet (R1=haiku, R3=sonnet): {status5}")
+    def test_ceiling_haiku_clamps_all(self):
+        """T4: User ceiling = haiku clamps everything to haiku."""
+        plan = allocate_models([AgentRole.ARCHITECT, AgentRole.REVIEWER], n_rounds=3, user_ceiling=ModelTier.HAIKU)
+        violations = [(r, t) for tiers in plan.values() for r, t in tiers.items() if t != ModelTier.HAIKU]
+        assert not violations, f"Ceiling=haiku violations: {violations}"
 
-# T6: User ceiling = opus (no capping, full escalation)
-plan_o = allocate_models([AgentRole.ARCHITECT, AgentRole.REVIEWER], n_rounds=3, user_ceiling=ModelTier.OPUS)
-# With opus ceiling, no tier should be capped — Architect reaches OPUS in R2
-arch_r2 = plan_o[2][AgentRole.ARCHITECT]
-status6 = "PASS" if arch_r2 == ModelTier.OPUS else f"FAIL (Architect R2={arch_r2}, expected OPUS)"
-print(f"T6: Ceiling=opus (no capping, escalation works): {status6}")
+    def test_ceiling_sonnet(self):
+        """T5: User ceiling = sonnet: R1=haiku for REVIEWER, R3=sonnet."""
+        plan = allocate_models([AgentRole.REVIEWER], n_rounds=3, user_ceiling=ModelTier.SONNET)
+        r1 = plan[1][AgentRole.REVIEWER]
+        r3 = plan[3][AgentRole.REVIEWER]
+        assert r1 == ModelTier.HAIKU, f"R1={r1}, expected HAIKU"
+        assert r3 == ModelTier.SONNET, f"R3={r3}, expected SONNET"
 
-# T7: Legacy names parseable
-try:
-    assert ModelTier("fast") == ModelTier.SONNET
-    assert ModelTier("strong") == ModelTier.OPUS
-    print("T7: Legacy names (fast->SONNET, strong->OPUS): PASS")
-except AssertionError:
-    errors.append("Legacy tier names not mapping correctly")
-    print("T7: Legacy names: FAIL")
+    def test_ceiling_opus_no_capping(self):
+        """T6: User ceiling = opus: no capping, full escalation."""
+        plan = allocate_models([AgentRole.ARCHITECT, AgentRole.REVIEWER], n_rounds=3, user_ceiling=ModelTier.OPUS)
+        arch_r2 = plan[2][AgentRole.ARCHITECT]
+        assert arch_r2 == ModelTier.OPUS, f"Architect R2={arch_r2}, expected OPUS"
 
-# T8: Model ID resolution
-try:
-    assert resolve_model_id(ModelTier.HAIKU) == "claude-haiku-4-5"
-    assert resolve_model_id(ModelTier.FABLE) == "claude-fable-5"
-    assert resolve_model_id(ModelTier.SONNET) == "claude-sonnet-4-6"
-    assert resolve_model_id(ModelTier.OPUS) == "claude-opus-4-8"
-    print("T8: Model ID resolution: PASS")
-except AssertionError as e:
-    errors.append(f"Model ID resolution: {e}")
-    print(f"T8: Model ID resolution: FAIL")
+    def test_legacy_tier_names(self):
+        """T7: Legacy names fast->SONNET, strong->OPUS parse correctly."""
+        assert ModelTier("fast") == ModelTier.SONNET
+        assert ModelTier("strong") == ModelTier.OPUS
 
-# T9: Overrides work
-try:
-    overrides = {ModelTier.OPUS: "custom-model"}
-    assert resolve_model_id(ModelTier.OPUS, overrides) == "custom-model"
-    assert resolve_model_id(ModelTier.SONNET, overrides) == "claude-sonnet-4-6"
-    print("T9: Model overrides: PASS")
-except AssertionError as e:
-    errors.append(f"Overrides: {e}")
-    print("T9: Model overrides: FAIL")
+    def test_model_id_resolution(self):
+        """T8: Each tier resolves to the correct model ID."""
+        assert resolve_model_id(ModelTier.HAIKU) == "claude-haiku-4-5"
+        assert resolve_model_id(ModelTier.FABLE) == "claude-fable-5"
+        assert resolve_model_id(ModelTier.SONNET) == "claude-sonnet-4-6"
+        assert resolve_model_id(ModelTier.OPUS) == "claude-opus-4-8"
 
-# T10: Format output
-plan = allocate_models([AgentRole.ARCHITECT, AgentRole.REVIEWER], n_rounds=3)
-formatted = format_allocation(plan)
-try:
-    assert "模型分配方案" in formatted
-    assert "Round 1" in formatted and "Round 2" in formatted and "Round 3" in formatted
-    assert "综合" in formatted
-    print("T10: Format output: PASS")
-except AssertionError:
-    errors.append("Format output missing expected sections")
-    print("T10: Format output: FAIL")
+    def test_model_overrides(self):
+        """T9: Explicit overrides take precedence over defaults."""
+        overrides = {ModelTier.OPUS: "custom-model"}
+        assert resolve_model_id(ModelTier.OPUS, overrides) == "custom-model"
+        assert resolve_model_id(ModelTier.SONNET, overrides) == "claude-sonnet-4-6"
 
-# T11: Synthesizer tier is OPUS
-print(f"T11: Synthesizer tier = {SYNTHESIZER_TIER.value}: {'PASS' if SYNTHESIZER_TIER == ModelTier.OPUS else 'FAIL'}")
+    def test_format_allocation(self):
+        """T10: Format output contains expected sections."""
+        plan = allocate_models([AgentRole.ARCHITECT, AgentRole.REVIEWER], n_rounds=3)
+        formatted = format_allocation(plan)
+        assert "模型分配方案" in formatted
+        assert "Round 1" in formatted
+        assert "Round 2" in formatted
+        assert "Round 3" in formatted
+        assert "综合" in formatted
 
-# T12: >4 roles (all 19) allocation works
-plan_all = allocate_models(list(AgentRole), n_rounds=3)
-status12 = "PASS" if len(plan_all[1]) == 19 else "FAIL"
-print(f"T12: 19-role allocation: {status12}")
+    def test_synthesizer_tier_is_opus(self):
+        """T11: Synthesizer tier is OPUS."""
+        assert SYNTHESIZER_TIER == ModelTier.OPUS
 
-# T13: R1 default tiers are reasonable (no OPUS in R1)
-r1_opus = [r for r, t in plan_all[1].items() if t == ModelTier.OPUS]
-status13 = "PASS" if not r1_opus else f"FAIL (R1 OPUS: {[r.value for r in r1_opus]})"
-print(f"T13: No OPUS in R1 defaults: {status13}")
+    def test_all_19_roles_allocation(self):
+        """T12: Allocation works with all 19 roles."""
+        plan = allocate_models(list(AgentRole), n_rounds=3)
+        assert len(plan[1]) == len(AgentRole)
 
-# T14: Haiku roles (pattern-matching) get haiku in R1
-haiku_roles = [r for r, t in ROLE_TIER_DEFAULT.items() if t == ModelTier.HAIKU]
-haiku_names = [r.value for r in haiku_roles]
-expected_haiku = {"TheOpponent", "UxDesigner", "DocumentationWriter",
-                  "TalentAcquisition", "HiringManager", "CompensationAnalyst"}
-unexpected = set(haiku_names) - expected_haiku
-status14 = "PASS" if not unexpected else f"FAIL (unexpected haiku: {unexpected})"
-print(f"T14: Haiku roles correct ({len(haiku_roles)} roles): {status14}")
+    def test_no_opus_in_r1(self):
+        """T13: No role gets OPUS in R1 defaults."""
+        plan = allocate_models(list(AgentRole), n_rounds=3)
+        r1_opus = [r for r, t in plan[1].items() if t == ModelTier.OPUS]
+        assert not r1_opus, f"R1 OPUS: {[r.value for r in r1_opus]}"
 
-# T15: String ceiling accepted
-try:
-    plan_str = allocate_models([AgentRole.ARCHITECT], n_rounds=3, user_ceiling="sonnet")
-    print(f"T15: String ceiling='sonnet': PASS")
-except Exception as e:
-    errors.append(f"String ceiling: {e}")
-    print(f"T15: String ceiling: FAIL")
+    def test_haiku_roles_correct(self):
+        """T14: Haiku roles are exactly the expected set."""
+        haiku_roles = [r for r, t in ROLE_TIER_DEFAULT.items() if t == ModelTier.HAIKU]
+        haiku_names = {r.value for r in haiku_roles}
+        expected = {"TheOpponent", "UxDesigner", "DocumentationWriter",
+                    "TalentAcquisition", "HiringManager", "CompensationAnalyst"}
+        assert haiku_names == expected, f"Haiku roles mismatch: got {haiku_names}, expected {expected}"
 
-print()
-if errors:
-    print(f"FAILURES ({len(errors)}):")
-    for e in errors:
-        print(f"  - {e}")
-else:
-    print("All 15 allocation tests PASSED")
+    def test_string_ceiling_accepted(self):
+        """T15: String ceiling value (e.g. 'sonnet') is accepted."""
+        plan = allocate_models([AgentRole.ARCHITECT], n_rounds=3, user_ceiling="sonnet")
+        assert plan  # Should not raise

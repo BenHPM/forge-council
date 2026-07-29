@@ -1,43 +1,18 @@
-"""Council member factory — create members and build discussion sessions."""
+"""Council member utilities — topic analysis and auto-roster selection.
+
+Member creation and session building have been consolidated into
+:class:`forge_council.engine.CouncilEngine`.  This module retains only
+the topic-analysis functions that the engine delegates to.
+"""
 
 from __future__ import annotations
 
-from forge_council.models import AgentRole, CouncilMember, DiscussionSession, ModelConfig, ModelTier
-from forge_council.roles import get_perspective, get_prompt
+from forge_council.models import AgentRole
 
 __all__ = [
-    "create_member",
-    "build_session",
     "auto_select_roster",
     "categorize_topic",
 ]
-
-
-def create_member(
-    role: AgentRole,
-    model_id: str,
-    proxy_url: str,
-    api_key: str,
-    tier: ModelTier = ModelTier.FAST,
-    perspective: str = "",
-    memory_context: str = "",
-) -> CouncilMember:
-    """Create a council member with the given role and model configuration."""
-    perspective = perspective or get_perspective(role)
-    base_prompt = get_prompt(role, perspective)
-
-    system_prompt = f"{memory_context}\n{base_prompt}" if memory_context else base_prompt
-
-    return CouncilMember(
-        role=role,
-        model=ModelConfig(
-            model_id=model_id,
-            base_url=proxy_url,
-            api_key=api_key,
-        ),
-        system_prompt=system_prompt,
-        perspective=perspective,
-    )
 
 
 def auto_select_roster(
@@ -86,6 +61,31 @@ def auto_select_roster(
             2,
             "测试策略需要 QA 视角+实现可行性",
         ),
+        "hiring": (
+            [AgentRole.TALENT, AgentRole.HIRING_MGR, AgentRole.COMPENSATION, AgentRole.EXECUTIVE, AgentRole.REVIEWER],
+            3,
+            "招聘议题需要人才获取+用人经理+薪酬+执行层+反对意见",
+        ),
+        "recruit": (
+            [AgentRole.TALENT, AgentRole.HIRING_MGR, AgentRole.COMPENSATION, AgentRole.EXECUTIVE, AgentRole.REVIEWER],
+            3,
+            "招聘议题需要多维度评审",
+        ),
+        "jd": (
+            [AgentRole.TALENT, AgentRole.HIRING_MGR, AgentRole.CZECH_LAW, AgentRole.REVIEWER],
+            3,
+            "JD评审需要人才获取+用人经理+法律合规+质疑",
+        ),
+        "knowledge": (
+            [AgentRole.DOCUMENTER, AgentRole.ARCHITECT, AgentRole.RESEARCHER],
+            2,
+            "知识管理需要文档+架构+调研视角",
+        ),
+        "research": (
+            [AgentRole.RESEARCHER, AgentRole.INDUSTRY, AgentRole.ANALYST, AgentRole.REVIEWER],
+            3,
+            "调研议题需要多源验证+质疑",
+        ),
     }
 
     for keyword, (roles, rounds, reason) in strategies.items():
@@ -99,31 +99,6 @@ def auto_select_roster(
     )
 
 
-def build_session(
-    topic: str,
-    roles: list[AgentRole],
-    model_id: str,
-    proxy_url: str,
-    api_key: str,
-    memory_context_builder=None,
-    mode: str = "standard",
-    default_tier: ModelTier = ModelTier.FAST,
-    auto_roster: bool = False,
-) -> DiscussionSession:
-    """Create a discussion session with members configured for the given roles."""
-    if auto_roster:
-        roles, _, _ = auto_select_roster(topic)
-
-    members = []
-    for role in roles:
-        memory_ctx = ""
-        if memory_context_builder is not None:
-            memory_ctx = memory_context_builder(role)
-        members.append(create_member(role, model_id, proxy_url, api_key, default_tier, memory_ctx=memory_ctx))
-
-    return DiscussionSession(topic=topic, members=members, mode=mode)
-
-
 def categorize_topic(topic: str) -> str:
     """Categorize a topic for memory grouping."""
     topic_lower = topic.lower()
@@ -135,6 +110,9 @@ def categorize_topic(topic: str) -> str:
         "product": ["feature", "user", "ux", "product", "roadmap", "release"],
         "testing": ["test", "qa", "coverage", "integration", "e2e"],
         "data": ["database", "schema", "migration", "query", "index"],
+        "hiring": ["hiring", "recruit", "jd", "compensation", "job posting", "招聘", "职位"],
+        "research": ["research", "investigate", "evidence", "调研", "验证"],
+        "knowledge": ["knowledge", "vault", "note", "memory", "知识", "笔记"],
     }
     for category, words in keywords.items():
         if any(w in topic_lower for w in words):

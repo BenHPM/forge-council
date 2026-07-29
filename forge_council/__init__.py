@@ -6,9 +6,7 @@ from forge_council.json_utils import extract_json, extract_response_text
 from forge_council.evolution import EvolutionEngine, EvolutionReport
 from forge_council.members import (
     auto_select_roster,
-    build_session,
     categorize_topic,
-    create_member,
 )
 from forge_council.memory import RoleMemory
 from forge_council.models import (
@@ -45,8 +43,6 @@ __all__ = [
     "ROLE_PROMPTS",
     "get_perspective",
     "get_prompt",
-    "create_member",
-    "build_session",
     "auto_select_roster",
     "categorize_topic",
     # L1: Memory

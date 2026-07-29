@@ -161,7 +161,20 @@ Prioritized changes -- what to fix first, second, third. Each revision explains 
 Choices the hiring team must make (salary range, title adjustment, scope changes, reporting line).
 ```
 
-After synthesis:
+## Step 6.5: Persist Discussion
+
+After producing the hiring recommendation, persist the discussion to the ForgeCouncil data store so L1/L2/L3 can function:
+
+```bash
+forge-council discuss "TOPIC" --type hiring --mode MODE --data-dir .forge-council --persist-only --synthesis "RECOMMENDATION_MARKDOWN"
+```
+
+Replace `TOPIC` with the original discussion topic, `MODE` with the detected mode, and `RECOMMENDATION_MARKDOWN` with the full recommendation produced above.
+
+If `forge-council` CLI is not available, log:
+> "⚠️ ForgeCouncil persistence unavailable — discussion results not saved to growth system (L1/L2/L3)."
+
+After persistence:
 1. Send **shutdown_request** to each teammate
 2. **TeamDelete** to clean up
 

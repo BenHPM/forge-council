@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 from collections import Counter
 from pathlib import Path
 from typing import Any
 
+import yaml
 from anthropic import AsyncAnthropic
 
 from forge_council.config import _normalize_api_key
@@ -16,7 +16,7 @@ from forge_council.engine import CouncilEngine
 from forge_council.json_utils import extract_json, extract_response_text
 from forge_council.memory import RoleMemory
 from forge_council.models import AgentRole, Experience
-from forge_council.roles import ROLE_PERSPECTIVES
+from forge_council.roles import ROLE_PERSPECTIVES, ROLE_PROMPTS
 
 logger = logging.getLogger(__name__)
 
@@ -180,26 +180,48 @@ class EvolutionEngine:
 
 
 class EvolutionWriter:
-    """Writes evolution report suggestions back into forge_council/roles.py.
+    """Writes evolution report suggestions into roles_data.yaml.
 
-    For direct API use, pass a custom ``roles_file`` path to target a
-    different roles definition file.
+    For direct API use, pass a custom ``data_file`` path to target a
+    different YAML data file.
     """
 
-    DEFAULT_ROLES_FILE = (
-        Path(__file__).resolve().parent.parent / "forge_council" / "roles.py"
+    DEFAULT_DATA_FILE = (
+        Path(__file__).resolve().parent / "roles_data.yaml"
     )
 
-    def __init__(self, roles_file: str | Path | None = None):
-        self.roles_file = Path(roles_file) if roles_file else self.DEFAULT_ROLES_FILE
+    def __init__(self, data_file: str | Path | None = None, *, roles_file: str | Path | None = None):
+        """Initialize EvolutionWriter.
+
+        Args:
+            data_file: Path to the YAML data file (roles_data.yaml).
+                Defaults to forge_council/roles_data.yaml next to this module.
+            roles_file: Legacy parameter — accepted for backward compatibility
+                but ignored.  Previously pointed at roles.py for source-code
+                text manipulation; evolution now writes to the YAML data file.
+        """
+        if roles_file is not None and data_file is None:
+            # Backward compat: if caller passed roles_file, use the
+            # corresponding roles_data.yaml in the same directory.
+            self.data_file = Path(roles_file).parent / "roles_data.yaml"
+        else:
+            self.data_file = Path(data_file) if data_file else self.DEFAULT_DATA_FILE
+
+        # Keep roles_file as a property for backward-compatible test access.
+        self._roles_file = Path(roles_file) if roles_file else self.data_file
+
+    @property
+    def roles_file(self) -> Path:
+        """Legacy property — returns the data file path for backward compat."""
+        return self._roles_file
 
     def apply(self, report: EvolutionReport, dry_run: bool = False) -> dict[str, Any]:
-        """Apply suggested improvements from an EvolutionReport to roles.py.
+        """Apply suggested improvements from an EvolutionReport to roles_data.yaml.
 
-        - ``suggested_perspective_additions`` are appended as new quoted sentences
+        - ``suggested_perspective_additions`` are appended as new sentences
           to the corresponding entry in ``ROLE_PERSPECTIVES``.
-        - ``suggested_framework_changes`` are inserted before the closing
-          triple-quote of the role's ``ROLE_PROMPTS`` template body.
+        - ``suggested_framework_changes`` are inserted before the
+          ``{perspective}`` placeholder in the role's ``ROLE_PROMPTS`` template.
 
         Args:
             report: EvolutionReport with the suggestions.
@@ -208,29 +230,32 @@ class EvolutionWriter:
         Returns:
             A summary dict with ``applied`` count and ``skipped`` list.
         """
-        if not self.roles_file.exists():
-            raise FileNotFoundError(f"roles file not found at {self.roles_file}")
-
-        source = self.roles_file.read_text(encoding="utf-8")
         additions = report.suggested_perspective_additions or []
         changes = report.suggested_framework_changes or []
 
-        new_source = source
+        if not additions and not changes:
+            return {"applied": [], "skipped": []}
+
+        # Load current YAML data (or start fresh if file missing)
+        data = self._load_yaml()
+
         applied: list[str] = []
         skipped: list[str] = []
 
+        role_key = report.role.value  # e.g. "SystemArchitect"
+
         # ── 1. Apply perspective additions ─────────────────────────────────────
         if additions:
-            new_source, applied_a, skipped_a = self._apply_perspective_additions(
-                new_source, additions, report.role, role_member_name="ROLE_PERSPECTIVES"
+            applied_a, skipped_a = self._apply_perspective_additions(
+                data, role_key, additions,
             )
             applied.extend(applied_a)
             skipped.extend(skipped_a)
 
         # ── 2. Apply framework changes ─────────────────────────────────────────
         if changes:
-            new_source, applied_c, skipped_c = self._apply_framework_changes(
-                new_source, changes, report.role, role_member_name="ROLE_PROMPTS"
+            applied_c, skipped_c = self._apply_framework_changes(
+                data, role_key, changes,
             )
             applied.extend(applied_c)
             skipped.extend(skipped_c)
@@ -238,116 +263,53 @@ class EvolutionWriter:
         if dry_run:
             return {"dry_run": True, "would_apply": applied, "skipped": skipped}
 
-        self.roles_file.write_text(new_source, encoding="utf-8")
+        self._save_yaml(data)
         return {"applied": applied, "skipped": skipped}
 
     # ── internal helpers ───────────────────────────────────────────────────
 
+    def _load_yaml(self) -> dict[str, Any]:
+        """Load the YAML data file, returning a structured dict."""
+        if not self.data_file.exists():
+            return {"ROLE_PERSPECTIVES": {}, "ROLE_PROMPTS": {}}
+
+        try:
+            raw = yaml.safe_load(self.data_file.read_text(encoding="utf-8"))
+        except Exception:
+            logger.warning("Failed to load %s — starting fresh", self.data_file, exc_info=True)
+            return {"ROLE_PERSPECTIVES": {}, "ROLE_PROMPTS": {}}
+
+        if not isinstance(raw, dict):
+            return {"ROLE_PERSPECTIVES": {}, "ROLE_PROMPTS": {}}
+
+        # Ensure both top-level keys exist
+        raw.setdefault("ROLE_PERSPECTIVES", {})
+        raw.setdefault("ROLE_PROMPTS", {})
+        return raw
+
+    def _save_yaml(self, data: dict[str, Any]) -> None:
+        """Write the data dict back to the YAML file."""
+        self.data_file.parent.mkdir(parents=True, exist_ok=True)
+        self.data_file.write_text(
+            yaml.dump(data, default_flow_style=False, allow_unicode=True, sort_keys=False),
+            encoding="utf-8",
+        )
+
     @staticmethod
-    def _find_dict_entry_in_section(
-        source: str, section_name: str, key: str,
-    ) -> tuple[int, int] | None:
-        """Find a dict entry ``key: <value>`` inside the named dict assignment.
-
-        Scans from the ``section_name = {`` declaration to the closing ``}``
-        of that dict, then locates ``key: `` and uses balanced-parenthesis
-        scanning to find the value.
-
-        Args:
-            source: Full source text.
-            section_name: Variable name like ``ROLE_PERSPECTIVES`` or ``ROLE_PROMPTS``.
-            key: Dict key string like ``AgentRole.ARCHITECT``.
-
-        Returns:
-            (value_start, value_end) where the slice source[start:end] is the
-            full value expression (including parentheses for multi-line strings),
-            or None if not found.
-        """
-        section_marker = section_name + ":"
-        section_start = source.find(section_marker)
-        if section_start == -1:
-            return None
-
-        # Find the dict opening `= {` after the annotation
-        eq_start = source.find("= {", section_start)
-        if eq_start == -1:
-            return None
-
-        # Find the matching } for this dict
-        dict_start = eq_start + 3  # past `= {` (the `{` is already counted)
-        depth = 1
-        i = dict_start
-        while depth > 0 and i < len(source):
-            if source[i] == "{":
-                depth += 1
-            elif source[i] == "}":
-                depth -= 1
-            i += 1
-        section_end = i  # points right after the closing }
-
-        # Constrain the key search to within the section
-        section_fragment = source[section_start:section_end]
-
-        # Find the key within the section
-        marker = key + ": "
-        idx = section_fragment.find(marker)
-        if idx == -1:
-            return None
-
-        value_start = section_start + idx + len(marker)
-
-        if source[value_start] == "(":
-            depth = 1
-            j = value_start + 1
-            while depth > 0 and j < len(source):
-                if source[j] == "(":
-                    depth += 1
-                elif source[j] == ")":
-                    depth -= 1
-                j += 1
-            value_end = j
-        elif source[value_start] == '"':
-            # Triple-quoted string — find closing """, staying within the section
-            j = source.find('"""', value_start + 1)
-            value_end = j + 3
-        else:
-            j = value_start
-            while j < len(source) and source[j] not in (",", "}", "\n"):
-                j += 1
-            value_end = j
-
-        return value_start, value_end
-
     def _apply_perspective_additions(
-        self, source: str, additions: list[str], role: AgentRole, role_member_name: str,
-    ) -> tuple[str, list[str], list[str]]:
-        """Append perspective additions to a ROLE_PERSPECTIVES entry."""
-        key = f"AgentRole.{role.name}"
-        span = self._find_dict_entry_in_section(source, role_member_name, key)
-        if span is None:
-            logger.warning("Could not locate %s perspective in roles.py", key)
-            return source, [], list(additions)
-
-        value_start, value_end = span
-        current_value = source[value_start:value_end]
+        data: dict[str, Any], role_key: str, additions: list[str],
+    ) -> tuple[list[str], list[str]]:
+        """Append perspective additions to a ROLE_PERSPECTIVES entry in the data dict."""
+        perspectives: dict[str, str] = data.get("ROLE_PERSPECTIVES", {})
+        current = perspectives.get(role_key, "")
 
         # Collect existing content for dedup
-        existing: set[str] = set()
-        for line in current_value.splitlines():
-            stripped = line.strip()
-            # Extract all quoted strings from the line
-            for m in re.finditer(r'"([^"]*)"', stripped):
-                val = m.group(1).strip()
-                if val:
-                    existing.add(val)
-            # Also check single-quoted strings
-            for m in re.finditer(r"'([^']*)'", stripped):
-                val = m.group(1).strip()
-                if val:
-                    existing.add(val)
+        existing_parts: set[str] = set()
+        for sentence in current.split("."):
+            stripped = sentence.strip().strip('"').strip("'")
+            if stripped:
+                existing_parts.add(stripped.lower())
 
-        indent = "        "
-        new_lines: list[str] = []
         applied: list[str] = []
         skipped: list[str] = []
 
@@ -355,91 +317,64 @@ class EvolutionWriter:
             normalized = addition.strip().rstrip('". ').rstrip("'. ")
             if not normalized:
                 continue
-            # Also check if any existing entry contains this addition
-            already_present = normalized in existing or any(
-                normalized in e for e in existing
+            # Check if already present (case-insensitive substring match)
+            already_present = normalized.lower() in existing_parts or any(
+                normalized.lower() in part for part in existing_parts
             )
             if already_present:
                 skipped.append(addition)
             else:
-                escaped = addition.replace('"', '\\"')
-                text = escaped.rstrip('"').rstrip()
-                if not text.endswith('.'):
-                    text += '.'
-                new_lines.append(f'{indent}"{text} "')
-                existing.add(normalized)
+                text = addition.strip().rstrip('"').rstrip()
+                if not text.endswith("."):
+                    text += "."
+                # Append to current perspective
+                if current and not current.endswith(" "):
+                    current = current + " " + text
+                else:
+                    current = current + text
+                existing_parts.add(normalized.lower())
                 applied.append(addition)
 
-        if not new_lines:
-            return source, applied, skipped
+        if applied:
+            perspectives[role_key] = current
+            data["ROLE_PERSPECTIVES"] = perspectives
 
-        # Insert before the closing `)` of the value.
-        ins = value_end - 1  # position of closing `)`
-        # Ensure the insertion starts on a new line for clean formatting
-        if source[ins - 1] != '\n':
-            insertion = "\n" + "\n".join(new_lines)
-        else:
-            insertion = "\n".join(new_lines)
-        new_source = source[:ins] + insertion + source[ins:]
-        return new_source, applied, skipped
+        return applied, skipped
 
+    @staticmethod
     def _apply_framework_changes(
-        self, source: str, changes: list[str], role: AgentRole, role_member_name: str,
-    ) -> tuple[str, list[str], list[str]]:
-        """Append framework changes to a ROLE_PROMPTS entry for the role."""
-        key = f"AgentRole.{role.name}"
-        span = self._find_dict_entry_in_section(source, role_member_name, key)
-        if span is None:
-            logger.warning("Could not locate %s prompt in roles.py", key)
-            return source, [], list(changes)
+        data: dict[str, Any], role_key: str, changes: list[str],
+    ) -> tuple[list[str], list[str]]:
+        """Append framework changes to a ROLE_PROMPTS entry in the data dict."""
+        prompts: dict[str, str] = data.get("ROLE_PROMPTS", {})
+        current = prompts.get(role_key, "")
 
-        value_start, value_end = span
-        prompt_body = source[value_start:value_end]
-
-        indent = "    "
-        new_items: list[str] = []
         applied: list[str] = []
         skipped: list[str] = []
 
         for change in changes:
-            if change not in prompt_body:
-                new_items.append(f"\n{indent}{change}")
-                applied.append(change)
-            else:
+            if change in current:
                 skipped.append(change)
+            else:
+                # Insert before the {perspective} placeholder
+                marker = "{perspective}"
+                idx = current.find(marker)
+                if idx != -1:
+                    insertion = change + "\n\n"
+                    current = current[:idx] + insertion + current[idx:]
+                else:
+                    # No placeholder found — append at end
+                    current = current + "\n" + change
+                applied.append(change)
 
-        if not new_items:
-            return source, applied, skipped
+        if applied:
+            prompts[role_key] = current
+            data["ROLE_PROMPTS"] = prompts
 
-        # For triple-quoted strings, insert before the closing """.
-        # value_end points just past the closing `"""`.
-        # For parenthesized multi-line strings, insert before the closing `)`.
-        if source[value_start] == '"':
-            # Walk back from the closing """ to find the last newline
-            # in the prompt body, then insert after it (so the """ stays
-            # properly at the end of the string).
-            close_pos = value_end - 3  # first `"` of closing `"""`
-            ins = close_pos
-            # Walk back past any content lines to the last newline
-            while ins > value_start and source[ins] != '\n':
-                ins -= 1
-            ins += 1  # position right after the last newline before """
-        else:
-            # Parenthesized: insert new lines before the closing `)`.
-            # Walk back from the `)` past any whitespace on that line to
-            # find the preceding newline, then insert right after it.
-            ins = value_end - 1  # position of closing `)`
-            pos = ins - 1
-            while pos > value_start and source[pos] in (' ', '\t'):
-                pos -= 1
-            ins = pos + 1  # first char after the preceding newline
-
-        insertion = "".join(new_items)
-        new_source = source[:ins] + insertion + source[ins:]
-        return new_source, applied, skipped
+        return applied, skipped
 
     def revert(self) -> dict[str, Any]:
-        """Revert roles.py to the last committed version (git checkout).
+        """Revert roles_data.yaml to the last committed version (git checkout).
 
         Returns:
             Dict with ``reverted`` boolean.
@@ -447,7 +382,7 @@ class EvolutionWriter:
         import subprocess
 
         result = subprocess.run(
-            ["git", "checkout", "--", str(self.roles_file)],
+            ["git", "checkout", "--", str(self.data_file)],
             capture_output=True,
             text=True,
         )

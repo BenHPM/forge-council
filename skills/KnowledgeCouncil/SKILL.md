@@ -2,7 +2,7 @@
 name: KnowledgeCouncil
 version: 0.1.0
 description: "Convene a knowledge management council — 3-round debate on vault organization, memory lifecycle, note architecture, and skill design. USE WHEN knowledge triage, memory promotion, vault organization, note lifecycle, idea graduation, archive decisions, needs multiple views on knowledge structure, 知识管理/知识库评审/笔记整理/帮我看看怎么组织."
-argument-hint: "[topic or question to debate] [with vault|with dev|with opponent] [autonomous|interactive|quick]"
+argument-hint: "[topic or question to debate] [with dev|with data|with opponent] [autonomous|interactive|quick]"
 ---
 
 # KnowledgeCouncil
@@ -32,22 +32,20 @@ Extract from the user's input:
 
 | Condition | Add |
 |-----------|-----|
-| "with vault", vault structure/organization topics | VaultOrganizer |
-| "with dev", implementation/tooling topics | SoftwareDeveloper |
 | "with opponent", high-stakes decision, major restructure | TheOpponent |
-
-VaultOrganizer is a Task subagent type — only include it if the runtime supports it. If spawning fails, proceed with the default roster.
+| "with dev", implementation/tooling topics | SoftwareDeveloper |
+| "with data", data organization, schema, migration topics | DatabaseEngineer |
 
 ### Perspective Guide
 
 Each specialist brings a distinct lens to knowledge management:
 
-- **DocumentationWriter**: Note structure, naming conventions, self-documenting organization, progressive information architecture. Asks: "Can someone find and understand this without context?"
+- **DocumentationWriter**: Note structure, naming conventions, self-documenting organization, progressive information architecture, vault organization, tagging consistency, deduplication, migration paths. Asks: "Can someone find and understand this without context? Is this in the right place? Are there duplicates?"
 - **SystemArchitect**: System-level patterns, lifecycle design, relationship graphs, separation of concerns. Asks: "Does this scale? Does it compose? Where are the boundaries?"
 - **WebResearcher**: Best practices, prior art, evidence-based approaches, methodology. Asks: "What does the literature say? What have others tried?"
-- **VaultOrganizer** (optional): File placement, tagging consistency, deduplication, migration paths. Asks: "Is this in the right place? Are there duplicates? What's the migration plan?"
-- **SoftwareDeveloper** (optional): Implementation feasibility, tooling support, automation potential. Asks: "Can we build this? What breaks?"
 - **TheOpponent** (optional): Challenge assumptions, find failure modes, stress-test proposals. Asks: "What if this is wrong? What's the worst case?"
+- **SoftwareDeveloper** (optional): Implementation feasibility, tooling support, automation potential. Asks: "Can we build this? What breaks?"
+- **DatabaseEngineer** (optional): Data organization, schema design, migration safety, query patterns. Asks: "Is the data model sound? Can we migrate without data loss?"
 
 ## Step 3: Spawn Team
 
@@ -156,7 +154,20 @@ Where specialists still differ — present both sides fairly.
 Synthesized recommendation that accounts for all perspectives. Prioritized action items.
 ```
 
-After synthesis:
+## Step 6.5: Persist Discussion
+
+After producing the verdict, persist the discussion to the ForgeCouncil data store so L1/L2/L3 can function:
+
+```bash
+forge-council discuss "TOPIC" --type knowledge --mode MODE --data-dir .forge-council --persist-only --synthesis "VERDICT_MARKDOWN"
+```
+
+Replace `TOPIC` with the original discussion topic, `MODE` with the detected mode, and `VERDICT_MARKDOWN` with the full verdict produced above.
+
+If `forge-council` CLI is not available, log:
+> "⚠️ ForgeCouncil persistence unavailable — discussion results not saved to growth system (L1/L2/L3)."
+
+After persistence:
 1. Send **shutdown_request** to each teammate
 2. **TeamDelete** to clean up
 
@@ -179,4 +190,3 @@ Each round's Tasks can run in parallel. Total: 3 rounds x N agents as separate T
 - In Round 2+, agents MUST reference other specialists by name — generic responses should be flagged
 - If the topic is trivial or has an obvious answer, skip the council and just answer — tell the user a debate isn't warranted
 - Maximum roster size: 6 (3 default + 3 optional). More voices doesn't mean better debate.
-- VaultOrganizer may not be available in all runtimes — gracefully degrade if spawning fails

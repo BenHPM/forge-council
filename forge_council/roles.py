@@ -2,11 +2,22 @@
 
 from __future__ import annotations
 
+import logging
+from pathlib import Path
+
+import yaml
+
 from forge_council.models import AgentRole
 
 __all__ = ["get_perspective", "get_prompt", "ROLE_PERSPECTIVES", "ROLE_PROMPTS"]
 
-ROLE_PERSPECTIVES: dict[AgentRole, str] = {
+logger = logging.getLogger(__name__)
+
+_ROLES_DATA_FILE = Path(__file__).resolve().parent / "roles_data.yaml"
+
+# ── Hardcoded fallbacks (used when YAML file is missing or unreadable) ────────
+
+_FALLBACK_PERSPECTIVES: dict[AgentRole, str] = {
     AgentRole.ARCHITECT: (
         "Focus on system design, module boundaries, scalability, "
         "and long-term maintainability. Question assumptions about coupling and cohesion."
@@ -85,7 +96,7 @@ ROLE_PERSPECTIVES: dict[AgentRole, str] = {
     ),
 }
 
-ROLE_PROMPTS: dict[AgentRole, str] = {
+_FALLBACK_PROMPTS: dict[AgentRole, str] = {
     AgentRole.ARCHITECT: """You are a System Architect evaluating a proposal in a technical council.
 
 ## Your Evaluation Framework
@@ -569,6 +580,62 @@ ROLE_PROMPTS: dict[AgentRole, str] = {
 
 {perspective}""",
 }
+
+
+def _load_yaml_data() -> tuple[dict[AgentRole, str], dict[AgentRole, str]]:
+    """Load ROLE_PERSPECTIVES and ROLE_PROMPTS from roles_data.yaml.
+
+    Returns (perspectives, prompts) dicts keyed by AgentRole enum members.
+    Falls back to the hardcoded defaults if the file is missing or corrupt.
+    """
+    if not _ROLES_DATA_FILE.exists():
+        logger.debug("roles_data.yaml not found at %s — using built-in defaults", _ROLES_DATA_FILE)
+        return _FALLBACK_PERSPECTIVES, _FALLBACK_PROMPTS
+
+    try:
+        raw = yaml.safe_load(_ROLES_DATA_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        logger.warning("Failed to load roles_data.yaml — using built-in defaults", exc_info=True)
+        return _FALLBACK_PERSPECTIVES, _FALLBACK_PROMPTS
+
+    if not isinstance(raw, dict):
+        logger.warning("roles_data.yaml is not a dict — using built-in defaults")
+        return _FALLBACK_PERSPECTIVES, _FALLBACK_PROMPTS
+
+    perspectives: dict[AgentRole, str] = {}
+    prompts: dict[AgentRole, str] = {}
+
+    # Build a reverse map: enum value (e.g. "SystemArchitect") -> enum member
+    _value_to_role: dict[str, AgentRole] = {m.value: m for m in AgentRole}
+
+    raw_perspectives = raw.get("ROLE_PERSPECTIVES", {})
+    if isinstance(raw_perspectives, dict):
+        for key, val in raw_perspectives.items():
+            role = _value_to_role.get(key)
+            if role is not None and isinstance(val, str):
+                perspectives[role] = val
+
+    raw_prompts = raw.get("ROLE_PROMPTS", {})
+    if isinstance(raw_prompts, dict):
+        for key, val in raw_prompts.items():
+            role = _value_to_role.get(key)
+            if role is not None and isinstance(val, str):
+                prompts[role] = val
+
+    # Merge: YAML values override fallbacks, but any role missing from YAML
+    # still gets the fallback value so nothing is lost.
+    merged_perspectives = {**_FALLBACK_PERSPECTIVES, **perspectives}
+    merged_prompts = {**_FALLBACK_PROMPTS, **prompts}
+
+    return merged_perspectives, merged_prompts
+
+
+# ── Public module-level dicts (loaded once at import time) ────────────────────
+
+ROLE_PERSPECTIVES: dict[AgentRole, str]
+ROLE_PROMPTS: dict[AgentRole, str]
+
+ROLE_PERSPECTIVES, ROLE_PROMPTS = _load_yaml_data()
 
 
 def get_perspective(role: AgentRole) -> str:

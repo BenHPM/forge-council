@@ -247,39 +247,41 @@ def _parse_roles(role_strings: tuple[str, ...]) -> list[AgentRole]:
 ProgressCb = Callable[[str, str], None]
 
 
+# ─── Council type → role roster mapping ────────────────────────────────────────
+# Each council type defines a default specialist roster matching the
+# corresponding skill definition.  When --type is specified, it overrides
+# the default --roles unless the user also passes explicit -r values.
+
+COUNCIL_TYPE_ROSTERS: dict[str, list[AgentRole]] = {
+    "debate": [AgentRole.ARCHITECT, AgentRole.UX_DESIGNER, AgentRole.DEVELOPER, AgentRole.RESEARCHER],
+    "developer": [AgentRole.DEVELOPER, AgentRole.QA, AgentRole.REVIEWER],
+    "product": [AgentRole.PRODUCT, AgentRole.UX_DESIGNER, AgentRole.DEVELOPER, AgentRole.ANALYST],
+    "hiring": [AgentRole.TALENT, AgentRole.HIRING_MGR, AgentRole.COMPENSATION, AgentRole.EXECUTIVE, AgentRole.CZECH_LAW, AgentRole.INDUSTRY, AgentRole.REVIEWER],
+    "knowledge": [AgentRole.DOCUMENTER, AgentRole.ARCHITECT, AgentRole.RESEARCHER],
+    "research": [AgentRole.RESEARCHER, AgentRole.INDUSTRY, AgentRole.ANALYST, AgentRole.REVIEWER],
+}
+
+
 def _run_discuss_with_progress(
     engine: CouncilEngine,
     session: DiscussionSession,
     rounds: int,
     on_progress: ProgressCb | None = None,
 ) -> tuple[DiscussionSession, bool]:
-    """Run discuss() in a sync context with progress callbacks."""
+    """Run discuss() in a sync context with progress callbacks.
+
+    Uses the public ``engine.discuss()`` API so that L1 experience
+    recording, calibration, and all engine-level logic are preserved.
+    """
     success = False
 
-    def _report(phase: str, detail: str) -> None:
-        if on_progress:
-            on_progress(phase, detail)
-
     try:
-        async def _run() -> DiscussionSession:
-            _report("start", f"Starting {rounds} rounds with {len(session.members)} members")
-            for i in range(1, rounds + 1):
-                _report("round_start", f"Round {i}/{rounds}")
-                for member in session.members:
-                    _report("member_call", f"{member.role.value} responding...")
-                round_data = await engine._round(session, i)
-                session.rounds.append(round_data)
-                _report("round_complete", f"Round {i} done")
-            _report("synthesizing", "Synthesizing final recommendation...")
-            session.synthesis = await engine._synthesize(session)
-            _report("done", "Complete")
-            return session
-
-        result = asyncio.run(_run())
+        result = asyncio.run(engine.discuss(session, rounds, on_progress=on_progress))
         success = True
         return result, success
     except Exception as e:
-        _report("error", str(e))
+        if on_progress:
+            on_progress("error", str(e))
         return session, False
 
 
@@ -445,10 +447,28 @@ def cli(ctx: click.Context):
               help="After calibration, automatically evolve experts that qualify (L3).")
 @click.option("--data-dir", "data_dir", type=click.Path(file_okay=False, dir_okay=True),
               help="Directory for ForgeCouncil data (discussions, experiences). Defaults to output/discussions/.")
+@click.option("--type", "council_type", type=click.Choice([
+    "debate", "developer", "product", "hiring", "knowledge", "research",
+]), default=None,
+              help="Council type: selects a specialist roster and synthesis format for the domain. "
+                   "debate=architecture/strategy, developer=code/architecture review, "
+                   "product=requirements/features, hiring=job postings/compensation, "
+                   "knowledge=notes/vault/lifecycle, research=evidence/deep investigation.")
+@click.option("--mode", "session_mode", type=click.Choice(["standard", "checkpoint", "autonomous", "interactive", "quick"]),
+              default=None,
+              help="Discussion mode. standard=run all rounds, checkpoint=pause after R1 (emits marker), "
+                   "autonomous=all rounds no pause, interactive=pause every round, quick=R1 only+synthesis. "
+                   "Default: standard.")
+@click.option("--persist-only", "persist_only", is_flag=True,
+              help="Skip the actual discussion (already done via agents) and only persist results. "
+                   "Requires --synthesis. Used by skill layer to bridge Agent-path results into the growth system.")
+@click.option("--synthesis", "synthesis_text", default=None,
+              help="Pre-computed synthesis text to persist (used with --persist-only).")
 def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | None,
             output: str | None, as_json: bool, quiet: bool, context_text: str | None,
             project_path: str | None, triggered_by: str | None, auto_calibrate: bool, auto_evolve: bool,
-            data_dir: str | None):
+            data_dir: str | None, council_type: str | None, session_mode: str | None,
+            persist_only: bool, synthesis_text: str | None):
     """Run a council discussion on TOPIC."""
     if len(topic) > 2000:
         console.print("[red]Topic too long (max 2000 characters).[/red]")
@@ -456,6 +476,62 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
     if not topic.strip():
         console.print("[red]Topic cannot be empty.[/red]")
         sys.exit(1)
+
+    # ── Persist-only mode: bridge from skill layer ──────────────────────────
+    # When the skill layer has already run the discussion via agents (Agent
+    # path), it uses --persist-only + --synthesis to write the results into
+    # the persistence layer so that L1/L2/L3 can function.  Without this
+    # bridge, skill-path discussions are invisible to the growth system.
+    if persist_only:
+        if not synthesis_text:
+            console.print("[red]--persist-only requires --synthesis text.[/red]")
+            sys.exit(1)
+        if not quiet:
+            console.print("[dim]Persist-only mode: saving pre-computed results...[/dim]")
+
+        engine, memory = _make_engine(data_dir)
+        raw_role_strs = list(roles)
+        auto_roster = any(r.lower() == "auto" for r in raw_role_strs)
+        using_default_roles = raw_role_strs == ["SystemArchitect", "SoftwareDeveloper", "TheOpponent"]
+
+        if council_type and using_default_roles:
+            parsed_roles = COUNCIL_TYPE_ROSTERS.get(council_type, _parse_roles(raw_role_strs))
+        elif auto_roster:
+            parsed_roles, _, _ = auto_select_roster(topic)
+        else:
+            parsed_roles = _parse_roles(raw_role_strs)
+
+        effective_mode = session_mode or "standard"
+        session = engine.build_session(topic, parsed_roles, default_tier=ModelTier(tier or "fable"), auto_roster=auto_roster)
+        session.mode = effective_mode
+        session.synthesis = synthesis_text
+
+        # Persist to store + memory (L1 experience recording)
+        try:
+            _get_store(data_dir).save(session)
+        except Exception as e:
+            console.print(f"[yellow]Warning: failed to save session: {e}[/yellow]")
+
+        # Record experiences for each role (L1)
+        if memory is not None:
+            engine._record_experiences(session)
+
+        if not as_json:
+            console.print(f"[green]Persisted discussion: {session.id[:8]}[/green]")
+            console.print(f"[dim]  Roles: {', '.join(m.role.value for m in session.members)}[/dim]")
+            console.print(f"[dim]  Synthesis: {synthesis_text[:100]}{'...' if len(synthesis_text) > 100 else ''}[/dim]")
+        else:
+            console.print(json.dumps({
+                "id": session.id,
+                "topic": session.topic,
+                "mode": session.mode,
+                "roles": [m.role.value for m in session.members],
+                "synthesis_length": len(synthesis_text),
+                "persisted": True,
+            }, indent=2, ensure_ascii=False))
+
+        print(f"FORGE_COUNCIL_DONE=persisted", file=sys.stderr, flush=True)
+        return
 
     # Step 0: Collect context from project files (auto mode)
     if project_path:
@@ -487,19 +563,34 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
 
     raw_role_strs = list(roles)
     auto_roster = any(r.lower() == "auto" for r in raw_role_strs)
+    using_default_roles = raw_role_strs == ["SystemArchitect", "SoftwareDeveloper", "TheOpponent"]
 
     if auto_roster:
         parsed_roles: list[AgentRole] = []
         _, auto_rounds, _ = auto_select_roster(topic)
         rounds = auto_rounds
+    elif council_type and using_default_roles:
+        # --type overrides default roles when user hasn't specified -r explicitly
+        parsed_roles = COUNCIL_TYPE_ROSTERS.get(council_type, _parse_roles(raw_role_strs))
+        if not quiet:
+            console.print(f"[dim]Council type: {council_type} — using specialist roster: "
+                          f"{', '.join(r.value for r in parsed_roles)}[/dim]\n")
     else:
         parsed_roles = _parse_roles(raw_role_strs)
         if len(parsed_roles) > defaults.get("default_max_members", 8):
             console.print("[red]Maximum 8 roles allowed per discussion.[/red]")
             sys.exit(1)
 
+    # Handle --mode: quick mode means 1 round only
+    effective_mode = session_mode or "standard"
+    if effective_mode == "quick" and rounds > 1:
+        rounds = 1
+        if not quiet:
+            console.print("[dim]Quick mode: reducing to 1 round.[/dim]")
+
     engine, memory = _make_engine(data_dir)
     session = engine.build_session(topic, parsed_roles, default_tier=ModelTier(tier), auto_roster=auto_roster)
+    session.mode = effective_mode
     effective_roles = parsed_roles if parsed_roles else session.members
 
     if auto_roster and not as_json:
@@ -532,6 +623,11 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
                 error_detail = " all_members_failed"
                 break
     print(f"FORGE_COUNCIL_DONE={status}{error_detail}", file=sys.stderr, flush=True)
+
+    # Emit checkpoint markers for interactive modes — skill layer can use
+    # these to pause and ask the user for additional context before continuing.
+    if effective_mode in ("checkpoint", "interactive") and success:
+        print(f"FORGE_COUNCIL_MODE={effective_mode}", file=sys.stderr, flush=True)
 
     try:
         _get_store(data_dir).save(session)

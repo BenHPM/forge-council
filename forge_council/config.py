@@ -28,6 +28,16 @@ DEFAULT_MODELS: dict[str, str] = {
     "strong": "claude-opus-4-8",
 }
 
+# 4-tier model mapping (haiku/fable/sonnet/opus) — the primary tier system
+# used by model_allocation.py.  Users can override via config.yaml
+# ``providers.claude.models`` section or env vars.
+DEFAULT_TIER_MODELS: dict[str, str] = {
+    "haiku": "claude-haiku-4-5",
+    "fable": "claude-fable-5",
+    "sonnet": "claude-sonnet-4-6",
+    "opus": "claude-opus-4-8",
+}
+
 # Module-level config cache: (content, mtime)
 _config_cache: tuple[dict[str, Any], float] | None = None
 
@@ -125,3 +135,36 @@ def get_defaults(config: dict[str, Any] | None = None) -> dict[str, Any]:
         "report_dir": config.get("report_dir", "output/discussions"),
         "memory_limit": config.get("memory_limit", 3),
     }
+
+
+def get_tier_models(config: dict[str, Any] | None = None) -> dict[str, str]:
+    """Resolve the 4-tier model map from config / env vars / defaults.
+
+    Resolution order (per tier):
+      1. Environment variable ``FORGE_COUNCIL_MODEL_<TIER>`` (e.g. ``FORGE_COUNCIL_MODEL_HAIKU``)
+      2. ``providers.claude.models`` section in config.yaml
+      3. ``DEFAULT_TIER_MODELS`` built-in defaults
+
+    This bridges the gap between ``defaults.yaml`` provider definitions
+    and the 4-tier system used by ``model_allocation.py``.
+    """
+    config = config or load_config()
+    result: dict[str, str] = dict(DEFAULT_TIER_MODELS)
+
+    # Merge from config.yaml providers.claude.models
+    provider_models = config.get("providers", {}).get("claude", {}).get("models", {})
+    for tier_name in ("haiku", "fable", "sonnet", "opus"):
+        if tier_name in provider_models:
+            models_list = provider_models[tier_name]
+            if isinstance(models_list, list) and models_list:
+                result[tier_name] = models_list[0]
+            elif isinstance(models_list, str):
+                result[tier_name] = models_list
+
+    # Environment variables take final precedence
+    for tier_name in ("haiku", "fable", "sonnet", "opus"):
+        env_val = os.environ.get(f"FORGE_COUNCIL_MODEL_{tier_name.upper()}")
+        if env_val:
+            result[tier_name] = env_val
+
+    return result

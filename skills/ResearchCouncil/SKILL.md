@@ -136,7 +136,20 @@ Consolidated source list across all specialists, grouped by topic angle.
 Action items, including which gaps to investigate further if needed.
 ```
 
-After synthesis:
+## Step 6.5: Persist Discussion
+
+After producing the verdict, persist the discussion to the ForgeCouncil data store so L1/L2/L3 can function:
+
+```bash
+forge-council discuss "TOPIC" --type research --mode MODE --data-dir .forge-council --persist-only --synthesis "VERDICT_MARKDOWN"
+```
+
+Replace `TOPIC` with the original discussion topic, `MODE` with the detected mode, and `VERDICT_MARKDOWN` with the full verdict produced above.
+
+If `forge-council` CLI is not available, log:
+> "⚠️ ForgeCouncil persistence unavailable — discussion results not saved to growth system (L1/L2/L3)."
+
+After persistence:
 1. Send **shutdown_request** to each teammate
 2. **TeamDelete** to clean up
 

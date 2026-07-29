@@ -196,72 +196,85 @@ class TestAutoEvolve:
 class TestEvolutionWriter:
     def test_default_path(self):
         writer = EvolutionWriter()
-        assert writer.roles_file.name == "roles.py"
+        assert writer.data_file.name == "roles_data.yaml"
 
     def test_custom_path(self, tmp_path):
-        custom = tmp_path / "my_roles.py"
+        custom = tmp_path / "my_roles_data.yaml"
         custom.write_text("")
-        writer = EvolutionWriter(roles_file=custom)
-        assert writer.roles_file == custom
+        writer = EvolutionWriter(data_file=custom)
+        assert writer.data_file == custom
+
+    def test_roles_file_backward_compat(self, tmp_path):
+        """Legacy roles_file param should resolve to roles_data.yaml in same dir."""
+        roles_py = tmp_path / "roles.py"
+        roles_py.write_text("")
+        writer = EvolutionWriter(roles_file=roles_py)
+        assert writer.data_file == tmp_path / "roles_data.yaml"
+        assert writer.roles_file == roles_py
 
     def test_apply_perspective_additions(self, tmp_path):
-        roles_file = tmp_path / "roles.py"
-        roles_file.write_text('''from forge_council.models import AgentRole
-ROLE_PERSPECTIVES: dict[AgentRole, str] = {
-    AgentRole.ARCHITECT: ("Focus on system design.",),
-    AgentRole.DEVELOPER: ("Focus on implementation.",),
-}
-ROLE_PROMPTS: dict[AgentRole, str] = {
-    AgentRole.ARCHITECT: """You are a System Architect.\n{perspective}""",
-}
-''')
+        import yaml
+        data_file = tmp_path / "roles_data.yaml"
+        data_file.write_text(yaml.dump({
+            "ROLE_PERSPECTIVES": {
+                "SystemArchitect": "Focus on system design.",
+                "SoftwareDeveloper": "Focus on implementation.",
+            },
+            "ROLE_PROMPTS": {
+                "SystemArchitect": "You are a System Architect.\n{perspective}",
+            },
+        }))
         report = EvolutionReport(AgentRole.ARCHITECT)
         report.suggested_perspective_additions = ["Consider event-driven architecture."]
-        result = EvolutionWriter(roles_file=roles_file).apply(report, dry_run=False)
+        result = EvolutionWriter(data_file=data_file).apply(report, dry_run=False)
         assert len(result["applied"]) == 1
-        assert "event-driven architecture" in roles_file.read_text()
+        updated = yaml.safe_load(data_file.read_text())
+        assert "event-driven architecture" in updated["ROLE_PERSPECTIVES"]["SystemArchitect"]
 
     def test_apply_framework_changes(self, tmp_path):
-        roles_file = tmp_path / "roles.py"
-        roles_file.write_text('''from forge_council.models import AgentRole
-ROLE_PERSPECTIVES: dict[AgentRole, str] = {
-    AgentRole.ARCHITECT: ("Focus on system design.",),
-}
-ROLE_PROMPTS: dict[AgentRole, str] = {
-    AgentRole.ARCHITECT: """You are a System Architect.\n{perspective}""",
-}
-''')
+        import yaml
+        data_file = tmp_path / "roles_data.yaml"
+        data_file.write_text(yaml.dump({
+            "ROLE_PERSPECTIVES": {
+                "SystemArchitect": "Focus on system design.",
+            },
+            "ROLE_PROMPTS": {
+                "SystemArchitect": "You are a System Architect.\n{perspective}",
+            },
+        }))
         report = EvolutionReport(AgentRole.ARCHITECT)
         report.suggested_framework_changes = ["**Trace** - Check trace propagation."]
-        result = EvolutionWriter(roles_file=roles_file).apply(report, dry_run=False)
+        result = EvolutionWriter(data_file=data_file).apply(report, dry_run=False)
         assert len(result["applied"]) == 1
-        assert "Trace" in roles_file.read_text()
+        updated = yaml.safe_load(data_file.read_text())
+        assert "Trace" in updated["ROLE_PROMPTS"]["SystemArchitect"]
 
     def test_apply_dry_run(self, tmp_path):
-        roles_file = tmp_path / "roles.py"
-        original = "content\n"
-        roles_file.write_text(original)
+        import yaml
+        data_file = tmp_path / "roles_data.yaml"
+        original = yaml.dump({
+            "ROLE_PERSPECTIVES": {"SystemArchitect": "Focus on system design."},
+            "ROLE_PROMPTS": {"SystemArchitect": "You are a System Architect.\n{perspective}"},
+        })
+        data_file.write_text(original)
         report = EvolutionReport(AgentRole.ARCHITECT)
         report.suggested_perspective_additions = ["New addition."]
-        result = EvolutionWriter(roles_file=roles_file).apply(report, dry_run=True)
+        result = EvolutionWriter(data_file=data_file).apply(report, dry_run=True)
         assert result["dry_run"] is True
-        assert roles_file.read_text() == original
+        assert data_file.read_text() == original
 
     def test_apply_idempotent(self, tmp_path):
-        roles_file = tmp_path / "roles.py"
-        roles_file.write_text('''from forge_council.models import AgentRole
-ROLE_PERSPECTIVES: dict[AgentRole, str] = {
-    AgentRole.ARCHITECT: ("Focus on system design.",),
-}
-ROLE_PROMPTS: dict[AgentRole, str] = {
-    AgentRole.ARCHITECT: """You are a System Architect.\n{perspective}""",
-}
-''')
+        import yaml
+        data_file = tmp_path / "roles_data.yaml"
+        data_file.write_text(yaml.dump({
+            "ROLE_PERSPECTIVES": {"SystemArchitect": "Focus on system design."},
+            "ROLE_PROMPTS": {"SystemArchitect": "You are a System Architect.\n{perspective}"},
+        }))
         report = EvolutionReport(AgentRole.ARCHITECT)
         report.suggested_perspective_additions = ["Consider distributed tracing."]
         report.suggested_framework_changes = ["**Trace** - Check propagation."]
 
-        writer = EvolutionWriter(roles_file=roles_file)
+        writer = EvolutionWriter(data_file=data_file)
         r1 = writer.apply(report, dry_run=False)
         assert len(r1["applied"]) == 2
 
@@ -270,13 +283,17 @@ ROLE_PROMPTS: dict[AgentRole, str] = {
         assert len(r2["skipped"]) == 2
 
     def test_apply_empty_suggestions(self, tmp_path):
-        roles_file = tmp_path / "roles.py"
-        original = "content\n"
-        roles_file.write_text(original)
+        import yaml
+        data_file = tmp_path / "roles_data.yaml"
+        original = yaml.dump({
+            "ROLE_PERSPECTIVES": {"SystemArchitect": "Focus on system design."},
+            "ROLE_PROMPTS": {"SystemArchitect": "You are a System Architect.\n{perspective}"},
+        })
+        data_file.write_text(original)
         report = EvolutionReport(AgentRole.ARCHITECT)
-        result = EvolutionWriter(roles_file=roles_file).apply(report, dry_run=False)
+        result = EvolutionWriter(data_file=data_file).apply(report, dry_run=False)
         assert result["applied"] == []
-        assert roles_file.read_text() == original
+        assert data_file.read_text() == original
 
 
 # ─── Evolve CLI Tests ─────────────────────────────────────────────────────────

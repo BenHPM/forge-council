@@ -1,0 +1,95 @@
+"""Shared test fixtures for ForgeCouncil test suite."""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from forge_council.engine import CouncilEngine, ModelTier
+from forge_council.memory import RoleMemory
+from forge_council.models import (
+    AgentRole,
+    CouncilMember,
+    DiscussionRound,
+    DiscussionSession,
+    ModelConfig,
+)
+from forge_council.store import DiscussionStore
+
+
+@pytest.fixture
+def tmp_db(tmp_path):
+    """Provide a temporary SQLite database path."""
+    return tmp_path / "test_forge_council.db"
+
+
+@pytest.fixture
+def store(tmp_db):
+    """Provide a DiscussionStore with a temporary database."""
+    return DiscussionStore(db_path=tmp_db)
+
+
+@pytest.fixture
+def memory(tmp_path):
+    """Provide a RoleMemory with a temporary database."""
+    return RoleMemory(db_path=tmp_path / "test_memory.db")
+
+
+@pytest.fixture
+def engine():
+    """Provide a CouncilEngine with mocked API client (no real proxy calls)."""
+    eng = CouncilEngine()
+    # Replace the real Anthropic client with a mock to prevent real API calls
+    eng.client = MagicMock()
+    eng.client.messages = MagicMock()
+    eng.client.messages.create = AsyncMock()
+    return eng
+
+
+@pytest.fixture
+def mock_response():
+    """Provide a factory for mock Anthropic API responses."""
+
+    def _make(text: str = "Mock response from model."):
+        block = MagicMock()
+        block.text = text
+        response = MagicMock()
+        response.content = [block]
+        return response
+
+    return _make
+
+
+@pytest.fixture
+def sample_session():
+    """Provide a sample DiscussionSession for testing."""
+    engine = CouncilEngine()
+    return engine.build_session(
+        "Test topic for fixtures",
+        [AgentRole.ARCHITECT, AgentRole.DEVELOPER],
+    )
+
+
+@pytest.fixture
+def session_with_rounds():
+    """Provide a DiscussionSession with 2 rounds of responses."""
+    engine = CouncilEngine()
+    session = engine.build_session(
+        "Test with rounds",
+        [AgentRole.ARCHITECT, AgentRole.DEVELOPER],
+    )
+    arch_id = session.members[0].id
+    dev_id = session.members[1].id
+    session.rounds.append(DiscussionRound(
+        round_number=1,
+        responses={arch_id: "Architect says build microservices", dev_id: "Developer says keep monolith"},
+    ))
+    session.rounds.append(DiscussionRound(
+        round_number=2,
+        responses={arch_id: "Architect concedes simplicity matters", dev_id: "Developer agrees to modular monolith"},
+    ))
+    session.synthesis = "Agreed on modular monolith approach"
+    return session

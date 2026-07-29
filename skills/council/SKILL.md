@@ -1,7 +1,7 @@
 ---
 name: council
 version: 0.1.0
-description: " convene a multi-model technical council for architecture decisions, implementation discussions, and strategy debates. USE WHEN the user asks to discuss a technical topic, needs multiple perspectives on a design decision, wants to debate pros/cons of an approach, evaluate from different angles, run a multi-expert review, or explicitly mentions council/panel/experts/discussion/多专家/多人评审/交叉评审/不同角度/综合评估/评审一下/让大家看看/帮我看看/讨论一下."
+description: " convene a multi-model technical council for architecture decisions, implementation discussions, and strategy debates. USE WHEN the user asks to discuss a technical topic with multiple experts, needs multiple perspectives on a design decision, wants to debate pros/cons of an approach with a panel, evaluate from different angles with specialists, run a multi-expert review, or explicitly mentions council/panel/experts/discussion/多专家/多人评审/交叉评审/不同角度/综合评估/评审一下/让大家看看/帮我看看/讨论一下. Do NOT use for simple questions that can be answered by a single expert."
 argument-hint: "[topic to discuss] [-r roles] [-n rounds] [-t fast|strong]"
 ---
 
@@ -16,6 +16,30 @@ When the user asks for a multi-perspective technical discussion, run the ForgeCo
 - Architecture decisions that benefit from cross-role input
 - Implementation strategy discussions
 - Any situation where a single perspective is insufficient
+
+### When NOT to Use
+
+- Simple factual questions ("what does this function do?")
+- Quick fixes with obvious answers
+- User just wants your opinion, not a panel discussion
+- The topic is too narrow for multi-perspective analysis
+- User explicitly says "just tell me" or "quick answer"
+
+### Trigger Refinement
+
+The council skill triggers on broad keywords, but **quality triggers** are more specific:
+
+**Strong triggers** (almost always invoke council):
+- "帮我评审" / "多专家" / "交叉评审" — explicit multi-expert request
+- "大家怎么看" / "不同角度分析" — explicit call for diverse viewpoints
+- Architecture decisions with no clear right answer
+- Security + performance + UX trade-off discussions
+- "Should we use A or B?" when both have merit
+
+**Weak triggers** (consider context before invoking):
+- "讨论一下" — could mean a quick chat, not a full council
+- "帮我看看" — ambiguous; invoke only if the topic spans domains
+- "review" — invoke only for substantial code/architecture reviews, not typo fixes
 
 ### Intent Self-Check (BEFORE deciding NOT to use council)
 
@@ -99,7 +123,11 @@ without asking.
 | Flag | Values | Default | Description |
 |------|--------|---------|-------------|
 | `--rounds` / `-n` | 1-5 | 3 | Discussion rounds (1 = quick, 3 = standard). Overridden by `-r auto` |
-| `--tier` / `-t` | fast, strong | fast | Model tier: fast=Sonnet, strong=Opus |
+| `--tier` / `-t` | haiku, fable, sonnet, opus, fast, strong | fable | Model tier: haiku=fastest, fable=balanced, sonnet=strong reasoning, opus=deepest. Legacy: fast=sonnet, strong=opus |
+| `--type` | debate, developer, product, hiring, knowledge, research | none | Council type: selects a specialist roster for the domain |
+| `--mode` | standard, checkpoint, autonomous, interactive, quick | standard | Discussion mode (checkpoint/interactive emit markers for skill layer) |
+| `--persist-only` | flag | false | Skip discussion, only persist pre-computed results (used by domain skills to bridge Agent-path results into growth system) |
+| `--synthesis` | text | none | Pre-computed synthesis text (used with --persist-only) |
 | `--output` / `-o` | path | none | Save discussion report to file |
 | `--json` | flag | false | Output as JSON for programmatic use |
 | `--triggered-by` | skill | none | Internal: emit machine-readable marker on stderr |

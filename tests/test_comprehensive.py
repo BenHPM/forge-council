@@ -439,6 +439,18 @@ class TestEngine:
             return "Response"
 
         engine._call_model = tracking_call
+        # Mock summarization so the test doesn't hit the real proxy.
+        # The summary includes the original response text so the assertion
+        # that "R1" appears in the prompt still holds.
+        async def mock_summarize(round_data, members):
+            parts = []
+            for mid, resp in round_data.responses.items():
+                member = next((m for m in members if m.id == mid), None)
+                role = member.role.value if member else mid
+                parts.append(f"[{role}]: {resp}")
+            return "\n\n".join(parts)
+
+        engine._summarize_round = mock_summarize
         session = engine.build_session("test", [AgentRole.ARCHITECT])
         member_id = session.members[0].id
         session.rounds.append(DiscussionRound(round_number=1, responses={member_id: "R1"}))
@@ -447,6 +459,128 @@ class TestEngine:
         assert len(prompts_seen) == 1
         assert "Previous discussion" in prompts_seen[0]
         assert "R1" in prompts_seen[0]
+
+    @pytest.mark.asyncio
+    async def test_summarize_round_uses_haiku_model(self, engine):
+        """_summarize_round should call the haiku-tier model for each response."""
+        models_seen = []
+
+        async def mock_create(**kwargs):
+            models_seen.append(kwargs.get("model"))
+            block = MagicMock()
+            block.text = f"Summary of: {kwargs['messages'][0]['content'][:30]}"
+            response = MagicMock()
+            response.content = [block]
+            return response
+
+        engine.client.messages.create = mock_create
+        session = engine.build_session("test", [AgentRole.ARCHITECT, AgentRole.DEVELOPER])
+        arch_id = session.members[0].id
+        dev_id = session.members[1].id
+        round_data = DiscussionRound(
+            round_number=1,
+            responses={arch_id: "Architect response", dev_id: "Developer response"},
+        )
+        result = await engine._summarize_round(round_data, session.members)
+
+        # Should have called haiku model for each non-empty response
+        assert len(models_seen) == 2
+        from forge_council.model_allocation import resolve_model_id
+        haiku_id = resolve_model_id(ModelTier.HAIKU)
+        assert all(m == haiku_id for m in models_seen)
+        # Result should contain role labels
+        assert "SystemArchitect" in result
+        assert "SoftwareDeveloper" in result
+
+    @pytest.mark.asyncio
+    async def test_summarize_round_truncation_fallback(self, engine):
+        """When the model call fails, _summarize_round should fall back to truncation."""
+        async def failing_create(**kwargs):
+            raise RuntimeError("Model unavailable")
+
+        engine.client.messages.create = failing_create
+        session = engine.build_session("test", [AgentRole.ARCHITECT])
+        arch_id = session.members[0].id
+        long_response = "A" * 500
+        round_data = DiscussionRound(
+            round_number=1,
+            responses={arch_id: long_response},
+        )
+        result = await engine._summarize_round(round_data, session.members)
+
+        # Should contain truncated text (300 chars + "...")
+        assert "SystemArchitect" in result
+        assert "A" * 300 in result
+        assert "..." in result
+
+    @pytest.mark.asyncio
+    async def test_summarize_round_skips_empty_responses(self, engine):
+        """_summarize_round should skip members with empty responses."""
+        async def mock_create(**kwargs):
+            block = MagicMock()
+            block.text = "Summary"
+            response = MagicMock()
+            response.content = [block]
+            return response
+
+        engine.client.messages.create = mock_create
+        session = engine.build_session("test", [AgentRole.ARCHITECT, AgentRole.DEVELOPER])
+        arch_id = session.members[0].id
+        dev_id = session.members[1].id
+        round_data = DiscussionRound(
+            round_number=1,
+            responses={arch_id: "Architect response", dev_id: ""},
+        )
+        result = await engine._summarize_round(round_data, session.members)
+
+        # Only one summary (the non-empty response)
+        assert "SystemArchitect" in result
+        assert "SoftwareDeveloper" not in result
+
+    @pytest.mark.asyncio
+    async def test_round_r1_no_summarization(self, engine):
+        """R1 should not use summarization — no previous context exists."""
+        prompts_seen = []
+
+        async def tracking_call(member, prompt, max_tokens=4096, model_override=None):
+            prompts_seen.append(prompt)
+            return "Response"
+
+        engine._call_model = tracking_call
+        session = engine.build_session("test", [AgentRole.ARCHITECT])
+        await engine._round(session, 1)
+
+        assert len(prompts_seen) == 1
+        assert "Previous discussion" not in prompts_seen[0]
+
+    @pytest.mark.asyncio
+    async def test_round_r2_uses_summarized_context(self, engine):
+        """R2 should inject summarized (not verbatim) previous context."""
+        prompts_seen = []
+        summarize_called = False
+
+        async def tracking_call(member, prompt, max_tokens=4096, model_override=None):
+            prompts_seen.append(prompt)
+            return "Response"
+
+        async def mock_summarize(round_data, members):
+            nonlocal summarize_called
+            summarize_called = True
+            return "[SystemArchitect]: Summarized position"
+
+        engine._call_model = tracking_call
+        engine._summarize_round = mock_summarize
+        session = engine.build_session("test", [AgentRole.ARCHITECT])
+        member_id = session.members[0].id
+        session.rounds.append(DiscussionRound(round_number=1, responses={member_id: "Full verbatim response"}))
+        await engine._round(session, 2)
+
+        assert summarize_called
+        assert len(prompts_seen) == 1
+        assert "Previous discussion" in prompts_seen[0]
+        assert "Summarized position" in prompts_seen[0]
+        # Verbatim text should NOT appear (it was summarized away)
+        assert "Full verbatim response" not in prompts_seen[0]
 
     @pytest.mark.asyncio
     async def test_round_error_handling(self, engine):
