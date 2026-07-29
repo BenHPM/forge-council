@@ -343,3 +343,93 @@ class TestContextCollection:
             assert "_authToken=secret" not in result
             # Safe file should appear
             assert "main.py" in result
+
+    def test_excludes_vendor_dirs(self):
+        """_collect_project_context should skip vendor/third_party directories."""
+        from forge_council.cli import _collect_project_context
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / "project"
+            root.mkdir()
+            # Create vendor directory with a config file
+            vendor = root / "vendor" / "some-lib"
+            vendor.mkdir(parents=True)
+            (vendor / "config.py").write_text("# vendor config")
+            # Create a safe file
+            (root / "main.py").write_text("# main")
+
+            result = _collect_project_context(str(root))
+            assert "vendor config" not in result
+            assert "vendor" in result  # shown in directory listing with [vendor] tag
+
+    def test_excludes_archive_dirs(self):
+        """_collect_project_context should skip _archive directories."""
+        from forge_council.cli import _collect_project_context
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / "project"
+            root.mkdir()
+            archive = root / "_archive" / "old-module"
+            archive.mkdir(parents=True)
+            (archive / "engine.py").write_text("# old engine")
+            (root / "main.py").write_text("# main")
+
+            result = _collect_project_context(str(root))
+            assert "old engine" not in result
+            assert "_archive" in result  # shown with [archived] tag
+
+    def test_forgeignore_file(self):
+        """_collect_project_context should respect .forgeignore rules."""
+        from forge_council.cli import _collect_project_context
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / "project"
+            root.mkdir()
+            # Create a directory that would normally be included
+            custom = root / "FinRL"
+            custom.mkdir()
+            (custom / "main.py").write_text("# FinRL code")
+            (root / "main.py").write_text("# main")
+            # Create .forgeignore to exclude FinRL
+            (root / ".forgeignore").write_text("# Exclude FinRL library\nFinRL\n")
+
+            result = _collect_project_context(str(root))
+            assert "FinRL code" not in result
+
+    def test_exclude_cli_option(self):
+        """_collect_project_context should respect --exclude CLI option."""
+        from forge_council.cli import _collect_project_context
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / "project"
+            root.mkdir()
+            # Create a directory with a file that would match a gatherer
+            custom = root / "customlib"
+            custom.mkdir()
+            (custom / "engine.py").write_text("# custom engine")
+            (root / "main.py").write_text("# main")
+
+            result = _collect_project_context(str(root), extra_excludes={"customlib"})
+            assert "custom engine" not in result
+            assert "main" in result
+
+    def test_git_submodules_excluded(self):
+        """_collect_project_context should exclude git submodule directories."""
+        from forge_council.cli import _collect_project_context, _parse_git_submodules
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / "project"
+            root.mkdir()
+            # Create .gitmodules referencing FinRL
+            (root / ".gitmodules").write_text(
+                "[submodule \"FinRL\"]\npath = FinRL\nurl = https://github.com/xxx\n"
+            )
+            finrl = root / "FinRL"
+            finrl.mkdir()
+            docs_dir = finrl / "docs"
+            docs_dir.mkdir()
+            (docs_dir / "guide.md").write_text("# FinRL docs")
+            (root / "main.py").write_text("# main")
+
+            # Submodule detection should find "FinRL"
+            submodules = _parse_git_submodules(root)
+            assert "FinRL" in submodules
+
+            # Context collection should exclude it
+            result = _collect_project_context(str(root))
+            assert "FinRL docs" not in result

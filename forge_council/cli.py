@@ -151,20 +151,191 @@ def _is_safe_within_root(filepath: Path, root: Path) -> bool:
 
 
 # Excluded directories for context collection
+# Tier 1: always excluded (build artifacts, caches, env dirs)
 _CONTEXT_EXCLUDE_DIRS = frozenset({
     "node_modules", "__pycache__", ".git", "venv", ".venv",
     "dist", "build", ".tox", ".mypy_cache", ".pytest_cache",
+    # Tier 2: third-party / vendor code — not written by the project team
+    "vendor", "third_party", "external", "3rdparty", "deps",
+    "submodules", "vendored",
+    # Tier 3: archive / dead code — not actively maintained
+    "_archive", "archive", "archived", "_deprecated", "deprecated",
+    "legacy", "old", "backup", "_backup",
+    # Tier 4: generated output — not source code
+    "output", "outputs", "results", "logs", ".cache",
+})
+
+# Directories that are vendor/third-party (shown with [vendor] tag)
+_VENDOR_DIR_NAMES = frozenset({
+    "vendor", "third_party", "external", "3rdparty", "deps",
+    "submodules", "vendored",
+})
+
+# Directories that are archived/dead (shown with [archived] tag)
+_ARCHIVE_DIR_NAMES = frozenset({
+    "_archive", "archive", "archived", "_deprecated", "deprecated",
+    "legacy", "old", "backup", "_backup",
 })
 
 
-def _should_exclude(filepath: Path, root: Path) -> bool:
-    """Check if a filepath should be excluded from context collection."""
+def _parse_git_submodules(root: Path) -> set[str]:
+    """Parse .gitmodules to extract submodule directory names.
+
+    Returns a set of top-level directory names that are git submodules,
+    e.g. {"FinRL", "qlib", "vendor/tdx-api"} → {"FinRL", "qlib", "vendor"}.
+    """
+    gitmodules_path = root / ".gitmodules"
+    if not gitmodules_path.exists():
+        return set()
+
+    submodule_dirs: set[str] = set()
+    try:
+        content = gitmodules_path.read_text(encoding="utf-8", errors="replace")
+        for line in content.splitlines():
+            line = line.strip()
+            if line.startswith("path = "):
+                rel_path = line[len("path = "):].strip()
+                # Take the first component of the path
+                # e.g. "vendor/tdx-api" → "vendor", "FinRL" → "FinRL"
+                first_part = rel_path.split("/")[0]
+                if first_part:
+                    submodule_dirs.add(first_part)
+    except OSError:
+        pass
+
+    return submodule_dirs
+
+
+def _should_exclude(filepath: Path, root: Path, submodule_dirs: set[str] | None = None,
+                     extra_excludes: set[str] | None = None) -> bool:
+    """Check if a filepath should be excluded from context collection.
+
+    Resolution order:
+      1. Hardcoded _CONTEXT_EXCLUDE_DIRS (always excluded)
+      2. --exclude CLI option (extra_excludes)
+      3. Git submodules (parsed from .gitmodules)
+      4. .forgeignore file in project root (user-defined exclusions)
+    """
     rel = filepath.relative_to(root)
     parts = set(rel.parts)
-    return bool(parts & _CONTEXT_EXCLUDE_DIRS)
+    # Step 1: hardcoded exclusions
+    if parts & _CONTEXT_EXCLUDE_DIRS:
+        return True
+    # Step 2: --exclude CLI option
+    if extra_excludes and parts & extra_excludes:
+        return True
+    # Step 3: git submodules
+    if submodule_dirs and parts & submodule_dirs:
+        return True
+    # Step 4: .forgeignore rules
+    ignore_rules = _load_forgeignore(root)
+    if ignore_rules:
+        rel_str = str(rel)
+        for pattern in ignore_rules:
+            if _match_forgeignore_pattern(rel_str, pattern):
+                return True
+    return False
 
 
-def _collect_project_context(project_path: str) -> str:
+def _load_forgeignore(root: Path) -> list[str] | None:
+    """Load .forgeignore rules from project root, cached per root path.
+
+    .forgeignore follows .gitignore syntax:
+      - Lines starting with # are comments
+      - Blank lines are ignored
+      - Patterns are matched against relative paths
+      - A pattern without / matches any path component
+      - A pattern ending with / matches directories only
+      - A pattern starting with / is anchored to root
+      - ! prefix negates (un-excludes a previously excluded pattern)
+    """
+    global _forgeignore_cache
+    forgeignore_path = root / ".forgeignore"
+    if not forgeignore_path.exists():
+        return None
+
+    root_key = str(root)
+    if _forgeignore_cache and _forgeignore_cache[0] == root_key:
+        mtime = _forgeignore_cache[1]
+        try:
+            current_mtime = forgeignore_path.stat().st_mtime
+            if current_mtime == mtime:
+                return _forgeignore_cache[2]
+        except OSError:
+            return _forgeignore_cache[2]
+
+    try:
+        mtime = forgeignore_path.stat().st_mtime
+        content = forgeignore_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+    rules: list[str] = []
+    for line in content.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        rules.append(line)
+
+    _forgeignore_cache = (root_key, mtime, rules)
+    return rules
+
+
+# Cache: (root_key, mtime, rules)
+_forgeignore_cache: tuple[str, float, list[str]] | None = None
+
+
+def _match_forgeignore_pattern(rel_path: str, pattern: str) -> bool:
+    """Match a relative path against a .forgeignore pattern.
+
+    Simplified .gitignore-style matching:
+      - pattern without slash → match any path component (directory name)
+      - pattern with leading slash → anchored to root
+      - pattern ending with slash → only match directories (path ends with /)
+      - ! prefix → negation (un-exclude)
+    """
+    import fnmatch
+
+    # Negation patterns
+    negate = False
+    if pattern.startswith("!"):
+        negate = True
+        pattern = pattern[1:]
+
+    # Directory-only patterns
+    dir_only = False
+    if pattern.endswith("/"):
+        dir_only = True
+        pattern = pattern.rstrip("/")
+
+    # Anchored patterns (leading /)
+    anchored = False
+    if pattern.startswith("/"):
+        anchored = True
+        pattern = pattern.lstrip("/")
+
+    # For anchored patterns, match against full relative path
+    if anchored:
+        match = fnmatch.fnmatch(rel_path, pattern) or fnmatch.fnmatch(rel_path, pattern + "/**")
+    else:
+        # For unanchored patterns, match against any path component
+        parts = rel_path.replace("\\", "/").split("/")
+        # Direct component match (e.g., "FinRL" matches FinRL directory)
+        match = any(fnmatch.fnmatch(part, pattern) for part in parts)
+        # Also match as a path prefix (e.g., "FinRL" matches "FinRL/docs/guide.md")
+        if not match:
+            for part in parts:
+                if fnmatch.fnmatch(part, pattern):
+                    match = True
+                    break
+
+    # Negate if pattern started with !
+    if negate:
+        return not match
+    return match
+
+
+def _collect_project_context(project_path: str, extra_excludes: set[str] | None = None) -> str:
     """Collect code context from a project directory for ForgeCouncil experts.
 
     Reads key files (entry points, configs, core modules) and returns
@@ -173,22 +344,51 @@ def _collect_project_context(project_path: str) -> str:
     Security: All file paths are resolved and verified to be within the
     project root. Common non-source directories (node_modules, .git, etc.)
     are excluded. Sensitive files (keys, tokens, .env) are never included.
+
+    Exclusion layers (in order):
+      1. Hardcoded _CONTEXT_EXCLUDE_DIRS (vendor, archive, build, etc.)
+      2. --exclude CLI option (extra_excludes)
+      3. Git submodules (parsed from .gitmodules)
+      4. .forgeignore rules (user-defined, similar to .gitignore)
     """
     root = Path(project_path).resolve()
     if not root.is_dir():
         return ""
 
+    # Parse git submodules for exclusion
+    submodule_dirs = _parse_git_submodules(root)
+
     sections: list[str] = []
     sections.append(f"### 项目路径\n`{project_path}`\n")
     sections.append(f"### 目录结构")
 
-    # Collect top-level structure
+    # Collect top-level structure with type annotations
     try:
-        top_dirs = sorted([
-            d.name for d in root.iterdir()
-            if d.is_dir() and not d.name.startswith('.') and d.name not in ('node_modules', '__pycache__', '.git', 'venv', '.venv', 'dist', 'build')
-        ])
-        sections.append("\n".join(f"- {d}/" for d in top_dirs))
+        top_entries = sorted([
+            d for d in root.iterdir()
+            if d.is_dir() and not d.name.startswith('.')
+            and d.name not in ("node_modules", "__pycache__", ".git", "venv", ".venv",
+                               "dist", "build", ".tox", ".mypy_cache", ".pytest_cache",
+                               "output", "outputs", "results", "logs", ".cache")
+        ], key=lambda d: (
+            0 if d.name in _VENDOR_DIR_NAMES else
+            1 if d.name in _ARCHIVE_DIR_NAMES else
+            2 if d.name in submodule_dirs else
+            3
+        ))
+        dir_lines = []
+        for d in top_entries:
+            if d.name in _VENDOR_DIR_NAMES:
+                dir_lines.append(f"- {d.name}/ [vendor — excluded from context]")
+            elif d.name in _ARCHIVE_DIR_NAMES:
+                dir_lines.append(f"- {d.name}/ [archived — excluded from context]")
+            elif d.name in submodule_dirs:
+                dir_lines.append(f"- {d.name}/ [submodule — excluded from context]")
+            elif d.name in extra_excludes if extra_excludes else False:
+                dir_lines.append(f"- {d.name}/ [excluded — excluded from context]")
+            else:
+                dir_lines.append(f"- {d.name}/")
+        sections.append("\n".join(dir_lines))
     except OSError:
         sections.append("(无法读取目录)")
 
@@ -207,7 +407,7 @@ def _collect_project_context(project_path: str) -> str:
             # Security: verify path is within root and not excluded
             if not _is_safe_within_root(filepath, root):
                 continue
-            if _should_exclude(filepath, root):
+            if _should_exclude(filepath, root, submodule_dirs, extra_excludes):
                 continue
             if _is_sensitive(filepath, root):
                 continue
@@ -372,6 +572,107 @@ def _print_results(session: DiscussionSession):
         console.print()
 
 
+def _print_error_guidance(error: Exception, project_path: str | None, data_dir: str | None):
+    """Print actionable guidance when a discussion crashes with an exception.
+
+    The goal is to help the user fix the problem in the calling project
+    (e.g., clean up zombie directories) or adjust ForgeCouncil usage,
+    rather than debugging within ForgeCouncil itself.
+    """
+    console.print()
+    console.print(Panel(
+        "[bold]Discussion failed — suggested actions:[/bold]\n\n"
+        + _build_error_guidance(error, project_path),
+        title="[bold red]ForgeCouncil Error[/bold red]",
+        border_style="red",
+    ))
+    console.print(f"[dim]To debug, run: forge-council discuss \"test\" --quiet[/dim]")
+    console.print(f"[dim]Project data: {resolve_data_dir(data_dir)}[/dim]")
+
+
+def _build_error_guidance(error: Exception, project_path: str | None) -> str:
+    """Build context-specific error guidance based on the exception type."""
+    error_str = str(error).lower()
+    lines: list[str] = []
+
+    # Timeout / connection errors → likely context too large or proxy down
+    if "timeout" in error_str or "timed out" in error_str:
+        if project_path:
+            lines.append("1. [cyan]Context may be too large.[/cyan] The --project flag collected too many files.")
+            lines.append("   → Add a .forgeignore file to exclude vendor/archive directories")
+            lines.append("   → Or use --context to manually inject only relevant files")
+        else:
+            lines.append("1. [cyan]API proxy may be down.[/cyan] Check cc-switch at http://127.0.0.1:15721")
+
+    # API / auth errors → proxy or key issue
+    elif "auth" in error_str or "api_key" in error_str or "401" in error_str or "403" in error_str:
+        lines.append("1. [cyan]API authentication failed.[/cyan] Check your cc-switch proxy configuration")
+
+    # Rate limit
+    elif "rate" in error_str or "429" in error_str:
+        lines.append("1. [cyan]Rate limited.[/cyan] Reduce --rounds or use a lower --tier (e.g., haiku/fable)")
+
+    # Generic
+    else:
+        lines.append("1. [cyan]Check API proxy.[/cyan] Verify cc-switch is running at http://127.0.0.1:15721")
+
+    # Always suggest .forgeignore if --project was used
+    if project_path:
+        lines.append("")
+        lines.append("2. [cyan]Optimize project context:[/cyan]")
+        lines.append("   → Create .forgeignore in project root (similar to .gitignore)")
+        lines.append("   → Exclude vendor/, _archive/, third_party/ directories")
+        lines.append("   → Example: echo 'vendor/' >> .forgeignore")
+
+    return "\n".join(lines)
+
+
+def _print_failure_guidance(session: DiscussionSession, project_path: str | None, data_dir: str | None):
+    """Print actionable guidance when a discussion completes but fails to synthesize.
+
+    This covers partial failures (some members errored) and total failures
+    (all members errored, no synthesis). The guidance helps the user
+    adjust their approach rather than retrying the same failing call.
+    """
+    # Count errors
+    total_errors = sum(len(r.errors) for r in session.rounds)
+    total_responses = sum(len(r.responses) for r in session.rounds)
+    topic_len = len(session.topic)
+
+    lines: list[str] = []
+
+    # Diagnose: context too large
+    if topic_len > 10000:
+        lines.append(f"• [yellow]Topic is {topic_len:,} chars[/yellow] — likely too much context for experts")
+        if project_path:
+            lines.append("  → Create .forgeignore to exclude vendor/archive/third-party directories")
+            lines.append("  → Or use --context instead of --project to inject only relevant files")
+
+    # Diagnose: all members failed (API issue)
+    if total_responses == 0 and total_errors > 0:
+        lines.append("• [yellow]All experts failed[/yellow] — likely an API connectivity issue")
+        lines.append("  → Verify cc-switch proxy is running at http://127.0.0.1:15721")
+        lines.append("  → Try: forge-council discuss \"test\" -r SystemArchitect -n 1 --quiet")
+
+    # Diagnose: partial failures
+    elif total_errors > 0:
+        failed_roles = set()
+        for rnd in session.rounds:
+            for member_id, err in rnd.errors.items():
+                member = next((m for m in session.members if m.id == member_id), None)
+                if member:
+                    failed_roles.add(member.role.value)
+        lines.append(f"• [yellow]Some experts failed: {', '.join(sorted(failed_roles))}[/yellow]")
+
+    if lines:
+        console.print()
+        console.print(Panel(
+            "[bold]Discussion had issues — suggested actions:[/bold]\n\n" + "\n".join(lines),
+            title="[bold yellow]Guidance[/bold yellow]",
+            border_style="yellow",
+        ))
+
+
 def _save_report(session: DiscussionSession, path: Path):
     """Save discussion as a markdown report."""
     member_count = len(session.members)
@@ -442,6 +743,9 @@ def cli(ctx: click.Context):
 @click.option("--quiet", "-q", is_flag=True, help="Minimal output.")
 @click.option("--context", "context_text", default=None, help="Additional context (code, project info) to inject into the discussion. Pipe with - to read from stdin.")
 @click.option("--project", "project_path", type=click.Path(exists=True), help="Project path to auto-collect code context from. CLI will read key files and inject them as context for experts.")
+@click.option("--exclude", "exclude_dirs", multiple=True,
+              help="Additional directories to exclude from --project context (comma-separated). "
+                   "Example: --exclude FinRL,vendor/_archive. Also supported via .forgeignore file.")
 @click.option("--triggered-by", hidden=True, help="Internal: who triggered this discussion.")
 @click.option("--auto-calibrate", "auto_calibrate", is_flag=True,
               help="Automatically calibrate all experts after the discussion (L2).")
@@ -472,7 +776,7 @@ def cli(ctx: click.Context):
                    "recording from the skill/agent path. Example: '{\"SystemArchitect\": \"...\"}'.")
 def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | None,
             output: str | None, as_json: bool, quiet: bool, context_text: str | None,
-            project_path: str | None, triggered_by: str | None, auto_calibrate: bool, auto_evolve: bool,
+            project_path: str | None, exclude_dirs: tuple[str, ...], triggered_by: str | None, auto_calibrate: bool, auto_evolve: bool,
             data_dir: str | None, council_type: str | None, session_mode: str | None,
             persist_only: bool, synthesis_text: str | None, member_responses_json: str | None):
     """Run a council discussion on TOPIC."""
@@ -566,7 +870,14 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
     if project_path:
         if not quiet:
             console.print(f"[dim]Collecting context from {project_path}...[/dim]")
-        project_context = _collect_project_context(project_path)
+        # Parse --exclude into a set of directory names
+        extra_excludes: set[str] = set()
+        for ex_str in exclude_dirs:
+            for part in ex_str.split(","):
+                part = part.strip().strip("/")
+                if part:
+                    extra_excludes.add(part)
+        project_context = _collect_project_context(project_path, extra_excludes=extra_excludes)
         if project_context:
             if context_text:
                 context_text = context_text + "\n\n" + project_context
@@ -641,6 +952,7 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
             session, success = _run_discuss_with_progress(engine, session, rounds)
     except Exception as e:
         console.print(f"[red]Error during discussion: {e}[/red]")
+        _print_error_guidance(e, project_path, data_dir)
         print(f"FORGE_COUNCIL_DONE=failed error={e}", file=sys.stderr, flush=True)
         sys.exit(1)
 
@@ -651,6 +963,8 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
             if len(rnd.errors) == len(rnd.responses) and rnd.errors:
                 error_detail = " all_members_failed"
                 break
+        # Provide actionable guidance when discussion fails
+        _print_failure_guidance(session, project_path, data_dir)
     print(f"FORGE_COUNCIL_DONE={status}{error_detail}", file=sys.stderr, flush=True)
 
     # Emit checkpoint markers for interactive modes — skill layer can use
