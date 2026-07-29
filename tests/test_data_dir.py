@@ -10,10 +10,12 @@ import pytest
 
 from forge_council.data_dir import (
     DEFAULT_DATA_ROOT,
+    GROWTH_DATA_ROOT,
     _sanitize_name,
     detect_project_name,
     resolve_data_dir,
     resolve_db_path,
+    resolve_growth_db_path,
 )
 from forge_council.memory import RoleMemory
 from forge_council.models import DiscussionSession
@@ -156,12 +158,12 @@ class TestStoreDefaultPath:
             assert "test-store" in str(store.db_path)
             assert store.db_path.name == "forge_council.db"
 
-    def test_memory_uses_resolve_db_path(self):
-        """RoleMemory() with no args uses resolve_db_path()."""
-        with patch("forge_council.data_dir.detect_project_name", return_value="test-memory"):
-            memory = RoleMemory()
-            assert "test-memory" in str(memory.db_path)
-            assert memory.db_path.name == "forge_council.db"
+    def test_memory_uses_growth_db_path(self):
+        """RoleMemory() with no args uses resolve_growth_db_path() (shared cross-project DB)."""
+        memory = RoleMemory()
+        assert memory.db_path == resolve_growth_db_path()
+        assert "growth" in str(memory.db_path)
+        assert memory.db_path.name == "experiences.db"
 
     def test_explicit_db_path_still_works(self, tmp_path):
         """Explicit db_path parameter is not affected by the refactor."""

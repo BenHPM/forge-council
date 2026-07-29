@@ -36,13 +36,18 @@ from typing import Any
 
 __all__ = [
     "DEFAULT_DATA_ROOT",
+    "GROWTH_DATA_ROOT",
     "resolve_data_dir",
     "resolve_db_path",
+    "resolve_growth_db_path",
     "detect_project_name",
 ]
 
 # Central data root — all projects live under this directory
 DEFAULT_DATA_ROOT = Path.home() / ".forge-council" / "projects"
+
+# Shared growth root — cross-project role experiences (L1/L2/L3)
+GROWTH_DATA_ROOT = Path.home() / ".forge-council" / "growth"
 
 
 def detect_project_name() -> str:
@@ -86,7 +91,12 @@ def detect_project_name() -> str:
 
 
 def _sanitize_name(name: str) -> str:
-    """Sanitize a project name for use as a directory name."""
+    """Sanitize a project name for use as a directory name.
+
+    Lowercases for cross-platform consistency (Windows is case-insensitive,
+    Linux is not — lowercasing prevents ``Idiom`` and ``idiom`` from
+    creating separate directories on Linux while being the same on Windows).
+    """
     # Keep only alphanumeric, hyphens, underscores, dots
     sanitized = "".join(c if c.isalnum() or c in "-_." else "-" for c in name)
     # Collapse consecutive hyphens
@@ -94,7 +104,7 @@ def _sanitize_name(name: str) -> str:
         sanitized = sanitized.replace("--", "-")
     # Remove leading/trailing hyphens
     sanitized = sanitized.strip("-")
-    # Lowercase for consistency
+    # Lowercase for cross-platform consistency
     return sanitized.lower() or "default"
 
 
@@ -135,7 +145,29 @@ def resolve_data_dir(
     name = project_name or detect_project_name()
     path = DEFAULT_DATA_ROOT / name
     path.mkdir(parents=True, exist_ok=True)
+
+    # Write ownership marker on first use — helps detect project name
+    # mis-detection and provides a record of when the directory was created.
+    marker = path / ".project-marker"
+    if not marker.exists():
+        try:
+            import socket
+            marker.write_text(
+                f"project={name}\n"
+                f"created={_now_utc()}\n"
+                f"host={socket.gethostname()}\n",
+                encoding="utf-8",
+            )
+        except OSError:
+            pass  # Non-critical — don't fail if marker can't be written
+
     return path
+
+
+def _now_utc() -> str:
+    """Return current UTC timestamp as ISO format string."""
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).isoformat()
 
 
 def resolve_db_path(
@@ -158,3 +190,21 @@ def resolve_db_path(
     """
     directory = resolve_data_dir(data_dir, project_name)
     return directory / db_filename
+
+
+def resolve_growth_db_path(
+    db_filename: str = "experiences.db",
+) -> Path:
+    """Resolve the shared growth database path (cross-project role experiences).
+
+    Role experiences are role attributes, not project attributes — a
+    SystemArchitect learns across all projects.  The growth DB lives at
+    ``~/.forge-council/growth/experiences.db`` and is shared by every
+    project invocation.
+
+    Returns:
+        Absolute path to the growth database file.  The directory is
+        created if it does not exist.
+    """
+    GROWTH_DATA_ROOT.mkdir(parents=True, exist_ok=True)
+    return GROWTH_DATA_ROOT / db_filename

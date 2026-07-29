@@ -278,25 +278,27 @@ forge install --target ~ # 用户范围部署（替代方案）
 
 | 配置项 | 控制内容 |
 |---------|----------|
-| `agents.<Name>.model` | 命名代理的模型层（`fast` 或 `strong`） |
+| `agents.<Name>.model` | 命名代理的模型层（`haiku`、`fable`、`sonnet` 或 `opus`） |
 | `agents.<Name>.tools` | 命名代理的工具允许列表 |
 | `agents.<Name>.skills` | 命名代理可用的技能 |
-| `providers.<provider>.models.{fast,strong}` | 提供者特定的模型层映射 |
+| `providers.<provider>.models.{haiku,fable,sonnet,opus}` | 提供者特定的模型层映射 |
 
 ### 提供者特定模型
 
-`defaults.yaml` 在 `providers.<provider>.models.{fast,strong}` 下列出每个提供者的模型层：
+`defaults.yaml` 在 `providers.<provider>.models.{haiku,fable,sonnet,opus}` 下列出每个提供者的模型层：
 
 ```yaml
 providers:
     claude:
         models:
-            fast: [claude-sonnet-4-6]
-            strong: [claude-opus-4-6]
+            haiku: [claude-haiku-4-5]
+            fable: [claude-fable-5]
+            sonnet: [claude-sonnet-4-6]
+            opus: [claude-opus-4-8]
     gemini:
         models:
-            fast: [gemini-2.0-flash]
-            strong: [gemini-2.5-pro]
+            haiku: [gemini-2.0-flash]
+            sonnet: [gemini-2.5-pro]
 ```
 
 `forge install` 根据代理的 `model:` 字段为每个提供者选择正确的层。

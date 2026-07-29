@@ -68,7 +68,7 @@ version: 0.3.0
 | `Read, Grep, Glob, Bash, Write, Edit, WebSearch` | SoftwareDeveloper, QaTester |
 | `Read, Grep, Glob, WebSearch, WebFetch` | WebResearcher, ProductManager, DataAnalyst, TalentAcquisition, CompensationAnalyst, IndustryExpert |
 
-模型层级（`fast` / `strong`）位于 `defaults.yaml` 中。可在 `config.yaml` 中按智能体覆盖。
+模型层级（`haiku` / `fable` / `sonnet` / `opus`）位于 `defaults.yaml` 中。可在 `config.yaml` 中按智能体覆盖。
 
 ### 正文结构
 

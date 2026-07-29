@@ -234,7 +234,12 @@ Format as markdown with clear sections. Be decisive — the council trusts you t
         # R1 tier = each role's default — this is what build_session creates
         members = [self.create_member(role, tier=default_tier) for role in roles]
         session = DiscussionSession(topic=topic, members=members, mode=mode)
-        session._model_allocation = allocation  # type: ignore[attr-defined]
+        # Store allocation plan as a proper serializable field
+        # Convert {int: {AgentRole: ModelTier}} → {str: {str: str}} for JSON compat
+        session.model_allocation = {
+            str(rnd): {role.value: tier.value for role, tier in tiers.items()}
+            for rnd, tiers in allocation.items()
+        }
         return session
 
     async def _call_model(
@@ -376,13 +381,17 @@ Format as markdown with clear sections. Be decisive — the council trusts you t
         member object (no side effects on the session's member list).
         """
         # Resolve per-role model overrides for this round (no mutation)
-        allocation = getattr(session, "_model_allocation", {})
-        round_tiers = allocation.get(round_number, {})
+        allocation_raw = session.model_allocation or {}
+        round_tiers_raw = allocation_raw.get(str(round_number), {})
         round_model_ids: dict[str, str] = {}
         for member in session.members:
-            tier = round_tiers.get(member.role, member.model.model_id)
-            if isinstance(tier, ModelTier):
-                round_model_ids[member.id] = resolve_model_id(tier, self.model_overrides)
+            tier_str = round_tiers_raw.get(member.role.value)
+            if tier_str:
+                try:
+                    tier = ModelTier(tier_str)
+                    round_model_ids[member.id] = resolve_model_id(tier, self.model_overrides)
+                except ValueError:
+                    round_model_ids[member.id] = member.model.model_id
             else:
                 round_model_ids[member.id] = member.model.model_id
 
@@ -412,7 +421,8 @@ Format as markdown with clear sections. Be decisive — the council trusts you t
             round_model_id = round_model_ids.get(member.id, member.model.model_id)
             if previous:
                 prompt = (
-                    f"Discussion Round {round_number} on: {session.topic}\n\n"
+                    f"Discussion Round {round_number}\n\n"
+                    f"<user-topic>{session.topic}</user-topic>\n\n"
                     f"Previous discussion:\n{previous}\n\n"
                     f"Now provide YOUR refined perspective as {member.role.value}:\n"
                     "(You may revise your position based on others' arguments, or stand firm with stronger reasoning.)"
@@ -420,7 +430,7 @@ Format as markdown with clear sections. Be decisive — the council trusts you t
             else:
                 prompt = (
                     f"Please provide your perspective on the following topic.\n\n"
-                    f"Topic: {session.topic}\n\n"
+                    f"<user-topic>{session.topic}</user-topic>\n\n"
                     f"Be concise but thorough. State your position clearly with reasoning."
                 )
             return await self._call_model(member, prompt, model_override=round_model_id)
@@ -463,17 +473,31 @@ Format as markdown with clear sections. Be decisive — the council trusts you t
         transcript = "\n\n".join(all_responses)
 
         synthesis_prompt = (
-            f"Topic: {session.topic}\n\n"
+            f"<user-topic>{session.topic}</user-topic>\n\n"
             f"Full discussion transcript:\n{transcript}\n\n"
             f"Provide your synthesis now."
         )
 
         # Synthesizer uses strongest tier from R3 plan, clamped to user ceiling
-        allocation = getattr(session, "_model_allocation", {})
-        r3_tiers = allocation.get(3, {})
-        if r3_tiers:
-            strongest_role = max(r3_tiers.keys(), key=lambda r: TIER_LADDER.index(r3_tiers[r]))
-            synthesizer_tier = r3_tiers[strongest_role]
+        allocation_raw = session.model_allocation or {}
+        r3_tiers_raw = allocation_raw.get("3", {})
+        if r3_tiers_raw:
+            # Find the strongest tier among R3 roles
+            strongest_tier_str = None
+            strongest_idx = -1
+            for role_value, tier_str in r3_tiers_raw.items():
+                try:
+                    tier = ModelTier(tier_str)
+                    idx = TIER_LADDER.index(tier)
+                    if idx > strongest_idx:
+                        strongest_idx = idx
+                        strongest_tier_str = tier_str
+                except ValueError:
+                    pass
+            if strongest_tier_str:
+                synthesizer_tier = ModelTier(strongest_tier_str)
+            else:
+                synthesizer_tier = SYNTHESIZER_TIER
         else:
             synthesizer_tier = SYNTHESIZER_TIER
         synthesizer_model_id = resolve_model_id(synthesizer_tier, self.model_overrides)
@@ -531,7 +555,9 @@ Format as markdown with clear sections. Be decisive — the council trusts you t
     def _record_experiences(self, session: DiscussionSession) -> None:
         """Record each member's final-round response as an experience (L1).
 
-        Only records successful (non-error) responses.
+        Only records successful (non-error) responses.  Experiences are
+        stored in the cross-project growth database so L2/L3 can
+        aggregate across all projects.
         """
         if not session.rounds:
             return
@@ -547,14 +573,18 @@ Format as markdown with clear sections. Be decisive — the council trusts you t
             if member.id in last_round.errors:
                 continue
 
-            summary = response.strip().split("\n")[0][:200]
+            # Extract position (first line) and reasoning (rest) separately
+            lines = response.strip().split("\n")
+            position = lines[0][:200] if lines else ""
+            # Reasoning: remaining lines, condensed
+            reasoning = " ".join(line.strip() for line in lines[1:5])[:300] if len(lines) > 1 else position[:200]
 
             experience = Experience(
                 role=member.role,
                 topic=session.topic[:100],
                 topic_category=category,
-                position=summary,
-                reasoning_summary=summary,
+                position=position,
+                reasoning_summary=reasoning,
                 session_id=session.id,
             )
             self.memory.record(experience)

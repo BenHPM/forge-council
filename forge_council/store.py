@@ -127,7 +127,12 @@ class DiscussionStore:
                         session.created_at.isoformat(),
                     ),
                 )
-                # Use INSERT OR REPLACE per round (idempotent, no DELETE race)
+                # Delete existing rounds first to prevent accumulation on re-save
+                conn.execute(
+                    "DELETE FROM discussion_rounds WHERE discussion_id = ?",
+                    (session.id,),
+                )
+                # Insert fresh round data
                 for rnd in session.rounds:
                     conn.execute(
                         """INSERT OR REPLACE INTO discussion_rounds
@@ -175,7 +180,7 @@ class DiscussionStore:
                 response = rnd.responses.get(member.id, "")
                 error = rnd.errors.get(member.id, "")
                 if error:
-                    lines.append(f"### [{member.role.value}] <span style='color:red'>失败</span>")
+                    lines.append(f"### [{member.role.value}] *(failed)*")
                     lines.append("")
                     lines.append(f"> {error}")
                     lines.append("")

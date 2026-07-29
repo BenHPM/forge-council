@@ -180,7 +180,12 @@ class EvolutionEngine:
 
 
 class EvolutionWriter:
-    """Writes evolution report suggestions into roles_data.yaml.
+    """Writes evolution report suggestions into per-project role overrides.
+
+    Evolution writes to ``~/.forge-council/projects/<name>/role_overrides.yaml``
+    so that each project's role evolution is isolated.  The loader
+    (``roles.py``) merges: built-in defaults → package roles_data.yaml →
+    project-specific overrides.
 
     For direct API use, pass a custom ``data_file`` path to target a
     different YAML data file.
@@ -190,25 +195,37 @@ class EvolutionWriter:
         Path(__file__).resolve().parent / "roles_data.yaml"
     )
 
-    def __init__(self, data_file: str | Path | None = None, *, roles_file: str | Path | None = None):
+    def __init__(self, data_file: str | Path | None = None, *, roles_file: str | Path | None = None,
+                 project_name: str | None = None):
         """Initialize EvolutionWriter.
 
         Args:
-            data_file: Path to the YAML data file (roles_data.yaml).
-                Defaults to forge_council/roles_data.yaml next to this module.
+            data_file: Path to the YAML data file. When ``None`` and
+                ``project_name`` is provided, writes to the project's
+                override file at
+                ``~/.forge-council/projects/<name>/role_overrides.yaml``.
+                When both are ``None``, falls back to the package's
+                ``roles_data.yaml`` (legacy behavior).
             roles_file: Legacy parameter — accepted for backward compatibility
-                but ignored.  Previously pointed at roles.py for source-code
-                text manipulation; evolution now writes to the YAML data file.
+                but ignored.
+            project_name: Project name for per-project override path.
         """
         if roles_file is not None and data_file is None:
             # Backward compat: if caller passed roles_file, use the
             # corresponding roles_data.yaml in the same directory.
             self.data_file = Path(roles_file).parent / "roles_data.yaml"
+        elif data_file is not None:
+            self.data_file = Path(data_file)
+        elif project_name is not None:
+            # Per-project override path
+            from forge_council.data_dir import resolve_data_dir
+            project_dir = resolve_data_dir(project_name=project_name)
+            self.data_file = project_dir / "role_overrides.yaml"
         else:
-            self.data_file = Path(data_file) if data_file else self.DEFAULT_DATA_FILE
+            self.data_file = self.DEFAULT_DATA_FILE
 
         # Keep roles_file as a property for backward-compatible test access.
-        self._roles_file = Path(roles_file) if roles_file else self.data_file
+        self._roles_file = self.data_file
 
     @property
     def roles_file(self) -> Path:

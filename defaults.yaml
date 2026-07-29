@@ -3,18 +3,21 @@
 #
 # defaults.yaml is the single source of truth for deployment config (model, tools, scope).
 # Agent frontmatter provides name, description, version. Everything else comes from here.
+#
+# Model tiers use the 4-tier system (haiku/fable/sonnet/opus) matching ROLE_TIER_DEFAULT
+# in model_allocation.py.  The legacy 2-tier (fast/strong) is deprecated.
 
 agents:
     TheOpponent:
-        model: strong
+        model: fable
         tools: Read, Grep, Glob, WebSearch
 
     WebResearcher:
-        model: fast
+        model: sonnet
         tools: Read, Grep, Glob, WebSearch, WebFetch
 
     SoftwareDeveloper:
-        model: fast
+        model: fable
         tools: Read, Grep, Glob, Bash, Write, Edit, WebSearch
         skills:
             - RustDevelopment
@@ -24,14 +27,14 @@ agents:
             - CodeCleanup
 
     DatabaseEngineer:
-        model: fast
+        model: sonnet
         tools: Read, Grep, Glob, Bash
         skills:
             - DefensiveProgramming
             - Git
 
     DevOpsEngineer:
-        model: fast
+        model: fable
         tools: Read, Grep, Glob, Bash
         skills:
             - Git
@@ -39,7 +42,7 @@ agents:
             - SystemCheck
 
     DocumentationWriter:
-        model: fast
+        model: haiku
         tools: Read, Grep, Glob
         skills:
             - MarkdownLint
@@ -47,7 +50,7 @@ agents:
             - GenerateOutline
 
     QaTester:
-        model: fast
+        model: fable
         tools: Read, Grep, Glob, Bash, Write, Edit, WebSearch
         skills:
             - TestDrivenDevelopment
@@ -55,14 +58,14 @@ agents:
             - Git
 
     SecurityArchitect:
-        model: strong
+        model: sonnet
         tools: Read, Grep, Glob, Bash, WebSearch
         skills:
             - SecretScan
             - DefensiveProgramming
 
     SystemArchitect:
-        model: fast
+        model: sonnet
         tools: Read, Grep, Glob
         skills:
             - BuildModule
@@ -71,64 +74,72 @@ agents:
             - DefensiveProgramming
 
     UxDesigner:
-        model: fast
+        model: haiku
         tools: Read, Grep, Glob
 
     ProductManager:
-        model: fast
+        model: fable
         tools: Read, Grep, Glob, WebSearch, WebFetch
 
     DataAnalyst:
-        model: fast
+        model: sonnet
         tools: Read, Grep, Glob, WebSearch, WebFetch
 
     ForensicAgent:
-        model: strong
+        model: sonnet
         tools: Read, Grep, Glob, Bash, WebSearch
         skills:
             - SecretScan
 
     TalentAcquisition:
-        model: fast
+        model: haiku
         tools: Read, Grep, Glob, WebSearch, WebFetch
 
     HiringManager:
-        model: fast
+        model: haiku
         tools: Read, Grep, Glob
 
     CompensationAnalyst:
-        model: fast
+        model: haiku
         tools: Read, Grep, Glob, WebSearch, WebFetch
 
     ExecutiveAdvisor:
-        model: strong
+        model: sonnet
         tools: Read, Grep, Glob
 
     CzechLawAdvisor:
-        model: strong
+        model: sonnet
         tools: Read, Grep, Glob, WebSearch
 
     IndustryExpert:
-        model: fast
+        model: fable
         tools: Read, Grep, Glob, WebSearch, WebFetch
 
 providers:
     claude:
         models:
-            fast: [claude-sonnet-4-6]
-            strong: [claude-opus-4-6]
+            haiku: [claude-haiku-4-5]
+            fable: [claude-fable-5]
+            sonnet: [claude-sonnet-4-6]
+            opus: [claude-opus-4-8]
 
     gemini:
         models:
-            fast: [gemini-2.0-flash]
-            strong: [gemini-2.5-pro]
+            haiku: [gemini-2.0-flash]
+            fable: [gemini-2.0-flash]
+            sonnet: [gemini-2.5-pro]
+            opus: [gemini-2.5-pro]
 
     codex:
         models:
-            fast: [gpt-5.1-codex-mini]
-            strong: [o4-mini]
+            haiku: [gpt-5.1-codex-mini]
+            fable: [gpt-5.1-codex-mini]
+            sonnet: [o4-mini]
+            opus: [o4-mini]
 
     opencode:
         models:
-            fast: [claude-sonnet-4-6]
-            strong: [claude-opus-4-6]
+            haiku: [claude-haiku-4-5]
+            fable: [claude-fable-5]
+            sonnet: [claude-sonnet-4-6]
+            opus: [claude-opus-4-6]

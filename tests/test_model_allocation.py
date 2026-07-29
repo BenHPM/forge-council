@@ -40,11 +40,11 @@ class TestModelAllocation:
         assert not violations, f"Ceiling=haiku violations: {violations}"
 
     def test_ceiling_sonnet(self):
-        """T5: User ceiling = sonnet: R1=haiku for REVIEWER, R3=sonnet."""
+        """T5: User ceiling = sonnet: REVIEWER (FABLE default) R1=FABLE, R3=SONNET."""
         plan = allocate_models([AgentRole.REVIEWER], n_rounds=3, user_ceiling=ModelTier.SONNET)
         r1 = plan[1][AgentRole.REVIEWER]
         r3 = plan[3][AgentRole.REVIEWER]
-        assert r1 == ModelTier.HAIKU, f"R1={r1}, expected HAIKU"
+        assert r1 == ModelTier.FABLE, f"R1={r1}, expected FABLE"
         assert r3 == ModelTier.SONNET, f"R3={r3}, expected SONNET"
 
     def test_ceiling_opus_no_capping(self):
@@ -97,10 +97,10 @@ class TestModelAllocation:
         assert not r1_opus, f"R1 OPUS: {[r.value for r in r1_opus]}"
 
     def test_haiku_roles_correct(self):
-        """T14: Haiku roles are exactly the expected set."""
+        """T14: Haiku roles are exactly the expected set (TheOpponent promoted to FABLE)."""
         haiku_roles = [r for r, t in ROLE_TIER_DEFAULT.items() if t == ModelTier.HAIKU]
         haiku_names = {r.value for r in haiku_roles}
-        expected = {"TheOpponent", "UxDesigner", "DocumentationWriter",
+        expected = {"UxDesigner", "DocumentationWriter",
                     "TalentAcquisition", "HiringManager", "CompensationAnalyst"}
         assert haiku_names == expected, f"Haiku roles mismatch: got {haiku_names}, expected {expected}"
 

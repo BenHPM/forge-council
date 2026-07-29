@@ -88,6 +88,16 @@ class ModelConfig(BaseModel):
     base_url: str = "http://127.0.0.1:15721"
     api_key: str | None = None
 
+    def model_dump(self, **kwargs) -> dict[str, Any]:
+        """Serialize model config, excluding api_key from persistence.
+
+        API keys are runtime credentials, not session data.  They should
+        never be written to SQLite or any other persistent store.
+        """
+        data = super().model_dump(**kwargs)
+        data.pop("api_key", None)
+        return data
+
 
 class CouncilMember(BaseModel):
     """A participant in a council discussion."""
@@ -120,6 +130,11 @@ class DiscussionSession(BaseModel):
     synthesis: str = ""
     created_at: datetime = Field(default_factory=datetime.now)
     mode: str = "standard"
+    model_allocation: dict[str, dict[str, str]] | None = Field(
+        default=None,
+        description="Per-round model allocation plan: {round_number: {role_value: tier_value}}. "
+                    "Serialized as string keys for JSON compatibility.",
+    )
 
 
 OutcomeType = Literal["confirmed", "rejected", "partial", "superseded", "unknown"]

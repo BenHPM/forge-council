@@ -15,6 +15,13 @@
 
 ### 新增
 
+- **跨项目角色经验共享**：RoleMemory 默认使用 `~/.forge-council/growth/experiences.db`（跨项目），而非项目级隔离。L2/L3 阈值可跨项目聚合。
+- **persist-only L1 经验记录**：`--persist-only` + `--member-responses` 允许 skill 路径将经验写入共享 growth DB。
+- **4-tier 模型分配系统**：haiku/fable/sonnet/opus 四级模型体系，取代旧 fast/strong 二级。`model_allocation.py` 实现角色→tier 默认映射 + 轮次升级策略。
+- **`DiscussionSession.model_allocation`**：正式 Pydantic 字段，取代 `_model_allocation` 猴子补丁。
+- **`data_dir.resolve_growth_db_path()`**：集中式跨项目 growth 数据库路径解析。
+- **`data_dir.detect_project_name()`**：项目名称自动检测（环境变量 > git remote > CWD）。
+- **Ownership marker**：`resolve_data_dir()` 首次创建时写入 `.project-marker` 标记项目名、时间戳和主机名。
 - `rules/AgentTeams.md` — 记录了 `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS` 门控、强制清理协议以及已知的上游 agent-team 问题（#49671、#53160、#55824、#59717）。
 - 每个 council skill（DebateCouncil、DeveloperCouncil、ProductCouncil、KnowledgeCouncil、HiringCouncil）中均内嵌了步骤 0 门控检查 — 取代了之前的 `@AgentTeams.md` 注入方式。
 - `.githooks/pre-commit`，包含 `prek` / `forge validate` 级联和经过哈希验证的 `validate.sh` 回退方案（规范来源：forge-cli `templates/init/.githooks/pre-commit`）。
@@ -26,6 +33,19 @@
 
 ### 变更
 
+- **RoleMemory 默认路径改为共享 growth DB**：`RoleMemory()` 不再使用 `resolve_db_path()`（项目级），改为 `resolve_growth_db_path()`（跨项目）。
+- **TheOpponent 提升至 FABLE tier**：从 HAIKU 升级，避免过度压制异议者。
+- **Calibration prompt 中性化**：从自我评估改为独立第三方评估框架，减少慈善偏差。
+- **L1 position/reasoning 分离**：`_record_experiences()` 将 position（首行）和 reasoning（其余行压缩）分开记录。
+- **Evolution 写入 per-project override**：`EvolutionWriter` 写入 `~/.forge-council/projects/<name>/role_overrides.yaml`，而非全局 `roles_data.yaml`。
+- **roles.py 三层加载**：hardcoded fallback → package roles_data.yaml → project role_overrides.yaml。
+- **Topic 边界标记**：prompt 模板使用 `<user-topic>` 标记用户输入边界，防止注入。
+- **ModelConfig 序列化排除 api_key**：`model_dump()` 不再泄漏 API key。
+- **`get_model()` 弃用**：映射 fast→sonnet, strong→opus，内部委托给 `get_tier_models()`。
+- **`DEFAULT_MODELS` 移除**：仅保留 `DEFAULT_TIER_MODELS`（4-tier）。
+- **`defaults.yaml` 升级为 4-tier**：agents 和 providers 均使用 haiku/fable/sonnet/opus。
+- **`store.py` rounds 表去重**：INSERT 前先 DELETE，防止重复行累积。
+- **Markdown 输出统一**：中文"失败"标签改为英文 *(failed)*，避免混合语言。
 - 从 `forge-lib` git 子模块迁移到外部 `forge-cli` 二进制工具。
 - `Makefile` 精简为 `install` / `validate` / `clean` 三个目标，委托给 `forge` 和 `.githooks/pre-commit`。
 - `defaults.yaml` 的 providers 部分使用 forge-cli 期望的 `models.{fast,strong}: [<id>]` 架构（之前为扁平列表）。

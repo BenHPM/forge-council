@@ -64,4 +64,4 @@ forge install --target ~
 
 ## 模型解析
 
-`defaults.yaml` 在 `providers.<provider>.models.{fast,strong}` 下列出了每个提供商的模型层级。`forge install` 根据 `defaults.yaml` 中的 `model:` 字段为每个智能体选择正确的层级。`config.yaml` 中的智能体特定覆盖项优先。
+`defaults.yaml` 在 `providers.<provider>.models.{haiku,fable,sonnet,opus}` 下列出了每个提供商的模型层级。`forge install` 根据 `defaults.yaml` 中的 `model:` 字段为每个智能体选择正确的层级。`config.yaml` 中的智能体特定覆盖项优先。

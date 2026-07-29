@@ -18,29 +18,37 @@ logger = logging.getLogger(__name__)
 
 __all__ = ["Calibrator", "calibrate_session"]
 
-# Prompt for self-assessment
-CALIBRATION_PROMPT_TEMPLATE = """You are {role} from a recent technical council discussion.
+# Prompt for external assessment of the role's position.
+# Deliberately neutral — does NOT prime toward charitable self-assessment.
+# Uses a third-party framing (the role is evaluated, not self-evaluating)
+# to reduce the "be honest, this is for your growth" bias that pushes
+# models toward "confirmed/partial" answers.
+CALIBRATION_PROMPT_TEMPLATE = """You are an independent evaluator assessing a council expert's past judgment.
 
-## Your Previous Position
-Topic: {topic}
-Your position: {position}
-Your reasoning: {reasoning}
+## Expert Role
+{role}
 
-## Actual Outcome
-The council's final recommendation: {outcome}
+## The Expert's Previous Position (on topic: {topic})
+Position stated: {position}
+Reasoning given: {reasoning}
+
+## Actual Outcome (council's final recommendation)
+{outcome}
 
 ## Your Task
-Assess how your position relates to the actual outcome. Be honest — this is for your own growth.
+Evaluate whether the expert's position was correct relative to the actual outcome.
 
-Choose ONE outcome:
-- **confirmed**: Your position was adopted, or your key concerns were validated
-- **rejected**: Your position was overruled and you now believe you were wrong
-- **partial**: Some of your points were adopted, others were not
-- **superseded**: The outcome addressed the topic differently; your position is no longer directly relevant
-- **unknown**: Insufficient evidence to determine
+Apply these criteria strictly:
+- **confirmed**: The expert's position aligns with the outcome, AND the outcome was correct. Only confirm if there is clear evidence the position was right.
+- **rejected**: The expert's position was wrong, overruled, or contradicted by the outcome.
+- **partial**: Some elements of the position were adopted; others were not or were wrong.
+- **superseded**: The outcome addressed the topic differently; the position is no longer directly relevant.
+- **unknown**: Insufficient evidence to determine either way.
+
+Be skeptical. Default to "rejected" or "partial" when the position merely agrees with the synthesis without independent correctness — agreement is not expertise. Do not give credit for good reasoning if the conclusion was wrong.
 
 Respond with ONLY a JSON object:
-{{"outcome": "confirmed|rejected|partial|superseded|unknown", "notes": "brief explanation of why"}}"""
+{{"outcome": "confirmed|rejected|partial|superseded|unknown", "notes": "brief, evidence-based explanation"}}"""
 
 
 class Calibrator:
@@ -173,7 +181,7 @@ async def calibrate_session(
         store = DiscussionStore()
 
     if memory is None:
-        memory = RoleMemory(store.db_path)
+        memory = RoleMemory()  # Shared cross-project growth DB
 
     session = store.load(session_id)
     if session is None:

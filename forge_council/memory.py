@@ -1,15 +1,26 @@
-"""Role memory — per-role experience tracking for expert growth."""
+"""Role memory — cross-project per-role experience tracking for expert growth.
+
+Role experiences are **role attributes, not project attributes**: a
+SystemArchitect learns across every project it has evaluated in.  The
+experiences database is therefore shared at ``~/.forge-council/growth/
+experiences.db`` so that calibration (L2) and evolution (L3) can
+aggregate data across all projects and reach their thresholds.
+
+Each experience records the project it originated from (``project_name``)
+so callers can still scope queries when needed, but aggregation is
+cross-project by default.
+"""
 
 from __future__ import annotations
 
 import logging
 import sqlite3
-import time
+import asyncio
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from forge_council.data_dir import resolve_db_path
+from forge_council.data_dir import detect_project_name, resolve_db_path, resolve_growth_db_path
 from forge_council.models import AgentRole, Experience
 
 logger = logging.getLogger(__name__)
@@ -24,7 +35,12 @@ _RETRY_BASE_DELAY = 0.05  # seconds
 
 
 def _with_retry(fn, max_retries: int = _MAX_RETRIES):
-    """Execute a SQLite operation with automatic retry on database-locked errors."""
+    """Execute a SQLite operation with automatic retry on database-locked errors.
+
+    Uses ``time.sleep`` because these operations run on worker threads
+    (via ``asyncio.to_thread`` from async callers).  When called directly
+    from sync code the brief blocking is acceptable.
+    """
     last_error: Exception | None = None
     for attempt in range(1, max_retries + 1):
         try:
@@ -34,6 +50,7 @@ def _with_retry(fn, max_retries: int = _MAX_RETRIES):
                 last_error = e
                 delay = _RETRY_BASE_DELAY * (2 ** (attempt - 1))
                 logger.warning("SQLite locked, retry %d/%d after %.2fs", attempt, max_retries, delay)
+                import time
                 time.sleep(delay)
                 continue
             raise
@@ -41,10 +58,12 @@ def _with_retry(fn, max_retries: int = _MAX_RETRIES):
 
 
 class RoleMemory:
-    """Per-role experience store.
+    """Cross-project per-role experience store.
 
-    Tracks each expert's evaluation history, enabling the engine to inject
-    relevant past judgments into future discussions as context.
+    Tracks each expert's evaluation history across ALL projects, enabling
+    the engine to inject relevant past judgments into future discussions
+    as context and enabling L2/L3 aggregation to reach calibration
+    thresholds.
     """
 
     def __init__(self, db_path: str | Path | None = None):
@@ -52,12 +71,13 @@ class RoleMemory:
 
         Args:
             db_path: Explicit database file path.  When ``None`` (default),
-                the path is resolved via :func:`data_dir.resolve_db_path`,
-                which uses the centralized ``~/.forge-council/projects/``
-                layout with auto-detected project name.
+                the path is resolved via
+                :func:`data_dir.resolve_growth_db_path`, which points to
+                the shared cross-project growth database at
+                ``~/.forge-council/growth/experiences.db``.
         """
         if db_path is None:
-            self.db_path = resolve_db_path()
+            self.db_path = resolve_growth_db_path()
         else:
             self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -84,6 +104,7 @@ class RoleMemory:
                         outcome TEXT,
                         outcome_notes TEXT DEFAULT '',
                         session_id TEXT NOT NULL,
+                        project_name TEXT DEFAULT '',
                         created_at TEXT NOT NULL,
                         calibrated_at TEXT
                     )
@@ -96,24 +117,52 @@ class RoleMemory:
                     CREATE INDEX IF NOT EXISTS idx_experiences_outcome
                     ON experiences(outcome)
                 """)
+                conn.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_experiences_project
+                    ON experiences(project_name)
+                """)
                 # v1: initial schema
                 conn.execute(
                     "INSERT OR IGNORE INTO schema_version (version) VALUES (?)",
                     (1,),
                 )
+                # v2: add project_name column to track origin of each experience
+                try:
+                    conn.execute(
+                        "ALTER TABLE experiences ADD COLUMN project_name TEXT DEFAULT ''"
+                    )
+                    conn.execute(
+                        "INSERT OR IGNORE INTO schema_version (version) VALUES (?)",
+                        (2,),
+                    )
+                    conn.execute("""
+                        CREATE INDEX IF NOT EXISTS idx_experiences_project
+                        ON experiences(project_name)
+                    """)
+                except sqlite3.OperationalError:
+                    pass  # Column already exists
                 conn.commit()
 
         _with_retry(_create_tables)
 
-    def record(self, experience: Experience) -> str:
-        """Store a new experience (uncallibrated). Returns the ID."""
+    def record(self, experience: Experience, project_name: str | None = None) -> str:
+        """Store a new experience (uncallibrated). Returns the ID.
+
+        Args:
+            experience: The experience to record.
+            project_name: Project this experience originated from. When
+                ``None``, auto-detected from the environment.
+        """
+        if project_name is None:
+            project_name = detect_project_name()
+
         def _do_insert():
             with sqlite3.connect(self.db_path) as conn:
                 conn.execute(
                     """INSERT INTO experiences
                        (id, role, topic, topic_category, position, reasoning_summary,
-                        outcome, outcome_notes, session_id, created_at, calibrated_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        outcome, outcome_notes, session_id, project_name, created_at, calibrated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         experience.id,
                         experience.role.value,
@@ -124,6 +173,7 @@ class RoleMemory:
                         experience.outcome,
                         experience.outcome_notes,
                         experience.session_id,
+                        project_name,
                         experience.created_at.isoformat(),
                         experience.calibrated_at.isoformat() if experience.calibrated_at else None,
                     ),
@@ -134,7 +184,7 @@ class RoleMemory:
         return _with_retry(_do_insert)
 
     def load_for_role(self, role: AgentRole, limit: int = 5) -> list[Experience]:
-        """Load recent experiences for a specific role.
+        """Load recent experiences for a specific role (cross-project by default).
 
         Loads all experiences regardless of calibration status, so that
         newly recorded experiences from L1 can be injected into future
@@ -151,7 +201,7 @@ class RoleMemory:
             return [self._row_to_experience(r) for r in rows]
 
     def load_uncalibrated(self, limit: int = 20) -> list[Experience]:
-        """Load experiences that haven't been calibrated yet."""
+        """Load experiences that haven't been calibrated yet (cross-project)."""
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
@@ -178,7 +228,7 @@ class RoleMemory:
         return _with_retry(_do_update)
 
     def stats(self) -> dict[str, Any]:
-        """Get memory statistics."""
+        """Get memory statistics (cross-project)."""
         with sqlite3.connect(self.db_path) as conn:
             total = conn.execute("SELECT COUNT(*) FROM experiences").fetchone()[0]
             calibrated = conn.execute(
@@ -190,12 +240,16 @@ class RoleMemory:
             by_outcome = conn.execute(
                 "SELECT outcome, COUNT(*) FROM experiences WHERE outcome IS NOT NULL GROUP BY outcome"
             ).fetchall()
+            by_project = conn.execute(
+                "SELECT project_name, COUNT(*) FROM experiences GROUP BY project_name"
+            ).fetchall()
             return {
                 "total": total,
                 "calibrated": calibrated,
                 "uncalibrated": total - calibrated,
                 "by_role": dict(by_role),
                 "by_outcome": dict(by_outcome),
+                "by_project": dict(by_project),
             }
 
     def _row_to_experience(self, row: sqlite3.Row) -> Experience:

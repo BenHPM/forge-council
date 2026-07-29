@@ -52,7 +52,8 @@ class TestAutoCalibrate:
 
         with patch("forge_council.cli.calibrate_session", new_callable=AsyncMock, side_effect=mock_cal):
             with patch("forge_council.cli._get_store", return_value=store):
-                _run_auto_calibrate(None, session.id)
+                with patch("forge_council.cli.RoleMemory", return_value=memory):
+                    _run_auto_calibrate(None, session.id)
 
         updated = RoleMemory(db_path=tmp_path / "test.db")
         exps = updated.load_for_role(AgentRole.ARCHITECT)
@@ -71,7 +72,8 @@ class TestAutoCalibrate:
         memory.calibrate(exp.id, "confirmed", "")
 
         with patch("forge_council.cli._get_store", return_value=store):
-            _run_auto_calibrate(None, session.id)
+            with patch("forge_council.cli.RoleMemory", return_value=memory):
+                _run_auto_calibrate(None, session.id)
 
         out = capsys.readouterr().out
         assert "nothing to calibrate" in out.lower() or "No uncalibrated" in out
@@ -83,7 +85,8 @@ class TestAutoCalibrate:
         with patch("forge_council.cli.calibrate_session",
                    new_callable=AsyncMock, side_effect=Exception("API timeout")):
             with patch("forge_council.cli._get_store", return_value=store):
-                _run_auto_calibrate(None, session.id)
+                with patch("forge_council.cli.RoleMemory", return_value=memory):
+                    _run_auto_calibrate(None, session.id)
 
         out = capsys.readouterr().out
         assert "failed" in out.lower()
@@ -123,11 +126,12 @@ class TestAutoEvolve:
 
         with patch("forge_council.cli._get_store", return_value=store):
             with patch("forge_council.cli._make_engine", return_value=(engine, memory)):
-                with patch.object(engine, "_async_evolve_role",
-                                  new_callable=AsyncMock, return_value=mock_report):
-                    with patch.object(EvolutionWriter, "apply",
-                                      return_value={"applied": ["item"], "skipped": []}) as mock_apply:
-                        _run_auto_evolve(None, as_json=False)
+                with patch("forge_council.cli.RoleMemory", return_value=memory):
+                    with patch.object(engine, "_async_evolve_role",
+                                      new_callable=AsyncMock, return_value=mock_report):
+                        with patch.object(EvolutionWriter, "apply",
+                                          return_value={"applied": ["item"], "skipped": []}) as mock_apply:
+                            _run_auto_evolve(None, as_json=False)
 
         mock_apply.assert_called_once_with(mock_report, dry_run=True)
         assert "SystemArchitect" in capsys.readouterr().out
@@ -138,9 +142,10 @@ class TestAutoEvolve:
 
         with patch("forge_council.cli._get_store", return_value=store):
             with patch("forge_council.cli._make_engine", return_value=(engine, memory)):
-                with patch.object(engine, "_async_evolve_role",
-                                  new_callable=AsyncMock) as mock_evolve:
-                    _run_auto_evolve(None, as_json=False)
+                with patch("forge_council.cli.RoleMemory", return_value=memory):
+                    with patch.object(engine, "_async_evolve_role",
+                                      new_callable=AsyncMock) as mock_evolve:
+                        _run_auto_evolve(None, as_json=False)
 
         called_roles = [c.args[0] for c in mock_evolve.call_args_list]
         assert AgentRole.ARCHITECT in called_roles
@@ -154,7 +159,8 @@ class TestAutoEvolve:
 
         with patch("forge_council.cli._get_store", return_value=store):
             with patch("forge_council.cli._make_engine", return_value=(engine, memory)):
-                _run_auto_evolve(None, as_json=False)
+                with patch("forge_council.cli.RoleMemory", return_value=memory):
+                    _run_auto_evolve(None, as_json=False)
 
         assert "No roles qualified" in capsys.readouterr().out
 
@@ -181,11 +187,12 @@ class TestAutoEvolve:
 
         with patch("forge_council.cli._get_store", return_value=store):
             with patch("forge_council.cli._make_engine", return_value=(engine, memory)):
-                with patch.object(engine, "_async_evolve_role",
-                                  new_callable=AsyncMock, side_effect=mock_evolve):
-                    with patch.object(EvolutionWriter, "apply",
-                                      return_value={"applied": [], "skipped": []}):
-                        _run_auto_evolve(None, as_json=False)
+                with patch("forge_council.cli.RoleMemory", return_value=memory):
+                    with patch.object(engine, "_async_evolve_role",
+                                      new_callable=AsyncMock, side_effect=mock_evolve):
+                        with patch.object(EvolutionWriter, "apply",
+                                          return_value={"applied": [], "skipped": []}):
+                            _run_auto_evolve(None, as_json=False)
 
         out = capsys.readouterr().out
         assert "SecurityArchitect" in out
@@ -210,7 +217,8 @@ class TestEvolutionWriter:
         roles_py.write_text("")
         writer = EvolutionWriter(roles_file=roles_py)
         assert writer.data_file == tmp_path / "roles_data.yaml"
-        assert writer.roles_file == roles_py
+        # roles_file property now returns data_file path (backward-compat alias)
+        assert writer.roles_file == tmp_path / "roles_data.yaml"
 
     def test_apply_perspective_additions(self, tmp_path):
         import yaml
@@ -518,18 +526,19 @@ class TestDiscussAutomation:
                 with patch("forge_council.cli._run_discuss_with_progress",
                            return_value=(session, True)):
                     with patch("forge_council.cli._get_store", return_value=store):
-                        with patch("forge_council.cli.calibrate_session",
-                                   new_callable=AsyncMock, side_effect=mock_cal):
-                            with patch.object(EvolutionWriter, "apply",
-                                              return_value={"applied": ["x"], "skipped": []}) as mock_apply:
-                                result = runner.invoke(cli, [
-                                    "discuss", "K8s topic",
-                                    "--auto-calibrate", "--auto-evolve"
-                                ])
+                        with patch("forge_council.cli.RoleMemory", return_value=memory):
+                            with patch("forge_council.cli.calibrate_session",
+                                       new_callable=AsyncMock, side_effect=mock_cal):
+                                with patch.object(EvolutionWriter, "apply",
+                                                  return_value={"applied": ["x"], "skipped": []}) as mock_apply:
+                                    result = runner.invoke(cli, [
+                                        "discuss", "K8s topic",
+                                        "--auto-calibrate", "--auto-evolve"
+                                    ])
 
-                                mock_apply.assert_called_once()
-                                call_args = mock_apply.call_args
-                                assert call_args[0][0] is mock_report
-                                assert call_args[1]["dry_run"] is True
+                                    mock_apply.assert_called_once()
+                                    call_args = mock_apply.call_args
+                                    assert call_args[0][0] is mock_report
+                                    assert call_args[1]["dry_run"] is True
 
         assert result.exit_code == 0

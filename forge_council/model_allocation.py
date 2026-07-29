@@ -54,7 +54,7 @@ ROLE_TIER_DEFAULT: dict[AgentRole, ModelTier] = {
     AgentRole.ARCHITECT: ModelTier.SONNET,
     AgentRole.DEVELOPER: ModelTier.FABLE,
     AgentRole.SECURITY: ModelTier.SONNET,
-    AgentRole.REVIEWER: ModelTier.HAIKU,
+    AgentRole.REVIEWER: ModelTier.FABLE,
     AgentRole.DEVOPS: ModelTier.FABLE,
     AgentRole.PRODUCT: ModelTier.FABLE,
     AgentRole.RESEARCHER: ModelTier.SONNET,

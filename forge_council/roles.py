@@ -586,7 +586,10 @@ def _load_yaml_data() -> tuple[dict[AgentRole, str], dict[AgentRole, str]]:
     """Load ROLE_PERSPECTIVES and ROLE_PROMPTS from roles_data.yaml.
 
     Returns (perspectives, prompts) dicts keyed by AgentRole enum members.
-    Falls back to the hardcoded defaults if the file is missing or corrupt.
+    Merges in priority order:
+      1. Project-specific overrides (``role_overrides.yaml`` in project data dir)
+      2. Package-level YAML data (``roles_data.yaml``)
+      3. Hardcoded fallbacks
     """
     if not _ROLES_DATA_FILE.exists():
         logger.debug("roles_data.yaml not found at %s — using built-in defaults", _ROLES_DATA_FILE)
@@ -626,6 +629,32 @@ def _load_yaml_data() -> tuple[dict[AgentRole, str], dict[AgentRole, str]]:
     # still gets the fallback value so nothing is lost.
     merged_perspectives = {**_FALLBACK_PERSPECTIVES, **perspectives}
     merged_prompts = {**_FALLBACK_PROMPTS, **prompts}
+
+    # Layer 3: project-specific overrides from role_overrides.yaml
+    try:
+        from forge_council.data_dir import resolve_data_dir
+        project_dir = resolve_data_dir()
+        override_file = project_dir / "role_overrides.yaml"
+        if override_file.exists():
+            override_raw = yaml.safe_load(override_file.read_text(encoding="utf-8"))
+            if isinstance(override_raw, dict):
+                override_perspectives = override_raw.get("ROLE_PERSPECTIVES", {})
+                if isinstance(override_perspectives, dict):
+                    for key, val in override_perspectives.items():
+                        role = _value_to_role.get(key)
+                        if role is not None and isinstance(val, str):
+                            merged_perspectives[role] = val
+
+                override_prompts = override_raw.get("ROLE_PROMPTS", {})
+                if isinstance(override_prompts, dict):
+                    for key, val in override_prompts.items():
+                        role = _value_to_role.get(key)
+                        if role is not None and isinstance(val, str):
+                            merged_prompts[role] = val
+            logger.debug("Loaded project role overrides from %s", override_file)
+    except Exception:
+        # Project overrides are optional — don't fail if unavailable
+        logger.debug("No project role overrides loaded", exc_info=True)
 
     return merged_perspectives, merged_prompts
 

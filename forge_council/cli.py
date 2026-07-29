@@ -20,7 +20,7 @@ from rich.text import Text
 
 from forge_council.calibration import calibrate_session
 from forge_council.config import get_defaults, get_proxy_url
-from forge_council.data_dir import resolve_data_dir, resolve_db_path
+from forge_council.data_dir import resolve_data_dir, resolve_db_path, detect_project_name
 from forge_council.engine import CouncilEngine, ModelTier
 from forge_council.evolution import EvolutionEngine, EvolutionReport, EvolutionWriter
 from forge_council.members import auto_select_roster
@@ -47,11 +47,16 @@ def _get_store(data_dir: str | None = None) -> DiscussionStore:
 
 
 def _make_engine(data_dir: str | None = None) -> tuple[CouncilEngine, RoleMemory]:
-    """Create engine + memory sharing the same SQLite database."""
+    """Create engine + memory.
+
+    The engine uses the project-scoped DiscussionStore for session
+    persistence.  The memory (RoleMemory) uses the shared cross-project
+    growth database so L1/L2/L3 can aggregate across all projects.
+    """
     defaults = get_defaults()
     proxy_url = get_proxy_url()
     store = _get_store(data_dir)
-    memory = RoleMemory(store.db_path)
+    memory = RoleMemory()  # Shared cross-project growth DB
     engine = CouncilEngine(proxy_url=proxy_url, memory=memory, memory_limit=defaults.get("memory_limit", 3))
     return engine, memory
 
@@ -462,11 +467,14 @@ def cli(ctx: click.Context):
                    "Requires --synthesis. Used by skill layer to bridge Agent-path results into the growth system.")
 @click.option("--synthesis", "synthesis_text", default=None,
               help="Pre-computed synthesis text to persist (used with --persist-only).")
+@click.option("--member-responses", "member_responses_json", default=None,
+              help="JSON map of {role: response} for persist-only mode. Enables L1 experience "
+                   "recording from the skill/agent path. Example: '{\"SystemArchitect\": \"...\"}'.")
 def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | None,
             output: str | None, as_json: bool, quiet: bool, context_text: str | None,
             project_path: str | None, triggered_by: str | None, auto_calibrate: bool, auto_evolve: bool,
             data_dir: str | None, council_type: str | None, session_mode: str | None,
-            persist_only: bool, synthesis_text: str | None):
+            persist_only: bool, synthesis_text: str | None, member_responses_json: str | None):
     """Run a council discussion on TOPIC."""
     if len(topic) > 2000:
         console.print("[red]Topic too long (max 2000 characters).[/red]")
@@ -506,11 +514,34 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
 
         # Persist to store + memory (L1 experience recording)
         try:
+            # If member responses were provided, synthesize a fake round so
+            # _record_experiences() has data to work with.  Without this,
+            # persist-only sessions have rounds=[] and L1 is never recorded.
+            if member_responses_json:
+                try:
+                    member_responses = json.loads(member_responses_json)
+                except (json.JSONDecodeError, TypeError):
+                    member_responses = {}
+                if isinstance(member_responses, dict) and member_responses:
+                    from forge_council.models import DiscussionRound
+                    fake_responses: dict[str, str] = {}
+                    fake_errors: dict[str, str] = {}
+                    for member in session.members:
+                        resp = member_responses.get(member.role.value, "")
+                        fake_responses[member.id] = resp
+                    fake_round = DiscussionRound(
+                        round_number=1,
+                        responses=fake_responses,
+                        errors=fake_errors,
+                    )
+                    session.rounds.append(fake_round)
+
             _get_store(data_dir).save(session)
         except Exception as e:
             console.print(f"[yellow]Warning: failed to save session: {e}[/yellow]")
 
-        # Record experiences for each role (L1)
+        # Record experiences for each role (L1) — works because we added
+        # a fake round above when member-responses are available.
         if memory is not None:
             engine._record_experiences(session)
 
@@ -658,7 +689,7 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
 def _run_auto_calibrate(data_dir: str | None, session_id: str, as_json: bool = False) -> None:
     """Automatically calibrate all uncalibrated experiences from a session."""
     store = _get_store(data_dir)
-    memory = RoleMemory(store.db_path)
+    memory = RoleMemory()  # Shared cross-project growth DB
 
     uncalibrated = [e for e in memory.load_uncalibrated(limit=50) if e.session_id == session_id]
     if not uncalibrated:
@@ -706,7 +737,7 @@ def _run_auto_evolve(data_dir: str | None, as_json: bool, dry_run: bool = True) 
     dry_run=False: applies suggestions to roles.py. Requires explicit opt-in.
     """
     store = _get_store(data_dir)
-    memory = RoleMemory(store.db_path)
+    memory = RoleMemory()  # Use shared cross-project growth DB
     engine = _make_engine(data_dir)[0]
 
     if not as_json:
@@ -714,10 +745,19 @@ def _run_auto_evolve(data_dir: str | None, as_json: bool, dry_run: bool = True) 
         console.print(f"\n[cyan]Checking which experts qualify for evolution... {mode}[/cyan]")
 
     stats = memory.stats()
+    # Use calibrated count (by_outcome), not total count (by_role),
+    # because evolve_role() requires min_calibrations calibrated experiences.
+    calibrated_by_role: dict[str, int] = {}
+    for role in AgentRole:
+        # Count calibrated experiences for this role across all outcomes
+        role_experiences = memory.load_for_role(role, limit=100)
+        calibrated_count = sum(1 for e in role_experiences if e.outcome is not None)
+        calibrated_by_role[role.value] = calibrated_count
+
     evolved_any = False
 
     for role in AgentRole:
-        count = stats.get("by_role", {}).get(role.value, 0)
+        count = calibrated_by_role.get(role.value, 0)
         if count < 5:
             if not as_json:
                 console.print(f"  [dim]{role.value}: {count}/5 calibrations (waiting)[/dim]")
@@ -745,7 +785,7 @@ def _run_auto_evolve(data_dir: str | None, as_json: bool, dry_run: bool = True) 
             continue
 
         # Apply or preview changes
-        writer = EvolutionWriter()
+        writer = EvolutionWriter(project_name=detect_project_name())
         try:
             result = writer.apply(report, dry_run=dry_run)
             applied = result.get("applied", [])
@@ -781,7 +821,7 @@ def calibrate(session_id: str, data_dir: str | None, as_json: bool):
     from forge_council.calibration import Calibrator, calibrate_session
 
     store = _get_store(data_dir)
-    memory = RoleMemory(store.db_path)
+    memory = RoleMemory()  # Shared cross-project growth DB
 
     session = store.load(session_id)
     if session is None:

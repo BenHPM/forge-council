@@ -22,15 +22,9 @@ CONFIG_PATH = Path(__file__).parent.parent / "config.yaml"
 # Default proxy endpoint (cc-switch)
 DEFAULT_PROXY_URL = "http://127.0.0.1:15721"
 
-# Default model mapping via cc-switch local proxy
-DEFAULT_MODELS: dict[str, str] = {
-    "fast": "claude-sonnet-4-6",
-    "strong": "claude-opus-4-8",
-}
-
-# 4-tier model mapping (haiku/fable/sonnet/opus) — the primary tier system
-# used by model_allocation.py.  Users can override via config.yaml
-# ``providers.claude.models`` section or env vars.
+# 4-tier model mapping — the primary and only tier system.
+# Users can override via config.yaml ``providers.claude.models``
+# section or env vars (FORGE_COUNCIL_MODEL_HAIKU, etc.).
 DEFAULT_TIER_MODELS: dict[str, str] = {
     "haiku": "claude-haiku-4-5",
     "fable": "claude-fable-5",
@@ -82,16 +76,22 @@ def _env_or(key: str, default: str) -> str:
 
 
 def get_model(tier: str, config: dict[str, Any] | None = None) -> str:
-    """Get model ID for a given tier (fast/strong).
+    """Get model ID for a given tier.
 
-    Resolution order: env var > config file > DEFAULT_MODELS.
+    .. deprecated::
+        Use :func:`get_tier_models` instead.  This function supports
+        the legacy 2-tier names (fast/strong) for backward compatibility
+        but new code should use the 4-tier system.
     """
+    # Map legacy 2-tier names to 4-tier equivalents
+    tier_map = {"fast": "sonnet", "strong": "opus"}
+    tier = tier_map.get(tier, tier)
+
     env_model = os.environ.get(f"FORGE_COUNCIL_MODEL_{tier.upper()}")
     if env_model:
         return env_model
-    config = config or load_config()
-    models = config.get("models", {})
-    return models.get(tier, DEFAULT_MODELS.get(tier, "claude-sonnet-4-6"))
+    tier_models = get_tier_models(config)
+    return tier_models.get(tier, DEFAULT_TIER_MODELS.get(tier, "claude-fable-5"))
 
 
 def get_proxy_url(config: dict[str, Any] | None = None) -> str:

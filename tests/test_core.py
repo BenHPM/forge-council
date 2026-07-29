@@ -2,7 +2,7 @@
 
 import pytest
 
-from forge_council.config import DEFAULT_MODELS, DEFAULT_PROXY_URL, get_model, get_proxy_url
+from forge_council.config import DEFAULT_TIER_MODELS, DEFAULT_PROXY_URL, get_model, get_proxy_url
 from forge_council.engine import CouncilEngine, ModelTier
 from forge_council.models import (
     AgentRole,
@@ -65,8 +65,10 @@ class TestEngine:
 
 class TestConfig:
     def test_default_models(self):
-        assert "fast" in DEFAULT_MODELS
-        assert "strong" in DEFAULT_MODELS
+        assert "haiku" in DEFAULT_TIER_MODELS
+        assert "fable" in DEFAULT_TIER_MODELS
+        assert "sonnet" in DEFAULT_TIER_MODELS
+        assert "opus" in DEFAULT_TIER_MODELS
 
     def test_default_proxy_url(self):
         assert DEFAULT_PROXY_URL == "http://127.0.0.1:15721"
