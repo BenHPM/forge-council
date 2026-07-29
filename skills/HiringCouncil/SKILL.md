@@ -166,10 +166,10 @@ Choices the hiring team must make (salary range, title adjustment, scope changes
 After producing the hiring recommendation, persist the discussion to the ForgeCouncil data store so L1/L2/L3 can function:
 
 ```bash
-forge-council discuss "TOPIC" --type hiring --mode MODE --data-dir .forge-council --persist-only --synthesis "RECOMMENDATION_MARKDOWN"
+forge-council discuss "TOPIC" --type hiring --mode MODE --persist-only --synthesis "RECOMMENDATION_MARKDOWN"
 ```
 
-Replace `TOPIC` with the original discussion topic, `MODE` with the detected mode, and `RECOMMENDATION_MARKDOWN` with the full recommendation produced above.
+Replace `TOPIC` with the original discussion topic, `MODE` with the detected mode, and `RECOMMENDATION_MARKDOWN` with the full recommendation produced above. No `--data-dir` needed — data is auto-stored in `~/.forge-council/projects/<project-name>/`.
 
 If `forge-council` CLI is not available, log:
 > "⚠️ ForgeCouncil persistence unavailable — discussion results not saved to growth system (L1/L2/L3)."

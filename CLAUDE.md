@@ -4,17 +4,18 @@
 ForgeCouncil 是一个多模型技术决策讨论平台。通过 4 个不同的 Claude 模型并行讨论，综合出技术决策建议。
 
 **统一入口**：所有项目通过 `/council` skill 或 `forge-council discuss` 触发讨论。
-讨论数据和校准记录存储在项目自身的 `.forge-council/` 目录。
+数据自动按项目隔离存储在 `~/.forge-council/projects/<项目名>/` 目录，无需手动配置。
 
 ## 核心命令
 
 ```bash
 forge-council discuss "话题" [-r 角色1,角色2,...] [-n 轮数] [-t fast|strong]
-forge-council discuss "话题" --project . --data-dir .forge-council -r auto   # 自动读取项目代码
-forge-council discuss "话题" --data-dir .forge-council -r auto              # 手动注入上下文
+forge-council discuss "话题" --project . -r auto                     # 自动读取项目代码
+forge-council discuss "话题" -r auto                                  # 手动注入上下文
 forge-council config
-forge-council calibrate --session-id <id>                        # L2: 校准专家判断
-forge-council evolve --role <name>                               # L3: 进化专家角色
+forge-council calibrate --session-id <id>                             # L2: 校准专家判断
+forge-council evolve --role <name>                                    # L3: 进化专家角色
+forge-council history                                                 # 查看讨论历史
 ```
 
 ## 可用角色
@@ -28,13 +29,17 @@ forge_council/    核心引擎（Python 包）
   cli.py           CLI 入口
   store.py        持久化层（SQLite + Markdown）
   config.py       配置加载
+  data_dir.py     集中式数据目录解析（按项目自动隔离）
+  memory.py       角色经验存储（L1）
+  roles.py        角色定义（从 roles_data.yaml 加载）
+  roles_data.yaml 角色数据规范源
 skills/council/   Claude Code skill（/council 命令）
 agents/          专家角色 Markdown 定义
 defaults.yaml    标准成员名单 + 工具/模型分配
 ```
 
 ## 技术栈
-Python 3.10+, Anthropic SDK (async), Pydantic v2, Click, Rich, SQLite
+Python 3.10+, Anthropic SDK (async), Pydantic v2, Click, Rich, SQLite, PyYAML
 
 ## API 代理
 通过 cc-switch 本地代理 http://127.0.0.1:15721 调用 Claude 模型
@@ -45,13 +50,13 @@ Python 3.10+, Anthropic SDK (async), Pydantic v2, Click, Rich, SQLite
 
 | 项目 | 集成方式 | 数据目录 |
 |------|---------|---------|
-| ForgeCouncil | 内置 | 默认路径 |
-| Idiom | CLAUDE.md + /council skill | `.forge-council/` |
-| Idiom-App | CLAUDE.md + /council skill | `.forge-council/` |
-| Idiom-V3/V4/V5 | CLAUDE.md + /council skill | `.forge-council/` |
-| Quant | CLAUDE.md + /council skill | `.forge-council/` |
-| HOS-Ralph | CLAUDE.md + /council skill | `.forge-council/` |
-| BalloonStamp | CLAUDE.md + workflow | `.forge-council/` |
+| ForgeCouncil | 内置 | `~/.forge-council/projects/forge-council/` |
+| Idiom | /council skill | `~/.forge-council/projects/idiom/` |
+| Idiom-App | /council skill | `~/.forge-council/projects/idiom-app/` |
+| Idiom-V3/V4/V5 | /council skill | `~/.forge-council/projects/idiom-v3/` 等 |
+| Quant | /council skill | `~/.forge-council/projects/quant/` |
+| HOS-Ralph | /council skill | `~/.forge-council/projects/hos-ralph/` |
+| BalloonStamp | workflow | `~/.forge-council/projects/balloonstamp/` |
 
 ## Skill 触发机制
 
@@ -76,10 +81,21 @@ ForgeCouncil 提供 7 个 skill，均通过 `USE WHEN` 描述中的关键词触�
 
 ### 数据隔离
 
-每个项目调用 ForgeCouncil 时应使用 `--data-dir` 保持数据在项目内：
+ForgeCouncil 自动按项目隔离数据，存储在 `~/.forge-council/projects/<项目名>/`：
 
-```bash
-forge-council discuss "话题" --data-dir /path/to/project/.forge-council
+```
+~/.forge-council/
+├── projects/
+│   ├── forge-council/forge_council.db    # ForgeCouncil 项目自身
+│   ├── quant/forge_council.db            # Quant 项目
+│   ├── idiom/forge_council.db            # Idiom 项目
+│   └── ...
+└── config.yaml                           # 可选全局配置
 ```
 
-这确保讨论历史、校准记录和专家经验数据存储在项目自己的目录中。
+项目名自动检测：`FORGE_COUNCIL_PROJECT` 环境变量 > git remote origin > CWD 目录名。
+
+显式指定（向后兼容）：
+```bash
+forge-council discuss "话题" --data-dir /path/to/custom/dir
+```

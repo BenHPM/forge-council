@@ -20,6 +20,7 @@ from rich.text import Text
 
 from forge_council.calibration import calibrate_session
 from forge_council.config import get_defaults, get_proxy_url
+from forge_council.data_dir import resolve_data_dir, resolve_db_path
 from forge_council.engine import CouncilEngine, ModelTier
 from forge_council.evolution import EvolutionEngine, EvolutionReport, EvolutionWriter
 from forge_council.members import auto_select_roster
@@ -32,21 +33,17 @@ console = Console()
 
 # ─── Helpers ──────────────────────────────────────────────────────────────────
 
-# Per-context store instance (default path only; custom data_dir always fresh)
-_default_store: DiscussionStore | None = None
-
 
 def _get_store(data_dir: str | None = None) -> DiscussionStore:
-    """Get or create a DiscussionStore for the given data directory."""
-    if data_dir:
-        # Custom data_dir: always fresh (no caching to avoid test cleanup issues)
-        db_path = Path(data_dir) / "forge_council.db"
-        return DiscussionStore(db_path=db_path)
+    """Get or create a DiscussionStore for the given data directory.
 
-    global _default_store
-    if _default_store is None:
-        _default_store = DiscussionStore()
-    return _default_store
+    Uses the centralized ``data_dir.resolve_data_dir()`` when no explicit
+    ``data_dir`` is provided, so data goes to
+    ``~/.forge-council/projects/<project-name>/`` by default.
+    """
+    resolved = resolve_data_dir(data_dir)
+    db_path = resolved / "forge_council.db"
+    return DiscussionStore(db_path=db_path)
 
 
 def _make_engine(data_dir: str | None = None) -> tuple[CouncilEngine, RoleMemory]:
@@ -446,7 +443,8 @@ def cli(ctx: click.Context):
 @click.option("--auto-evolve", "auto_evolve", is_flag=True,
               help="After calibration, automatically evolve experts that qualify (L3).")
 @click.option("--data-dir", "data_dir", type=click.Path(file_okay=False, dir_okay=True),
-              help="Directory for ForgeCouncil data (discussions, experiences). Defaults to output/discussions/.")
+              help="Data directory override. Default: ~/.forge-council/projects/<auto-detected-project-name>/. "
+                   "Auto-detection uses git remote or CWD name.")
 @click.option("--type", "council_type", type=click.Choice([
     "debate", "developer", "product", "hiring", "knowledge", "research",
 ]), default=None,
@@ -635,9 +633,10 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
         console.print(f"[yellow]Warning: failed to save session: {e}[/yellow]")
 
     if defaults.get("save_reports", True) and not output:
-        report_dir = defaults.get("report_dir", "output/discussions")
-        Path(report_dir).mkdir(parents=True, exist_ok=True)
-        output = str(Path(report_dir) / f"{session.created_at.strftime('%Y%m%d')}_{session.id}.md")
+        # Reports go into the data directory's sessions/ subfolder
+        report_dir = resolve_data_dir(data_dir) / "reports"
+        report_dir.mkdir(parents=True, exist_ok=True)
+        output = str(report_dir / f"{session.created_at.strftime('%Y%m%d')}_{session.id}.md")
 
     if output:
         Path(output).parent.mkdir(parents=True, exist_ok=True)
@@ -774,13 +773,13 @@ def _run_auto_evolve(data_dir: str | None, as_json: bool, dry_run: bool = True) 
 
 @cli.command(name="calibrate")
 @click.option("--session-id", "-s", required=True, help="Discussion session ID to calibrate.")
+@click.option("--data-dir", "data_dir", type=click.Path(file_okay=False, dir_okay=True),
+              help="Directory for ForgeCouncil data. Defaults to ~/.forge-council/projects/<project-name>/.")
 @click.option("--json", "as_json", is_flag=True, help="Output as JSON.")
-@click.pass_context
-def calibrate(ctx: click.Context, session_id: str, as_json: bool):
+def calibrate(session_id: str, data_dir: str | None, as_json: bool):
     """Calibrate experts' judgments from a past discussion (L2)."""
     from forge_council.calibration import Calibrator, calibrate_session
 
-    data_dir = ctx.obj.get("data_dir") if ctx.obj else None
     store = _get_store(data_dir)
     memory = RoleMemory(store.db_path)
 
@@ -842,14 +841,15 @@ def calibrate(ctx: click.Context, session_id: str, as_json: bool):
               help="Evolve all roles with enough calibration data.")
 @click.option("--min-calibrations", default=5, show_default=True,
               help="Minimum calibrated experiences needed.")
+@click.option("--data-dir", "data_dir", type=click.Path(file_okay=False, dir_okay=True),
+              help="Directory for ForgeCouncil data. Defaults to ~/.forge-council/projects/<project-name>/.")
 @click.option("--json", "as_json", is_flag=True, help="Output as JSON.")
 @click.option("--apply", "apply_changes", is_flag=True,
               help="Apply suggestions to forge_council/roles.py (writes to source).")
 @click.option("--dry-run", "dry_run", is_flag=True,
               help="Preview changes without writing.")
-@click.pass_context
-def evolve(ctx: click.Context, role: str | None, evolve_all: bool, min_calibrations: int, as_json: bool,
-           apply_changes: bool, dry_run: bool):
+def evolve(role: str | None, evolve_all: bool, min_calibrations: int, data_dir: str | None,
+           as_json: bool, apply_changes: bool, dry_run: bool):
     """Analyze experts' calibration history and propose improvements (L3).
 
     Use --role to target a specific role, or --all to evolve every role
@@ -862,7 +862,6 @@ def evolve(ctx: click.Context, role: str | None, evolve_all: bool, min_calibrati
         console.print("[red]--role and --all are mutually exclusive.[/red]")
         sys.exit(1)
 
-    data_dir = ctx.obj.get("data_dir") if ctx.obj else None
     engine, memory = _make_engine(data_dir)
     store = _get_store(data_dir)
 
@@ -989,11 +988,11 @@ def config(roles: tuple[str, ...], add_role: str | None):
 @cli.command(name="history")
 @click.option("--limit", "-n", default=10, help="Number of discussions to show.")
 @click.option("--id", "discussion_id", help="Show full discussion by ID.")
+@click.option("--data-dir", "data_dir", type=click.Path(file_okay=False, dir_okay=True),
+              help="Directory for ForgeCouncil data. Defaults to ~/.forge-council/projects/<project-name>/.")
 @click.option("--json", "as_json", is_flag=True, help="Output as JSON.")
-@click.pass_context
-def history(ctx: click.Context, limit: int, discussion_id: str | None, as_json: bool):
+def history(limit: int, discussion_id: str | None, data_dir: str | None, as_json: bool):
     """View saved discussion history."""
-    data_dir = ctx.obj.get("data_dir") if ctx.obj else None
     store = _get_store(data_dir)
     if discussion_id:
         session = store.load(discussion_id)
@@ -1056,6 +1055,66 @@ def scan(project_path: str, tool: str, as_json: bool):
             console.print(f"  [cyan]*[/cyan] {info}")
     if not result.errors and not result.warnings:
         console.print("[green]No issues found. Architecture looks clean.[/green]")
+
+
+@cli.command(name="migrate")
+@click.argument("source_dir", type=click.Path(exists=True, file_okay=False))
+@click.option("--project-name", "-p", default=None,
+              help="Target project name (default: auto-detect from CWD).")
+@click.option("--dry-run", is_flag=True, help="Preview what would be migrated without copying.")
+def migrate(source_dir: str, project_name: str | None, dry_run: bool):
+    """Migrate data from a legacy .forge-council/ directory to centralized storage.
+
+    Copies the SQLite database and session reports from the old per-project
+    ``.forge-council/`` directory to the new centralized location at
+    ``~/.forge-council/projects/<project-name>/``.
+    """
+    import shutil
+
+    source = Path(source_dir).resolve()
+    target = resolve_data_dir(project_name=project_name)
+
+    source_db = source / "forge_council.db"
+    source_sessions = source / "sessions"
+
+    if not source_db.exists():
+        console.print(f"[red]No forge_council.db found in {source}[/red]")
+        sys.exit(1)
+
+    target_db = target / "forge_council.db"
+    target_sessions = target / "sessions"
+
+    if dry_run:
+        console.print(f"[cyan]Dry run — would migrate:[/cyan]")
+        console.print(f"  DB:  {source_db} → {target_db}")
+        if source_sessions.exists():
+            count = len(list(source_sessions.iterdir()))
+            console.print(f"  Sessions: {source_sessions}/ → {target_sessions}/ ({count} files)")
+        return
+
+    # Migrate database
+    if target_db.exists():
+        console.print(f"[yellow]Target DB already exists: {target_db}[/yellow]")
+        console.print("[yellow]Skipping DB migration to avoid overwriting. "
+                      "Merge manually if needed.[/yellow]")
+    else:
+        shutil.copy2(source_db, target_db)
+        console.print(f"[green]Migrated DB: {source_db} → {target_db}[/green]")
+
+    # Migrate sessions
+    if source_sessions.exists():
+        target_sessions.mkdir(parents=True, exist_ok=True)
+        migrated = 0
+        for f in source_sessions.iterdir():
+            if f.is_file():
+                dest = target_sessions / f.name
+                if not dest.exists():
+                    shutil.copy2(f, dest)
+                    migrated += 1
+        console.print(f"[green]Migrated {migrated} session reports → {target_sessions}/[/green]")
+
+    console.print(f"\n[bold]Migration complete.[/bold] Data now at: {target}")
+    console.print(f"[dim]You can delete the old directory: {source}[/dim]")
 
 
 def main():

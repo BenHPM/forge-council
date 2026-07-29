@@ -74,15 +74,16 @@ After producing the verdict, persist the discussion to the ForgeCouncil data sto
 Run via Bash:
 
 ```bash
-forge-council discuss "TOPIC" --type COUNCIL_TYPE --mode MODE --data-dir DATA_DIR --persist-only --synthesis "VERDICT_MARKDOWN"
+forge-council discuss "TOPIC" --type COUNCIL_TYPE --mode MODE --persist-only --synthesis "VERDICT_MARKDOWN"
 ```
 
 Where:
 - `COUNCIL_TYPE` = the skill's type key (debate, developer, product, hiring, knowledge, research)
 - `MODE` = the detected mode (autonomous, interactive, quick, checkpoint)
-- `DATA_DIR` = `.forge-council/` in the current project (use `--data-dir .forge-council`)
-- `--persist-only` = skip the actual discussion (already done via agents), just write the results
-- `--synthesis` = the verdict markdown produced in Step 6
+- `VERDICT_MARKDOWN` = the verdict markdown produced in Step 6
+
+No `--data-dir` needed — ForgeCouncil auto-detects the project from the current
+working directory and stores data in `~/.forge-council/projects/<project-name>/`.
 
 If `forge-council` CLI is not available or `--persist-only` is not supported, log a warning:
 > "⚠️ ForgeCouncil persistence unavailable — discussion results not saved to growth system (L1/L2/L3). Install forge-council CLI or update to latest version."

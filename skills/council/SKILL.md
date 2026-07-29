@@ -269,16 +269,22 @@ This produces a report of blind spots, bias patterns, and suggested prompt impro
 
 ### Project data isolation
 
-When a project calls forge-council as a service, it should use `--data-dir` to keep all data inside its own repo:
+ForgeCouncil automatically isolates data per project using the working directory.
+Data lives in `~/.forge-council/projects/<project-name>/` — no manual setup needed.
 
+When you run `forge-council discuss` from a project directory, the project name
+is auto-detected from the git remote or directory name. Each project gets its
+own SQLite database and session reports.
+
+To explicitly specify a project name:
 ```bash
-# Project's own data lives in its repo
-forge-council discuss "My architecture question" --data-dir /path/to/my-project/.forge-council
-forge-council calibrate --session-id <id> --data-dir /path/to/my-project/.forge-council
-forge-council evolve --role SystemArchitect --data-dir /path/to/my-project/.forge-council
+FORGE_COUNCIL_PROJECT=my-project forge-council discuss "topic"
 ```
 
-This ensures discussion history, calibration records, and experience data all live in the project's own directory, not in ForgeCouncil's defaults.
+To use a completely custom data directory (legacy mode):
+```bash
+forge-council discuss "topic" --data-dir /path/to/custom/dir
+```
 
 ### Applying evolution suggestions
 

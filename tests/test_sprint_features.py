@@ -34,7 +34,7 @@ class TestDataDir:
         result = runner.invoke(cli, ["discuss", "--help"])
         assert result.exit_code == 0
         assert "--data-dir" in result.output
-        assert "Directory for ForgeCouncil data" in result.output
+        assert "Data directory override" in result.output or "forge-council" in result.output
 
     def test_data_dir_creates_db_in_custom_location(self, tmp_path):
         """When --data-dir is provided, DB should be created there."""

@@ -159,10 +159,10 @@ Synthesized recommendation that accounts for all perspectives. Prioritized actio
 After producing the verdict, persist the discussion to the ForgeCouncil data store so L1/L2/L3 can function:
 
 ```bash
-forge-council discuss "TOPIC" --type knowledge --mode MODE --data-dir .forge-council --persist-only --synthesis "VERDICT_MARKDOWN"
+forge-council discuss "TOPIC" --type knowledge --mode MODE --persist-only --synthesis "VERDICT_MARKDOWN"
 ```
 
-Replace `TOPIC` with the original discussion topic, `MODE` with the detected mode, and `VERDICT_MARKDOWN` with the full verdict produced above.
+Replace `TOPIC` with the original discussion topic, `MODE` with the detected mode, and `VERDICT_MARKDOWN` with the full verdict produced above. No `--data-dir` needed — data is auto-stored in `~/.forge-council/projects/<project-name>/`.
 
 If `forge-council` CLI is not available, log:
 > "⚠️ ForgeCouncil persistence unavailable — discussion results not saved to growth system (L1/L2/L3)."

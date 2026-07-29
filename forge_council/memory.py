@@ -9,6 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from forge_council.data_dir import resolve_db_path
 from forge_council.models import AgentRole, Experience
 
 logger = logging.getLogger(__name__)
@@ -46,8 +47,19 @@ class RoleMemory:
     relevant past judgments into future discussions as context.
     """
 
-    def __init__(self, db_path: str | Path = "output/discussions/forge_council.db"):
-        self.db_path = Path(db_path)
+    def __init__(self, db_path: str | Path | None = None):
+        """Create a RoleMemory store.
+
+        Args:
+            db_path: Explicit database file path.  When ``None`` (default),
+                the path is resolved via :func:`data_dir.resolve_db_path`,
+                which uses the centralized ``~/.forge-council/projects/``
+                layout with auto-detected project name.
+        """
+        if db_path is None:
+            self.db_path = resolve_db_path()
+        else:
+            self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
