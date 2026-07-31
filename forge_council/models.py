@@ -11,10 +11,13 @@ from pydantic import BaseModel, Field
 
 __all__ = [
     "AgentRole",
+    "BlindSpotSignal",
     "CouncilMember",
+    "DimensionCoverage",
     "DiscussionRound",
     "DiscussionSession",
     "Experience",
+    "MetaReview",
     "ModelConfig",
     "ModelTier",
     "Provider",
@@ -120,6 +123,34 @@ class DiscussionRound(BaseModel):
     timestamp: datetime = Field(default_factory=datetime.now)
 
 
+class DimensionCoverage(BaseModel):
+    """Coverage status of a single review dimension."""
+    name: str                          # e.g. "knowledge_management"
+    display_name: str                  # e.g. "知识管理"
+    status: Literal["covered", "skipped", "unknown"] = "unknown"
+    covered_by: list[str] = []         # Roles that covered this dimension
+    skip_reason: str = ""              # Required when status is "skipped"
+
+
+class BlindSpotSignal(BaseModel):
+    """A signal indicating a potentially uncovered review dimension."""
+    signal_type: str                   # contradiction | recurrence | homogeneity | time_anomaly | regression | execution_gap
+    description: str
+    severity: Literal["high", "medium", "low"] = "medium"
+    related_dimension: str = ""        # Possibly related missing dimension
+
+
+class MetaReview(BaseModel):
+    """Meta-review result — self-check of discussion quality and coverage."""
+    covered_dimensions: list[DimensionCoverage] = []
+    skipped_dimensions: list[DimensionCoverage] = []  # Intentionally skipped + unintentionally omitted
+    blind_spot_signals: list[BlindSpotSignal] = []
+    unintentional_gaps: list[str] = []     # Dimensions possibly omitted unintentionally
+    next_review_suggestions: list[str] = [] # Suggestions for future reviews
+    gut_feelings: list[str] = []           # "Feels wrong but can't articulate why"
+    raw_response: str = ""
+
+
 class DiscussionSession(BaseModel):
     """A complete council discussion session."""
 
@@ -135,6 +166,7 @@ class DiscussionSession(BaseModel):
         description="Per-round model allocation plan: {round_number: {role_value: tier_value}}. "
                     "Serialized as string keys for JSON compatibility.",
     )
+    meta_review: MetaReview | None = None
 
 
 OutcomeType = Literal["confirmed", "rejected", "partial", "superseded", "unknown"]

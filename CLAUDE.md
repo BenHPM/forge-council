@@ -12,10 +12,15 @@ ForgeCouncil 是一个多模型技术决策讨论平台。通过 4 个不同的 
 forge-council discuss "话题" [-r 角色1,角色2,...] [-n 轮数] [-t fast|strong]
 forge-council discuss "话题" --project . -r auto                     # 自动读取项目代码
 forge-council discuss "话题" -r auto                                  # 手动注入上下文
+forge-council discuss "话题" --no-meta-review                         # 跳过元评审自检
 forge-council config
 forge-council calibrate --session-id <id>                             # L2: 校准专家判断
 forge-council evolve --role <name>                                    # L3: 进化专家角色
 forge-council history                                                 # 查看讨论历史
+forge-council dimensions                                             # 列出已知评审维度
+forge-council dimensions --history                                   # 维度覆盖历史
+forge-council dimensions --signals                                   # 盲区信号历史
+forge-council dimension-add <name> --display-name "名称" --description "描述"  # 添加自定义维度
 ```
 
 ## 可用角色
@@ -24,15 +29,15 @@ SystemArchitect, SoftwareDeveloper, SecurityArchitect, TheOpponent, DevOpsEngine
 ## 项目结构
 ```
 forge_council/    核心引擎（Python 包）
-  engine.py       多模型并行讨论 + 3轮收敛 + 综合裁决
-  models.py       数据模型
-  cli.py           CLI 入口
-  store.py        持久化层（SQLite + Markdown）
+  engine.py       多模型并行讨论 + 3轮收敛 + 综合裁决 + 元评审自检
+  models.py       数据模型（含 MetaReview, DimensionCoverage, BlindSpotSignal）
+  cli.py           CLI 入口（含 dimensions/dimension-add 命令）
+  store.py        持久化层（SQLite + Markdown，含 meta_reviews 表）
   config.py       配置加载
   data_dir.py     集中式数据目录解析（按项目自动隔离）
   memory.py       角色经验存储（L1）
-  roles.py        角色定义（从 roles_data.yaml 加载）
-  roles_data.yaml 角色数据规范源
+  roles.py        角色定义 + 维度注册表（从 roles_data.yaml 加载）
+  roles_data.yaml 角色数据规范源 + REVIEW_DIMENSIONS 维度注册表
 skills/council/   Claude Code skill（/council 命令）
 agents/          专家角色 Markdown 定义
 defaults.yaml    标准成员名单 + 工具/模型分配
@@ -66,8 +71,8 @@ ForgeCouncil 提供 7 个 skill，均通过 `USE WHEN` 描述中的关键词触�
 ### 触发词范围
 
 **通用 trigger（council skill）**：
-- 英文：discuss, debate, council, panel, experts, multiple perspectives, review, evaluate, different angles, cross-expert, comprehensive
-- 中文：多专家, 多人评审, 交叉评审, 不同角度, 综合评估, 评审一下, 让大家看看, 帮我看看, 讨论一下, 帮我评审
+- 英文：discuss, debate, council, panel, experts, multiple perspectives, review, evaluate, different angles, cross-expert, comprehensive, cron, idempotent, silent failure
+- 中文：多专家, 多人评审, 交叉评审, 不同角度, 综合评估, 评审一下, 让大家看看, 帮我看看, 讨论一下, 帮我评审, 幂等, 补跑, 漏跑, 挂了怎么办, 静默失败
 
 **Domain-specific triggers**：
 | Skill | 触发领域 |

@@ -81,6 +81,30 @@ class DiscussionStore:
                 )
             except sqlite3.OperationalError:
                 pass  # Column already exists
+            # v3: meta_reviews table for meta-review self-check data
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS meta_reviews (
+                    id TEXT PRIMARY KEY,
+                    discussion_id TEXT NOT NULL,
+                    covered_dimensions TEXT NOT NULL DEFAULT '[]',
+                    skipped_dimensions TEXT NOT NULL DEFAULT '[]',
+                    unintentional_gaps TEXT NOT NULL DEFAULT '[]',
+                    blind_spot_signals TEXT NOT NULL DEFAULT '[]',
+                    gut_feelings TEXT NOT NULL DEFAULT '[]',
+                    next_suggestions TEXT NOT NULL DEFAULT '[]',
+                    raw_response TEXT DEFAULT '',
+                    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (discussion_id) REFERENCES discussions(id)
+                )
+            """)
+            conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_meta_reviews_discussion
+                ON meta_reviews(discussion_id)
+            """)
+            conn.execute(
+                "INSERT OR IGNORE INTO schema_version (version) VALUES (?)",
+                (3,),
+            )
             conn.execute("""
                 CREATE INDEX IF NOT EXISTS idx_discussions_created
                 ON discussions(created_at)
@@ -147,6 +171,34 @@ class DiscussionStore:
                     )
                 conn.commit()
 
+                # Save meta-review data if present
+                if session.meta_review is not None:
+                    mr = session.meta_review
+                    # Delete existing meta-review first
+                    conn.execute(
+                        "DELETE FROM meta_reviews WHERE discussion_id = ?",
+                        (session.id,),
+                    )
+                    conn.execute(
+                        """INSERT INTO meta_reviews
+                           (id, discussion_id, covered_dimensions, skipped_dimensions,
+                            unintentional_gaps, blind_spot_signals, gut_feelings,
+                            next_suggestions, raw_response, created_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (
+                            session.id,  # use session id as meta-review id for simplicity
+                            session.id,
+                            json.dumps([d.model_dump() for d in mr.covered_dimensions]),
+                            json.dumps([d.model_dump() for d in mr.skipped_dimensions]),
+                            json.dumps(mr.unintentional_gaps),
+                            json.dumps([s.model_dump() for s in mr.blind_spot_signals]),
+                            json.dumps(mr.gut_feelings),
+                            json.dumps(mr.next_review_suggestions),
+                            mr.raw_response,
+                            session.created_at.isoformat(),
+                        ),
+                    )
+
             # ── Step 3: Atomically rename temp → final (handle overwrite on Windows) ─
             if final_path.exists():
                 final_path.unlink()
@@ -194,6 +246,51 @@ class DiscussionStore:
         lines.append("")
         lines.append(session.synthesis)
         lines.append("")
+
+        # Meta-review section
+        if session.meta_review is not None:
+            mr = session.meta_review
+            lines.append("## Meta-Review")
+            lines.append("")
+            if mr.covered_dimensions:
+                lines.append("### Covered Dimensions")
+                for d in mr.covered_dimensions:
+                    role_str = f" (by {', '.join(d.covered_by)})" if d.covered_by else ""
+                    display = d.display_name or d.name
+                    lines.append(f"- ✅ {display}{role_str}")
+                lines.append("")
+            if mr.skipped_dimensions:
+                lines.append("### Skipped / Omitted Dimensions")
+                for d in mr.skipped_dimensions:
+                    display = d.display_name or d.name
+                    if d.status == "skipped":
+                        reason = f" — {d.skip_reason}" if d.skip_reason else ""
+                        lines.append(f"- ⏭️ {display} (skipped{reason})")
+                    else:
+                        lines.append(f"- ❓ {display} (possibly omitted)")
+                lines.append("")
+            if mr.unintentional_gaps:
+                lines.append("### Unintentional Gaps")
+                for gap in mr.unintentional_gaps:
+                    lines.append(f"- {gap}")
+                lines.append("")
+            if mr.blind_spot_signals:
+                lines.append("### Blind-Spot Signals")
+                for s in mr.blind_spot_signals:
+                    severity_icon = {"high": "🔴", "medium": "🟡", "low": "🟢"}.get(s.severity, "⚪")
+                    lines.append(f"- {severity_icon} **{s.signal_type}**: {s.description}")
+                lines.append("")
+            if mr.gut_feelings:
+                lines.append("### Gut Feelings")
+                for gf in mr.gut_feelings:
+                    lines.append(f"- 🤔 {gf}")
+                lines.append("")
+            if mr.next_review_suggestions:
+                lines.append("### Next Review Suggestions")
+                for s in mr.next_review_suggestions:
+                    lines.append(f"- → {s}")
+                lines.append("")
+
         return lines
 
     @staticmethod
@@ -232,6 +329,28 @@ class DiscussionStore:
                 for r in round_rows
             ]
 
+            # Load meta-review if present
+            mr_row = conn.execute(
+                "SELECT * FROM meta_reviews WHERE discussion_id = ?",
+                (discussion_id,),
+            ).fetchone()
+
+            meta_review = None
+            if mr_row:
+                from forge_council.models import MetaReview, DimensionCoverage, BlindSpotSignal
+                covered = [DimensionCoverage(**d) for d in json.loads(mr_row["covered_dimensions"])]
+                skipped = [DimensionCoverage(**d) for d in json.loads(mr_row["skipped_dimensions"])]
+                signals = [BlindSpotSignal(**s) for s in json.loads(mr_row["blind_spot_signals"])]
+                meta_review = MetaReview(
+                    covered_dimensions=covered,
+                    skipped_dimensions=skipped,
+                    unintentional_gaps=json.loads(mr_row["unintentional_gaps"]),
+                    blind_spot_signals=signals,
+                    gut_feelings=json.loads(mr_row["gut_feelings"]),
+                    next_review_suggestions=json.loads(mr_row["next_suggestions"]),
+                    raw_response=mr_row["raw_response"] or "",
+                )
+
             return DiscussionSession(
                 id=row["id"],
                 topic=row["topic"],
@@ -240,6 +359,7 @@ class DiscussionStore:
                 rounds=rounds,
                 synthesis=row["synthesis"],
                 created_at=datetime.fromisoformat(row["created_at"]),
+                meta_review=meta_review,
             )
 
     def list_recent(self, limit: int = 10) -> list[dict[str, Any]]:
@@ -268,3 +388,13 @@ class DiscussionStore:
                 "by_mode": dict(by_mode),
                 "today": recent,
             }
+
+    def load_meta_reviews(self, limit: int = 20) -> list[dict[str, Any]]:
+        """Load recent meta-reviews for blind-spot signal detection."""
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT * FROM meta_reviews ORDER BY created_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [dict(row) for row in rows]

@@ -28,6 +28,14 @@ from forge_council.memory import RoleMemory
 from forge_council.models import AgentRole, DiscussionSession
 from forge_council.store import DiscussionStore
 
+# Force UTF-8 output regardless of system encoding (Windows GBK, etc.).
+# Without this, any non-ASCII character (Chinese topic, special symbols,
+# box-drawing borders) triggers UnicodeEncodeError when Rich writes to stdout.
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+
 console = Console()
 
 
@@ -434,16 +442,16 @@ def _run_discuss_with_progress(
 class ProgressDisplay:
     """Rich-based live progress display for discussions."""
 
-    def __init__(self, topic: str, members: list[AgentRole], rounds: int):
+    def __init__(self, topic: str, roles: list[AgentRole], rounds: int):
         self.topic = topic
-        self.members = members
+        self.roles = roles
         self.total_rounds = rounds
         self._phase = "starting"
         self._detail = ""
         self.session_rounds = 0
 
     def _render(self) -> Panel:
-        member_names = ", ".join(m.value for m in self.members)
+        member_names = ", ".join(r.value for r in self.roles)
         if self._phase == "member_call":
             lines = [
                 Text.assemble(("Round ", "dim"), (f"{len(self.session_rounds) + 1}/{self.total_rounds}", "bold yellow")),
@@ -483,6 +491,33 @@ def _print_header(topic: str, members: Sequence[str], rounds: int, tier: str):
     console.print()
 
 
+def _detect_cross_session_signals(session: DiscussionSession, store: DiscussionStore) -> None:
+    """Detect blind-spot signals by comparing current meta-review with recent sessions."""
+    if session.meta_review is None:
+        return
+
+    recent_mrs = store.load_meta_reviews(limit=10)
+    if len(recent_mrs) < 2:
+        return  # Need at least 2 sessions for cross-session patterns
+
+    # Count how often each dimension was omitted across recent sessions
+    omitted_counts: dict[str, int] = {}
+    for mr_data in recent_mrs:
+        for d in json.loads(mr_data.get("skipped_dimensions", "[]")):
+            name = d.get("name", "")
+            if name and d.get("status") in ("unknown", "skipped"):
+                omitted_counts[name] = omitted_counts.get(name, 0) + 1
+
+    # Flag dimensions omitted in 3+ of the last 10 sessions
+    recurring = {name: count for name, count in omitted_counts.items() if count >= 3}
+    if recurring:
+        console.print("\n[bold yellow]Cross-Session Blind-Spot Signals:[/bold yellow]")
+        for name, count in recurring.items():
+            console.print(f"  [red]![/red] '{name}' omitted in {count}/10 recent reviews — consider adding a role to cover it")
+        first_dim = next(iter(recurring))
+        console.print(f"[dim]Use 'forge-council dimension-add {first_dim} --display-name \"...\" --description \"...\"' to register it.[/dim]")
+
+
 def _print_results(session: DiscussionSession):
     if sys.stdout.encoding and sys.stdout.encoding.upper() not in ("UTF-8", "UTF8"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -511,6 +546,42 @@ def _print_results(session: DiscussionSession):
         console.print()
     else:
         console.print("[bold red]━━━ 无法生成综合结论（无有效响应）━━━[/bold red]")
+        console.print()
+    if session.meta_review is not None:
+        mr = session.meta_review
+        console.print("[bold magenta]━━━ Meta-Review ━━━[/bold magenta]")
+        console.print()
+        if mr.covered_dimensions:
+            console.print("[cyan]Covered dimensions:[/cyan]")
+            for d in mr.covered_dimensions:
+                display = d.display_name or d.name
+                role_str = f" (by {', '.join(d.covered_by)})" if d.covered_by else ""
+                console.print(f"  [green]+[/green] {display}{role_str}")
+        if mr.skipped_dimensions:
+            console.print("[cyan]Skipped / omitted dimensions:[/cyan]")
+            for d in mr.skipped_dimensions:
+                display = d.display_name or d.name
+                if d.status == "skipped":
+                    console.print(f"  [yellow]⏭️[/yellow] {display} (skipped)")
+                else:
+                    console.print(f"  [red]?[/red] {display} (possibly omitted)")
+        if mr.unintentional_gaps:
+            console.print("[cyan]Unintentional gaps:[/cyan]")
+            for gap in mr.unintentional_gaps:
+                console.print(f"  [red]![/red] {gap}")
+        if mr.blind_spot_signals:
+            console.print("[cyan]Blind-spot signals:[/cyan]")
+            for s in mr.blind_spot_signals:
+                severity_color = {"high": "red", "medium": "yellow", "low": "dim"}.get(s.severity, "white")
+                console.print(f"  [{severity_color}]![/{severity_color}] {s.signal_type}: {s.description}")
+        if mr.gut_feelings:
+            console.print("[cyan]Gut feelings:[/cyan]")
+            for gf in mr.gut_feelings:
+                console.print(f"  [dim]🤔[/dim] {gf}")
+        if mr.next_review_suggestions:
+            console.print("[cyan]Next review suggestions:[/cyan]")
+            for s in mr.next_review_suggestions:
+                console.print(f"  [dim]→[/dim] {s}")
         console.print()
 
 
@@ -656,6 +727,7 @@ def _print_json(session: DiscussionSession):
                     for r in session.rounds],
         "success": bool(session.synthesis),
         "synthesis": session.synthesis,
+        "meta_review": session.meta_review.model_dump() if session.meta_review else None,
         "created_at": session.created_at.isoformat(),
     }
     sys.stdout.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
@@ -717,11 +789,16 @@ def cli(ctx: click.Context):
 @click.option("--member-responses", "member_responses_json", default=None,
               help="JSON map of {role: response} for persist-only mode. Enables L1 experience "
                    "recording from the skill/agent path. Example: '{\"SystemArchitect\": \"...\"}'.")
+@click.option("--meta-review/--no-meta-review", default=True,
+              help="Run meta-review self-check after synthesis (default: enabled).")
+@click.option("--meta-review-json", default=None,
+              help="JSON meta-review data to persist (used with --persist-only).")
 def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | None,
             output: str | None, as_json: bool, quiet: bool, context_text: str | None,
             project_path: str | None, exclude_dirs: tuple[str, ...], triggered_by: str | None, auto_calibrate: bool, auto_evolve: bool,
             data_dir: str | None, council_type: str | None, session_mode: str | None,
-            persist_only: bool, synthesis_text: str | None, member_responses_json: str | None):
+            persist_only: bool, synthesis_text: str | None, member_responses_json: str | None,
+            meta_review: bool, meta_review_json: str | None):
     """Run a council discussion on TOPIC."""
     if len(topic) > 2000:
         console.print("[red]Topic too long (max 2000 characters).[/red]")
@@ -782,6 +859,14 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
                         errors=fake_errors,
                     )
                     session.rounds.append(fake_round)
+
+            # If meta-review JSON was provided, parse and attach
+            if meta_review_json:
+                try:
+                    from forge_council.models import MetaReview
+                    session.meta_review = MetaReview.model_validate_json(meta_review_json)
+                except Exception:
+                    pass  # Non-critical
 
             _get_store(data_dir).save(session)
         except Exception as e:
@@ -872,9 +957,17 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
             console.print("[dim]Quick mode: reducing to 1 round.[/dim]")
 
     engine, memory = _make_engine(data_dir)
+    engine._meta_review_enabled = meta_review
     session = engine.build_session(topic, parsed_roles, default_tier=ModelTier(tier), auto_roster=auto_roster)
     session.mode = effective_mode
-    effective_roles = parsed_roles if parsed_roles else session.members
+    # effective_roles is always list[AgentRole] — when parsed_roles is empty
+    # (e.g. auto_roster mode), extract roles from the session members that
+    # build_session already created via auto_select_roster.
+    effective_roles: list[AgentRole] = (
+        parsed_roles
+        if parsed_roles
+        else [m.role for m in session.members]
+    )
 
     if auto_roster and not as_json:
         _, _, rationale = auto_select_roster(topic)
@@ -919,6 +1012,10 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
         _get_store(data_dir).save(session)
     except Exception as e:
         console.print(f"[yellow]Warning: failed to save session: {e}[/yellow]")
+
+    # Cross-session blind-spot signal detection (Layer 2)
+    if meta_review and session.meta_review is not None:
+        _detect_cross_session_signals(session, _get_store(data_dir))
 
     if defaults.get("save_reports", True) and not output:
         # Reports go into the data directory's sessions/ subfolder
@@ -1280,6 +1377,147 @@ def config(roles: tuple[str, ...], add_role: str | None):
     console.print(table)
     if add_role:
         console.print(f"\n[green]Role '{add_role}' configured.[/green]")
+
+
+@cli.command(name="dimensions")
+@click.option("--history", is_flag=True, help="Show dimension coverage history across recent sessions.")
+@click.option("--signals", is_flag=True, help="Show blind-spot signal history.")
+@click.option("--data-dir", "data_dir", type=click.Path(file_okay=False, dir_okay=True),
+              help="Data directory override.")
+@click.option("--json", "as_json", is_flag=True, help="Output as JSON.")
+def dimensions(history: bool, signals: bool, data_dir: str | None, as_json: bool):
+    """List known review dimensions and their coverage status."""
+    from forge_council.roles import REVIEW_DIMENSIONS
+
+    if signals:
+        store = _get_store(data_dir)
+        meta_reviews = store.load_meta_reviews(limit=20)
+        if not meta_reviews:
+            console.print("[dim]No meta-review data available yet.[/dim]")
+            return
+        # Aggregate signals across sessions
+        all_signals: list[dict] = []
+        for mr_data in meta_reviews:
+            signals_list = json.loads(mr_data.get("blind_spot_signals", "[]"))
+            all_signals.extend(signals_list)
+        if as_json:
+            console.print(json.dumps(all_signals, indent=2, ensure_ascii=False))
+            return
+        if all_signals:
+            table = Table(title="Blind-Spot Signal History")
+            table.add_column("Signal Type", style="cyan")
+            table.add_column("Severity", style="yellow")
+            table.add_column("Description", style="white")
+            for s in all_signals:
+                table.add_row(s.get("signal_type", ""), s.get("severity", ""), s.get("description", "")[:80])
+            console.print(table)
+        else:
+            console.print("[dim]No blind-spot signals detected yet.[/dim]")
+        return
+
+    if history:
+        store = _get_store(data_dir)
+        meta_reviews = store.load_meta_reviews(limit=20)
+        if not meta_reviews:
+            console.print("[dim]No meta-review data available yet.[/dim]")
+            return
+        # Aggregate dimension coverage across sessions
+        dim_stats: dict[str, dict[str, int]] = {}
+        for mr_data in meta_reviews:
+            for d in json.loads(mr_data.get("covered_dimensions", "[]")):
+                name = d.get("name", "unknown")
+                if name not in dim_stats:
+                    dim_stats[name] = {"covered": 0, "skipped": 0, "unknown": 0}
+                dim_stats[name]["covered"] += 1
+            for d in json.loads(mr_data.get("skipped_dimensions", "[]")):
+                name = d.get("name", "unknown")
+                if name not in dim_stats:
+                    dim_stats[name] = {"covered": 0, "skipped": 0, "unknown": 0}
+                status = d.get("status", "skipped")
+                if status in dim_stats[name]:
+                    dim_stats[name][status] += 1
+        if as_json:
+            console.print(json.dumps(dim_stats, indent=2, ensure_ascii=False))
+            return
+        if dim_stats:
+            table = Table(title="Dimension Coverage History")
+            table.add_column("Dimension", style="cyan")
+            table.add_column("Covered", style="green", justify="right")
+            table.add_column("Skipped", style="yellow", justify="right")
+            table.add_column("Unknown", style="red", justify="right")
+            for name, stats in sorted(dim_stats.items()):
+                table.add_row(name, str(stats["covered"]), str(stats["skipped"]), str(stats["unknown"]))
+            console.print(table)
+        else:
+            console.print("[dim]No dimension coverage data available yet.[/dim]")
+        return
+
+    # Default: list known dimensions
+    if as_json:
+        console.print(json.dumps(REVIEW_DIMENSIONS, indent=2, ensure_ascii=False))
+        return
+
+    table = Table(title="Known Review Dimensions")
+    table.add_column("Dimension", style="cyan")
+    table.add_column("Display Name", style="white")
+    table.add_column("Description", style="dim")
+    table.add_column("Default Roles", style="dim")
+    for name, info in REVIEW_DIMENSIONS.items():
+        display = info.get("display_name", name)
+        desc = info.get("description", "")[:60]
+        roles = ", ".join(info.get("default_roles", []))
+        table.add_row(name, display, desc, roles)
+    console.print(table)
+
+
+@cli.command(name="dimension-add")
+@click.argument("name")
+@click.option("--display-name", "-d", required=True, help="Human-readable dimension name.")
+@click.option("--description", required=True, help="What this dimension covers.")
+@click.option("--roles", "-r", default="", help="Comma-separated default roles for this dimension.")
+@click.option("--data-dir", "data_dir", type=click.Path(file_okay=False, dir_okay=True),
+              help="Data directory override.")
+def dimension_add(name: str, display_name: str, description: str, roles: str, data_dir: str | None):
+    """Add a custom review dimension to the project's overrides."""
+    import yaml as _yaml
+
+    project_dir = resolve_data_dir(data_dir)
+    override_file = project_dir / "role_overrides.yaml"
+
+    # Load existing overrides
+    data: dict = {}
+    if override_file.exists():
+        try:
+            data = _yaml.safe_load(override_file.read_text(encoding="utf-8")) or {}
+        except Exception:
+            data = {}
+
+    # Ensure REVIEW_DIMENSIONS key exists
+    data.setdefault("REVIEW_DIMENSIONS", {})
+
+    # Parse roles
+    role_list = [r.strip() for r in roles.split(",") if r.strip()] if roles else []
+
+    # Add dimension
+    data["REVIEW_DIMENSIONS"][name] = {
+        "display_name": display_name,
+        "description": description,
+        "default_roles": role_list,
+    }
+
+    # Write back
+    override_file.parent.mkdir(parents=True, exist_ok=True)
+    override_file.write_text(
+        _yaml.dump(data, default_flow_style=False, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )
+
+    console.print(f"[green]Added dimension '{name}' to project overrides.[/green]")
+    console.print(f"[dim]  Display name: {display_name}[/dim]")
+    console.print(f"[dim]  Description: {description}[/dim]")
+    if role_list:
+        console.print(f"[dim]  Default roles: {', '.join(role_list)}[/dim]")
+    console.print(f"[dim]  Override file: {override_file}[/dim]")
 
 
 @cli.command(name="history")

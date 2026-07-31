@@ -86,6 +86,28 @@ def auto_select_roster(
             3,
             "调研议题需要多源验证+质疑",
         ),
+        # ── Execution reliability keywords ──
+        # Triggers when the topic involves automated task chains, cron jobs,
+        # or operational reliability concerns.
+        # NOTE: "audit" and "reliability" are NOT included here because they
+        # are too broad — "data audit", "data reliability" etc. would false-
+        # trigger. Use the `reliability` category in categorize_topic instead,
+        # which has more precise multi-word matching.
+        "cron": (
+            [AgentRole.DEVOPS, AgentRole.ARCHITECT, AgentRole.DEVELOPER, AgentRole.REVIEWER],
+            3,
+            "定时任务/自动化链路需要运维+架构+实现+质疑，关注执行可靠性",
+        ),
+        "idempoten": (
+            [AgentRole.DEVOPS, AgentRole.DEVELOPER, AgentRole.REVIEWER],
+            2,
+            "幂等性/可重入性需要运维+实现+质疑视角",
+        ),
+        "scheduled task": (
+            [AgentRole.DEVOPS, AgentRole.ARCHITECT, AgentRole.DEVELOPER, AgentRole.REVIEWER],
+            3,
+            "计划任务需要运维+架构+实现+质疑，关注执行可靠性",
+        ),
     }
 
     for keyword, (roles, rounds, reason) in strategies.items():
@@ -113,6 +135,12 @@ def categorize_topic(topic: str) -> str:
         "hiring": ["hiring", "recruit", "jd", "compensation", "job posting", "招聘", "职位"],
         "research": ["research", "investigate", "evidence", "调研", "验证"],
         "knowledge": ["knowledge", "vault", "note", "memory", "知识", "笔记"],
+        "reliability": [
+            "cron", "scheduled task", "idempoten", "missed run", "silent failure",
+            "execution reliability", "replay", "fault tolerance",
+            "可靠性", "容错", "幂等", "补跑", "漏跑", "挂了怎么办",
+            "执行记录", "静默失败",
+        ],
     }
     for category, words in keywords.items():
         if any(w in topic_lower for w in words):

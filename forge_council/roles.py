@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from typing import Any
 
 import yaml
 
 from forge_council.models import AgentRole
 
-__all__ = ["get_perspective", "get_prompt", "ROLE_PERSPECTIVES", "ROLE_PROMPTS"]
+__all__ = ["get_perspective", "get_prompt", "ROLE_PERSPECTIVES", "ROLE_PROMPTS", "REVIEW_DIMENSIONS"]
 
 logger = logging.getLogger(__name__)
 
@@ -104,11 +105,14 @@ _FALLBACK_PROMPTS: dict[AgentRole, str] = {
 2. **Scalability Ceiling** — Will this design hold at 10x the current load?
 3. **Failure Modes** — What happens when each component fails? Are failures contained?
 4. **Tech Debt Trajectory** — Does this accelerate or slow down future changes?
+5. **Knowledge Architecture** — Are module boundaries documented? Does documentation match code structure?
+6. **Execution Chain Integrity** — For automated workflows: is every step in the execution chain observable and recoverable? Can the system detect when a step was skipped or silently failed?
 
 ## Decision Principles
 - YAGNI: reject features not needed today
 - Simplicity over flexibility unless flexibility has a clear, current use case
 - Prefer reversible decisions; treat irreversible ones as requiring extra scrutiny
+- A system that generates signals but nobody acts on them is not reliable — design for detection AND response
 
 ## Output Format
 ## Position
@@ -205,17 +209,22 @@ _FALLBACK_PROMPTS: dict[AgentRole, str] = {
 2. **Observability** — Can you tell if it's working? Can you tell why it broke?
 3. **Blast Radius** — When this fails, what else goes down?
 4. **On-Call Burden** — Will this generate 3am pages? Are runbooks sufficient?
+5. **Execution Reliability** — For automated/scheduled tasks: is trigger failure detected? Is the operation idempotent? Can missed runs be safely replayed? What happens when any step in the execution chain fails — is the failure contained or does it silently cascade?
+6. **Observability Gaps** — What failures would go undetected? Is there a clear problem discovery path?
 
 ## Decision Principles
 - If it can't be monitored, it doesn't exist
 - If it can't roll back in 5 minutes, it shouldn't deploy to production
 - Every new component is a new thing to operate — count the operational tax
+- An automated task without failure detection is worse than no automation — silent failures breed false confidence
 
 ## Output Format
 ## Position
 [Approve / Reject / Approve with runbook requirements — one sentence]
 ## Operational Risks
 [High/Medium/Low with blast radius description]
+## Execution Reliability Assessment
+[Idempotency, replayability, trigger failure detection, silent cascade risk]
 ## Observability Gaps
 [What can't be seen that should be visible]
 ## Runbook Requirements
@@ -582,10 +591,27 @@ _FALLBACK_PROMPTS: dict[AgentRole, str] = {
 }
 
 
-def _load_yaml_data() -> tuple[dict[AgentRole, str], dict[AgentRole, str]]:
-    """Load ROLE_PERSPECTIVES and ROLE_PROMPTS from roles_data.yaml.
+def _load_dimensions_from_yaml(raw: dict) -> dict[str, dict[str, Any]]:
+    """Load REVIEW_DIMENSIONS from parsed YAML data.
 
-    Returns (perspectives, prompts) dicts keyed by AgentRole enum members.
+    Returns a dict mapping dimension keys to their config dicts
+    (display_name, description, default_roles).
+    """
+    dimensions: dict[str, dict[str, Any]] = {}
+    raw_dims = raw.get("REVIEW_DIMENSIONS", {})
+    if isinstance(raw_dims, dict):
+        for key, val in raw_dims.items():
+            if isinstance(val, dict):
+                dimensions[key] = val
+    return dimensions
+
+
+def _load_yaml_data() -> tuple[dict[AgentRole, str], dict[AgentRole, str], dict[str, dict[str, Any]]]:
+    """Load ROLE_PERSPECTIVES, ROLE_PROMPTS, and REVIEW_DIMENSIONS from roles_data.yaml.
+
+    Returns (perspectives, prompts, dimensions) dicts.
+    Perspectives and prompts are keyed by AgentRole enum members.
+    Dimensions are keyed by dimension string keys.
     Merges in priority order:
       1. Project-specific overrides (``role_overrides.yaml`` in project data dir)
       2. Package-level YAML data (``roles_data.yaml``)
@@ -593,17 +619,17 @@ def _load_yaml_data() -> tuple[dict[AgentRole, str], dict[AgentRole, str]]:
     """
     if not _ROLES_DATA_FILE.exists():
         logger.debug("roles_data.yaml not found at %s — using built-in defaults", _ROLES_DATA_FILE)
-        return _FALLBACK_PERSPECTIVES, _FALLBACK_PROMPTS
+        return _FALLBACK_PERSPECTIVES, _FALLBACK_PROMPTS, {}
 
     try:
         raw = yaml.safe_load(_ROLES_DATA_FILE.read_text(encoding="utf-8"))
     except Exception:
         logger.warning("Failed to load roles_data.yaml — using built-in defaults", exc_info=True)
-        return _FALLBACK_PERSPECTIVES, _FALLBACK_PROMPTS
+        return _FALLBACK_PERSPECTIVES, _FALLBACK_PROMPTS, {}
 
     if not isinstance(raw, dict):
         logger.warning("roles_data.yaml is not a dict — using built-in defaults")
-        return _FALLBACK_PERSPECTIVES, _FALLBACK_PROMPTS
+        return _FALLBACK_PERSPECTIVES, _FALLBACK_PROMPTS, {}
 
     perspectives: dict[AgentRole, str] = {}
     prompts: dict[AgentRole, str] = {}
@@ -630,6 +656,9 @@ def _load_yaml_data() -> tuple[dict[AgentRole, str], dict[AgentRole, str]]:
     merged_perspectives = {**_FALLBACK_PERSPECTIVES, **perspectives}
     merged_prompts = {**_FALLBACK_PROMPTS, **prompts}
 
+    # Load package-level dimensions
+    merged_dimensions = _load_dimensions_from_yaml(raw)
+
     # Layer 3: project-specific overrides from role_overrides.yaml
     try:
         from forge_council.data_dir import resolve_data_dir
@@ -651,20 +680,25 @@ def _load_yaml_data() -> tuple[dict[AgentRole, str], dict[AgentRole, str]]:
                         role = _value_to_role.get(key)
                         if role is not None and isinstance(val, str):
                             merged_prompts[role] = val
+
+                # Merge project-level dimensions (override package-level)
+                override_dimensions = _load_dimensions_from_yaml(override_raw)
+                merged_dimensions.update(override_dimensions)
             logger.debug("Loaded project role overrides from %s", override_file)
     except Exception:
         # Project overrides are optional — don't fail if unavailable
         logger.debug("No project role overrides loaded", exc_info=True)
 
-    return merged_perspectives, merged_prompts
+    return merged_perspectives, merged_prompts, merged_dimensions
 
 
 # ── Public module-level dicts (loaded once at import time) ────────────────────
 
 ROLE_PERSPECTIVES: dict[AgentRole, str]
 ROLE_PROMPTS: dict[AgentRole, str]
+REVIEW_DIMENSIONS: dict[str, dict[str, Any]]
 
-ROLE_PERSPECTIVES, ROLE_PROMPTS = _load_yaml_data()
+ROLE_PERSPECTIVES, ROLE_PROMPTS, REVIEW_DIMENSIONS = _load_yaml_data()
 
 
 def get_perspective(role: AgentRole) -> str:
@@ -676,3 +710,71 @@ def get_prompt(role: AgentRole, perspective: str = "") -> str:
     """Return the full system prompt for a role, with perspective injected."""
     template = ROLE_PROMPTS.get(role, "")
     return template.format(perspective=perspective)
+
+
+def get_dimension_checks(role: AgentRole) -> str:
+    """Build additional evaluation framework items for a role based on REVIEW_DIMENSIONS.
+
+    This function handles **dynamic dimensions** — those added via
+    ``forge-council dimension-add`` and stored in the project's
+    ``role_overrides.yaml``. The built-in dimensions from
+    ``roles_data.yaml`` are already included in the role prompts
+    directly (as items 1-4, or as explicit 5th items for 7 roles),
+    so they should NOT be duplicated here.
+
+    The separation works because REVIEW_DIMENSIONS is a merged dict:
+    package-level dimensions from ``roles_data.yaml`` come first,
+    project-level overrides come second. We only generate check items
+    for dimensions that exist in the project override file.
+
+    Returns a string of numbered check items to append to the role's prompt,
+    or empty string if no additional dimensions apply.
+    """
+    if not REVIEW_DIMENSIONS:
+        return ""
+
+    # Load only project-level dimensions (from role_overrides.yaml)
+    project_dimensions = _load_project_dimensions()
+    if not project_dimensions:
+        return ""
+
+    checks: list[str] = []
+    for dim_key, dim_data in project_dimensions.items():
+        default_roles = dim_data.get("default_roles", [])
+        if role.value in default_roles:
+            display = dim_data.get("display_name", dim_key)
+            desc = dim_data.get("description", "")
+            checks.append(f"**{display}** — {desc}")
+
+    if not checks:
+        return ""
+
+    # Number starting from 5 (roles already have items 1-4 in their framework)
+    lines: list[str] = []
+    for i, check in enumerate(checks, start=5):
+        lines.append(f"{i}. {check}")
+
+    return "\n".join(lines) + "\n\n"
+
+
+def _load_project_dimensions() -> dict[str, dict[str, Any]]:
+    """Load only project-level dimensions from role_overrides.yaml.
+
+    Returns empty dict if no project overrides exist or they contain
+    no REVIEW_DIMENSIONS section.
+    """
+    try:
+        from forge_council.data_dir import resolve_data_dir
+        project_dir = resolve_data_dir()
+        override_file = project_dir / "role_overrides.yaml"
+        if not override_file.exists():
+            return {}
+        raw = yaml.safe_load(override_file.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return {}
+        raw_dims = raw.get("REVIEW_DIMENSIONS", {})
+        if not isinstance(raw_dims, dict):
+            return {}
+        return {k: v for k, v in raw_dims.items() if isinstance(v, dict)}
+    except Exception:
+        return {}

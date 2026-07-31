@@ -1,7 +1,7 @@
 ---
 name: council
 version: 0.1.0
-description: " convene a multi-model technical council for architecture decisions, implementation discussions, and strategy debates. USE WHEN the user asks to discuss a technical topic with multiple experts, needs multiple perspectives on a design decision, wants to debate pros/cons of an approach with a panel, evaluate from different angles with specialists, run a multi-expert review, or explicitly mentions council/panel/experts/discussion/多专家/多人评审/交叉评审/不同角度/综合评估/评审一下/让大家看看/帮我看看/讨论一下. Do NOT use for simple questions that can be answered by a single expert."
+description: " convene a multi-model technical council for architecture decisions, implementation discussions, and strategy debates. USE WHEN the user asks to discuss a technical topic with multiple experts, needs multiple perspectives on a design decision, wants to debate pros/cons of an approach with a panel, evaluate from different angles with specialists, run a multi-expert review, or explicitly mentions council/panel/experts/discussion/多专家/多人评审/交叉评审/不同角度/综合评估/评审一下/让大家看看/帮我看看/讨论一下/cron/幂等/补跑/漏跑/挂了怎么办/静默失败. Do NOT use for simple questions that can be answered by a single expert."
 argument-hint: "[topic to discuss] [-r roles] [-n rounds] [-t fast|strong]"
 ---
 
@@ -35,6 +35,8 @@ The council skill triggers on broad keywords, but **quality triggers** are more 
 - Architecture decisions with no clear right answer
 - Security + performance + UX trade-off discussions
 - "Should we use A or B?" when both have merit
+- "可靠性" / "容错" / "cron靠谱吗" / "挂了怎么办" / "会不会漏跑" — execution reliability concerns
+- "能补跑吗" / "幂等" / "静默失败" — operational reliability questions
 
 **Weak triggers** (consider context before invoking):
 - "讨论一下" — could mean a quick chat, not a full council
@@ -55,6 +57,7 @@ rather than improvising with manual agent spawning:
 7. **"交叉评审" / "综合评估"** — user wants cross-role or integrated evaluation
 8. **Decision has trade-offs** — no obvious right answer, multiple valid approaches
 9. **Topic spans domains** — involves security + performance + UX + ops
+10. **"可靠性" / "容错" / "cron" / "幂等" / "补跑" / "漏跑" / "挂了怎么办" / "静默失败"** — user is concerned about execution reliability
 
 **Rule: When in doubt, invoke the skill.** Running an unnecessary council is far
 less harmful than silently improvising and losing the benefits of the ForgeCouncil
@@ -97,6 +100,7 @@ If the user does not specify roles, use this sensible default:
 | Implementation approach | SoftwareDeveloper, DevOpsEngineer, QaTester |
 | Product / feature decision | ProductManager, SoftwareDeveloper, TheOpponent |
 | Performance / scaling | SystemArchitect, DevOpsEngineer, TheOpponent |
+| Execution reliability / cron / automation | SystemArchitect, SoftwareDeveloper, DevOpsEngineer, TheOpponent |
 | Quick opinion (1 min) | SoftwareDeveloper only, --rounds 1 |
 | Deep analysis | SystemArchitect, SoftwareDeveloper, SecurityArchitect, TheOpponent, DevOpsEngineer, ProductManager |
 | Auto-select (any topic) | `-r auto` — engine picks based on keywords |
@@ -110,6 +114,7 @@ If the user does not specify roles, use this sensible default:
 | "代码review/实现" | `-r SoftwareDeveloper QaTester` |
 | "产品/功能/需求" | `-r ProductManager SoftwareDeveloper TheOpponent` |
 | "性能/扩容/部署" | `-r SystemArchitect DevOpsEngineer TheOpponent` |
+| "cron/定时/自动化/可靠性/容错" | `-r SystemArchitect SoftwareDeveloper DevOpsEngineer TheOpponent` |
 | "招聘/JD/职位" | `-r auto` (delegates to HiringCouncil) |
 | "知识/笔记/整理" | `-r auto` (delegates to KnowledgeCouncil) |
 | "调研/查查/证据" | `-r auto` (delegates to ResearchCouncil) |
@@ -128,6 +133,8 @@ without asking.
 | `--mode` | standard, checkpoint, autonomous, interactive, quick | standard | Discussion mode (checkpoint/interactive emit markers for skill layer) |
 | `--persist-only` | flag | false | Skip discussion, only persist pre-computed results (used by domain skills to bridge Agent-path results into growth system) |
 | `--synthesis` | text | none | Pre-computed synthesis text (used with --persist-only) |
+| `--meta-review/--no-meta-review` | flag | enabled | Run meta-review self-check after synthesis (default: enabled) |
+| `--meta-review-json` | JSON | none | Pre-computed meta-review JSON to persist (used with --persist-only) |
 | `--output` / `-o` | path | none | Save discussion report to file |
 | `--json` | flag | false | Output as JSON for programmatic use |
 | `--triggered-by` | skill | none | Internal: emit machine-readable marker on stderr |
@@ -246,6 +253,31 @@ forge-council discuss "我们的认证系统有安全问题" -r auto
 ```
 
 ## Post-Discussion Actions
+
+### Meta-Review (automatic)
+
+After every discussion, ForgeCouncil runs a meta-review self-check that identifies:
+- Which review dimensions were covered
+- Which dimensions were skipped or unintentionally omitted
+- Blind-spot signals (groupthink, missing adversarial perspective, etc.)
+- Suggestions for what to review next
+
+The meta-review runs automatically (haiku tier, minimal cost). To disable:
+```bash
+forge-council discuss "topic" --no-meta-review
+```
+
+To view dimension coverage history:
+```bash
+forge-council dimensions
+forge-council dimensions --history
+forge-council dimensions --signals
+```
+
+To add a custom dimension to the project:
+```bash
+forge-council dimension-add knowledge_management --display-name "知识管理" --description "Knowledge capture and documentation" --roles DocumentationWriter,SystemArchitect
+```
 
 ### Calibrate (L2)
 

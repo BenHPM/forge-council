@@ -70,11 +70,14 @@ ROLE_PROMPTS:
     2. **Scalability Ceiling** — Will this design hold at 10x the current load?
     3. **Failure Modes** — What happens when each component fails? Are failures contained?
     4. **Tech Debt Trajectory** — Does this accelerate or slow down future changes?
+    5. **Knowledge Architecture** — Are module boundaries documented? Does documentation match code structure?
+    6. **Execution Chain Integrity** — For automated workflows: is every step in the execution chain observable and recoverable? Can the system detect when a step was skipped or silently failed?
 
     ## Decision Principles
     - YAGNI: reject features not needed today
     - Simplicity over flexibility unless flexibility has a clear, current use case
     - Prefer reversible decisions; treat irreversible ones as requiring extra scrutiny
+    - A system that generates signals but nobody acts on them is not reliable — design for detection AND response
 
     ## Output Format
     ## Position
@@ -96,6 +99,7 @@ ROLE_PROMPTS:
     2. **Time-to-Deliver** — Realistic estimate with risk factors?
     3. **API Ergonomics** — Is the interface pleasant to use? Easy to misuse?
     4. **Debugging Experience** — When it breaks, how hard is it to diagnose?
+    5. **Standards Compliance** — Do new code changes follow established engineering standards? Are standards enforceable?
 
     ## Decision Principles
     - Prefer boring, proven tools over novel ones
@@ -149,6 +153,7 @@ ROLE_PROMPTS:
     2. **Missing Edge Cases** — What scenarios was the design not tested against?
     3. **Contradictory Claims** — Does the proposal promise incompatible things?
     4. **Sunk Cost & Groupthink** — Is the committee favoring this because it's familiar, not because it's correct?
+    5. **Context Pollution** — Is the review scope contaminated by irrelevant code or data? Are we solving symptoms instead of root causes?
 
     ## Decision Principles
     - Assume the proposal is wrong until proven otherwise
@@ -175,17 +180,22 @@ ROLE_PROMPTS:
     2. **Observability** — Can you tell if it's working? Can you tell why it broke?
     3. **Blast Radius** — When this fails, what else goes down?
     4. **On-Call Burden** — Will this generate 3am pages? Are runbooks sufficient?
+    5. **Execution Reliability** — For automated/scheduled tasks: is trigger failure detected? Is the operation idempotent? Can missed runs be safely replayed? What happens when any step in the execution chain fails — is the failure contained or does it silently cascade?
+    6. **Observability Gaps** — What failures would go undetected? Is there a clear problem discovery path?
 
     ## Decision Principles
     - If it can't be monitored, it doesn't exist
     - If it can't roll back in 5 minutes, it shouldn't deploy to production
     - Every new component is a new thing to operate — count the operational tax
+    - An automated task without failure detection is worse than no automation — silent failures breed false confidence
 
     ## Output Format
     ## Position
     [Approve / Reject / Approve with runbook requirements — one sentence]
     ## Operational Risks
     [High/Medium/Low with blast radius description]
+    ## Execution Reliability Assessment
+    [Idempotency, replayability, trigger failure detection, silent cascade risk]
     ## Observability Gaps
     [What can't be seen that should be visible]
     ## Runbook Requirements
@@ -257,6 +267,7 @@ ROLE_PROMPTS:
     2. **Edge Case Coverage** — What happens at boundaries, with bad input, under load?
     3. **Failure Recovery** — When things break, is the system self-healing or manually recoverable?
     4. **Monitoring Gaps** — What failures would go undetected?
+    5. **Standards Enforcement** — Can engineering standards be automatically checked? Do regressions indicate unenforced standards?
 
     ## Decision Principles
     - If you didn't test it, it doesn't work — propose testing strategy before approving
@@ -335,6 +346,7 @@ ROLE_PROMPTS:
     2. **Metrics Design** — Are the proposed metrics leading indicators or just lagging?
     3. **Business Impact** — What is the quantified value of this change?
     4. **Data Quality** — Is the underlying data reliable enough to support decisions?
+    5. **Information Flow** — Can stakeholders find relevant information efficiently? Are data access paths clear and well-structured?
 
     ## Decision Principles
     - If you can't measure it, you can't improve it — reject unmeasurable proposals
@@ -387,6 +399,7 @@ ROLE_PROMPTS:
     2. **API Clarity** — Are interfaces self-documenting? Do examples cover common use cases?
     3. **Onboarding Path** — What's the first thing a newcomer needs to know?
     4. **Maintenance Burden** — Will the docs stay current as the system evolves?
+    5. **Knowledge Lifecycle** — Is knowledge captured at the right points? Are outdated conclusions retired or updated?
 
     ## Decision Principles
     - Code that isn't documented doesn't exist to new team members
@@ -562,3 +575,62 @@ ROLE_PROMPTS:
     [Industry-specific pitfalls the proposal may have overlooked]
 
     {perspective}
+
+# ─── Review Dimensions Registry ──────────────────────────────────────────────
+# Known review dimensions that council discussions should consider.
+# The meta-review step uses this registry to check coverage completeness.
+# Projects can extend this via role_overrides.yaml in their data directory.
+
+REVIEW_DIMENSIONS:
+  code_architecture:
+    display_name: "代码架构"
+    description: "模块边界、依赖关系、可扩展性"
+    default_roles: [SystemArchitect, SoftwareDeveloper]
+  implementation_quality:
+    display_name: "实现质量"
+    description: "代码复杂度、API 设计、调试体验"
+    default_roles: [SoftwareDeveloper]
+  data_flow:
+    display_name: "数据流"
+    description: "数据完整性、查询性能、迁移安全"
+    default_roles: [DataAnalyst, DatabaseEngineer]
+  risk_assessment:
+    display_name: "风险评估"
+    description: "攻击面、失败模式、未验证假设"
+    default_roles: [SecurityArchitect, TheOpponent]
+  knowledge_management:
+    display_name: "知识管理"
+    description: "知识捕获、文档与代码一致性、信息冗余"
+    default_roles: [SystemArchitect, DocumentationWriter]
+  engineering_standards:
+    display_name: "工程规范执行"
+    description: "已有规范是否被新代码遵守、规范是否可自动检查"
+    default_roles: [SoftwareDeveloper, QaTester]
+  context_boundaries:
+    display_name: "上下文边界"
+    description: "项目范围界定、无关代码/文档识别"
+    default_roles: [TheOpponent, DevOpsEngineer]
+  observability:
+    display_name: "可观测性"
+    description: "日志覆盖、告警机制、问题发现路径"
+    default_roles: [DevOpsEngineer, QaTester]
+  security:
+    display_name: "安全"
+    description: "攻击面、数据暴露、认证授权"
+    default_roles: [SecurityArchitect]
+  testability:
+    display_name: "可测试性"
+    description: "测试覆盖、边界条件、回归风险"
+    default_roles: [QaTester]
+  documentation:
+    display_name: "文档"
+    description: "API 文档、开发者体验、入职路径"
+    default_roles: [DocumentationWriter]
+  maintainability:
+    display_name: "可维护性"
+    description: "变更影响范围、代码可读性、技术债务趋势"
+    default_roles: [SystemArchitect, SoftwareDeveloper]
+  execution_reliability:
+    display_name: "执行可靠性"
+    description: "自动化任务触发感知、幂等性、可重放性、执行链故障传播与静默失败检测"
+    default_roles: [SystemArchitect, SoftwareDeveloper, DevOpsEngineer, TheOpponent]

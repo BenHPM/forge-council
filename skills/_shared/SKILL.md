@@ -67,6 +67,22 @@ Instruction: "Identify convergence points, remaining disagreements, and your fin
 
 Produce the final verdict (format varies by domain — see extending skill).
 
+### Step 6.3: Meta-Review Self-Check
+
+After producing the verdict, run a quick self-check on the discussion quality:
+
+1. **Covered dimensions**: List the review dimensions this discussion covered
+2. **Skipped dimensions**: Identify any dimensions intentionally skipped (and why)
+3. **Unintentional gaps**: Flag any dimensions that may have been unintentionally omitted
+4. **Gut feelings**: Note any conclusions that "feel wrong but you can't articulate why"
+
+Include the meta-review as a section in the verdict markdown before persisting.
+
+The CLI runs meta-review automatically (haiku tier, minimal cost). To disable:
+```bash
+forge-council discuss "topic" --no-meta-review
+```
+
 ### Step 6.5: Persist Discussion
 
 After producing the verdict, persist the discussion to the ForgeCouncil data store so that L1 experience recording, L2 calibration, and L3 evolution can function. **Without this step, the growth system is broken.**

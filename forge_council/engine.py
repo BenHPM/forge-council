@@ -11,7 +11,7 @@ from anthropic import AsyncAnthropic
 from anthropic.types import RateLimitError  # type: ignore[attr-defined]
 
 from forge_council.config import _normalize_api_key
-from forge_council.json_utils import extract_response_text
+from forge_council.json_utils import extract_json, extract_response_text
 from forge_council.memory import RoleMemory
 from forge_council.members import auto_select_roster, categorize_topic
 from forge_council.model_allocation import (
@@ -23,14 +23,17 @@ from forge_council.model_allocation import (
 )
 from forge_council.models import (
     AgentRole,
+    BlindSpotSignal,
     CouncilMember,
+    DimensionCoverage,
     DiscussionRound,
     DiscussionSession,
     Experience,
+    MetaReview,
     ModelConfig,
     ModelTier,
 )
-from forge_council.roles import ROLE_PERSPECTIVES, ROLE_PROMPTS
+from forge_council.roles import REVIEW_DIMENSIONS, ROLE_PERSPECTIVES, ROLE_PROMPTS, get_dimension_checks
 
 logger = logging.getLogger(__name__)
 
@@ -127,6 +130,52 @@ Your job is to:
 
 Format as markdown with clear sections. Be decisive — the council trusts you to make the call."""
 
+    META_REVIEW_PROMPT = """You are a Meta-Reviewer evaluating the quality and completeness of a council discussion.
+
+## Discussion Topic
+{topic}
+
+## Participating Roles
+{roles}
+
+## Known Review Dimensions
+{dimensions}
+
+## Synthesis
+{synthesis}
+
+## Your Task
+Analyze the discussion for coverage gaps and blind spots. Answer these questions:
+
+1. **Covered Dimensions**: Which review dimensions were adequately covered by the participating roles?
+2. **Skipped Dimensions**: Which dimensions were intentionally not covered? Why?
+3. **Unintentional Gaps**: Which dimensions may have been unintentionally omitted?
+4. **Blind-Spot Signals**: Are there any signals of uncovered dimensions?
+   - contradiction: synthesis contradicts actual experience
+   - recurrence: same issue appears across multiple reviews
+   - homogeneity: all experts agree without dissent (perspective monoculture)
+   - time_anomaly: discussion took abnormally long (context organization issues)
+   - regression: previously fixed issues reappeared (symptom vs root cause)
+   - execution_gap: the discussion focused on strategy/design/quality but nobody asked "who ensures this actually gets executed?" — signals missing execution_reliability dimension
+5. **Gut Feelings**: Are there conclusions that "feel wrong but you can't articulate why"?
+6. **Next Review Suggestions**: What dimensions or roles should be added for future reviews of similar topics?
+
+### Dimension-Specific Blind Spot Check
+For EACH dimension listed above that was NOT covered by any role, ask:
+- Is this gap intentional (the topic doesn't involve this concern)?
+- Or is this gap unintentional (the topic DOES involve this concern but nobody raised it)?
+When a gap is unintentional, flag it with the appropriate signal type and severity.
+
+Respond with ONLY a JSON object:
+{{
+  "covered_dimensions": [{{"name": "...", "display_name": "...", "status": "covered", "covered_by": ["Role1"]}}],
+  "skipped_dimensions": [{{"name": "...", "display_name": "...", "status": "skipped", "skip_reason": "..."}}],
+  "unintentional_gaps": ["..."],
+  "blind_spot_signals": [{{"signal_type": "...", "description": "...", "severity": "high|medium|low", "related_dimension": "..."}}],
+  "gut_feelings": ["..."],
+  "next_review_suggestions": ["..."]
+}}"""
+
     def __init__(
         self,
         proxy_url: str = "http://127.0.0.1:15721",
@@ -147,6 +196,8 @@ Format as markdown with clear sections. Be decisive — the council trusts you t
         self.api_key = _normalize_api_key(api_key)
         self.client = AsyncAnthropic(api_key=self.api_key, base_url=proxy_url)
         self.model_overrides = model_overrides or {}
+        # Meta-review: enabled by default, can be disabled via CLI --no-meta-review
+        self._meta_review_enabled: bool = True
         # Circuit breaker: protects against cascading failures when proxy is down
         self._circuit_breaker = _CircuitBreaker()
 
@@ -187,6 +238,13 @@ Format as markdown with clear sections. Be decisive — the council trusts you t
         model_id = resolve_model_id(tier, self.model_overrides)
         perspective = perspective or ROLE_PERSPECTIVES.get(role, "")
         base_prompt = ROLE_PROMPTS[role].format(perspective=perspective)
+
+        # Inject dimension check items from REVIEW_DIMENSIONS registry
+        dimension_checks = get_dimension_checks(role)
+        if dimension_checks:
+            # Insert before the last section (typically {perspective} is already
+            # resolved, so append after the existing framework items)
+            base_prompt = base_prompt.rstrip() + "\n\n" + dimension_checks
 
         # Inject memory context if available (L1: role memory)
         memory_block = self._build_memory_context(role)
@@ -512,6 +570,199 @@ Format as markdown with clear sections. Be decisive — the council trusts you t
         )
         return extract_response_text(response)
 
+    # ─── Meta-Review (Layer 1: self-check) ──────────────────────────────────────
+
+    async def _meta_review(self, session: DiscussionSession) -> MetaReview:
+        """Run meta-review self-check after synthesis.
+
+        Uses haiku tier to minimize cost. Falls back to a minimal MetaReview
+        on failure (non-blocking — meta-review is advisory, not critical).
+        """
+        # Build dimensions list for prompt
+        dim_lines: list[str] = []
+        for name, info in REVIEW_DIMENSIONS.items():
+            display = info.get("display_name", name)
+            desc = info.get("description", "")
+            roles_str = ", ".join(info.get("default_roles", []))
+            dim_lines.append(f"- {name} ({display}): {desc} [default roles: {roles_str}]")
+        dimensions_text = "\n".join(dim_lines)
+
+        members_text = ", ".join(m.role.value for m in session.members)
+
+        prompt = self.META_REVIEW_PROMPT.format(
+            topic=session.topic[:500],
+            roles=members_text,
+            dimensions=dimensions_text,
+            synthesis=session.synthesis[:2000],
+        )
+
+        haiku_model_id = resolve_model_id(ModelTier.HAIKU, self.model_overrides)
+
+        try:
+            response = await asyncio.wait_for(
+                self.client.messages.create(
+                    model=haiku_model_id,
+                    max_tokens=1024,
+                    messages=[{"role": "user", "content": prompt}],
+                ),
+                timeout=self.timeout,
+            )
+            text = extract_response_text(response)
+            data = extract_json(text)
+
+            # Parse covered dimensions
+            covered: list[DimensionCoverage] = []
+            for item in data.get("covered_dimensions", []):
+                covered.append(DimensionCoverage(
+                    name=item.get("name", "unknown"),
+                    display_name=item.get("display_name", item.get("name", "unknown")),
+                    status="covered",
+                    covered_by=item.get("covered_by", []),
+                ))
+
+            # Parse skipped dimensions
+            skipped: list[DimensionCoverage] = []
+            for item in data.get("skipped_dimensions", []):
+                skipped.append(DimensionCoverage(
+                    name=item.get("name", "unknown"),
+                    display_name=item.get("display_name", item.get("name", "unknown")),
+                    status="skipped",
+                    skip_reason=item.get("skip_reason", ""),
+                ))
+
+            # Add unintentionally omitted as "unknown" status
+            for gap in data.get("unintentional_gaps", []):
+                if isinstance(gap, str):
+                    skipped.append(DimensionCoverage(
+                        name=gap,
+                        display_name=gap,
+                        status="unknown",
+                    ))
+
+            # Build next suggestions
+            suggestions: list[str] = data.get("next_review_suggestions", [])
+
+            # Build gut feelings
+            gut_feelings: list[str] = data.get("gut_feelings", [])
+
+            return MetaReview(
+                covered_dimensions=covered,
+                skipped_dimensions=skipped,
+                unintentional_gaps=[g for g in data.get("unintentional_gaps", []) if isinstance(g, str)],
+                next_review_suggestions=suggestions,
+                gut_feelings=gut_feelings,
+                raw_response=text,
+            )
+
+        except Exception as exc:
+            logger.warning("Meta-review failed (non-blocking): %s", exc)
+            return MetaReview(
+                next_review_suggestions=["Meta-review self-check failed — manual review recommended"],
+                raw_response=str(exc),
+            )
+
+    # ─── Blind-Spot Signal Detection (Layer 2: intra-session) ───────────────────
+
+    def _detect_signals_intra_session(self, session: DiscussionSession) -> list[BlindSpotSignal]:
+        """Detect blind-spot signals within a single session.
+
+        Checks for patterns that indicate uncovered dimensions:
+        - Multiple unknown-status dimensions (unintentional gaps)
+        - Homogeneous opinions (no dissent → possible groupthink)
+        - Synthesis contradicting a specific role's rejection
+        """
+        signals: list[BlindSpotSignal] = []
+        mr = session.meta_review
+        if mr is None:
+            return signals
+
+        # Signal: multiple unknown-status dimensions
+        unknown_dims = [d for d in mr.skipped_dimensions if d.status == "unknown"]
+        if len(unknown_dims) >= 2:
+            dim_names = ", ".join(d.display_name or d.name for d in unknown_dims[:5])
+            signals.append(BlindSpotSignal(
+                signal_type="recurrence",
+                description=f"Multiple dimensions may be unintentionally omitted: {dim_names}",
+                severity="high",
+                related_dimension=unknown_dims[0].name,
+            ))
+
+        # Signal: homogeneous opinions (no dissent)
+        if session.rounds:
+            last_round = session.rounds[-1]
+            has_dissent = False
+            for member in session.members:
+                response = last_round.responses.get(member.id, "").lower()
+                if any(w in response for w in ["disagree", "reject", "flawed", "concern", "risk", "oppose"]):
+                    has_dissent = True
+                    break
+            if not has_dissent and len(session.members) >= 3:
+                signals.append(BlindSpotSignal(
+                    signal_type="homogeneity",
+                    description="No dissent detected — all experts agreed, which may indicate perspective monoculture",
+                    severity="medium",
+                ))
+
+        # Signal: synthesis contradicts a specific role's rejection
+        if session.synthesis and session.rounds:
+            last_round = session.rounds[-1]
+            for member in session.members:
+                response = last_round.responses.get(member.id, "")
+                if response and any(w in response.lower() for w in ["reject", "do not", "should not", "oppose"]):
+                    if any(w in session.synthesis.lower() for w in ["recommend", "proceed", "approve", "adopt"]):
+                        signals.append(BlindSpotSignal(
+                            signal_type="contradiction",
+                            description=f"Synthesis recommends proceeding despite {member.role.value}'s rejection",
+                            severity="medium",
+                        ))
+                        break  # One signal is enough
+
+        # Signal: execution gap — discussion focused on strategy/design but
+        # nobody asked about execution reliability (who ensures it actually runs).
+        # Only triggers for topics that explicitly mention scheduled/automated
+        # recurring tasks — NOT for one-off operations like "run the migration".
+        if session.synthesis and session.rounds:
+            topic_lower = session.topic.lower()
+            # Narrow keywords: only topics about recurring/scheduled automation
+            execution_keywords = [
+                "cron", "scheduled task", "scheduled job", "recurring task",
+                "automated pipeline", "automation chain", "定时任务", "计划任务",
+            ]
+            topic_mentions_execution = any(kw in topic_lower for kw in execution_keywords)
+
+            # Check if any role raised execution reliability concerns
+            execution_concern_keywords = [
+                "idempoten", "missed run", "silent fail", "silent cascade",
+                "who ensures", "who monitors", "failure detection",
+                "execution reliability", "replay", "补跑", "漏跑", "幂等",
+            ]
+            execution_concern_raised = False
+            for round_data in session.rounds:
+                for member_id, response in round_data.responses.items():
+                    if response:
+                        response_lower = response.lower()
+                        if any(kw in response_lower for kw in execution_concern_keywords):
+                            execution_concern_raised = True
+                            break
+                if execution_concern_raised:
+                    break
+
+            # Also check if execution_reliability dimension was covered in meta-review
+            execution_dim_covered = any(
+                d.name == "execution_reliability" and d.status == "covered"
+                for d in mr.covered_dimensions
+            )
+
+            if topic_mentions_execution and not execution_concern_raised and not execution_dim_covered:
+                signals.append(BlindSpotSignal(
+                    signal_type="execution_gap",
+                    description="Topic involves scheduled/recurring automation but no role raised execution reliability concerns (idempotency, replayability, failure detection)",
+                    severity="high",
+                    related_dimension="execution_reliability",
+                ))
+
+        return signals
+
     async def discuss(
         self,
         session: DiscussionSession,
@@ -544,6 +795,17 @@ Format as markdown with clear sections. Be decisive — the council trusts you t
 
         _report("synthesizing", "Synthesizing final recommendation...")
         session.synthesis = await self._synthesize(session)
+
+        # Meta-review self-check (Layer 1): evaluate coverage completeness
+        if self._meta_review_enabled and session.synthesis:
+            _report("meta_review", "Running meta-review self-check...")
+            session.meta_review = await self._meta_review(session)
+            # Layer 2: intra-session blind-spot signal detection
+            if session.meta_review is not None:
+                signals = self._detect_signals_intra_session(session)
+                session.meta_review.blind_spot_signals = signals
+            _report("meta_review_done", "Meta-review complete")
+
         _report("done", "Complete")
 
         # L1: Auto-record experiences for each member's last round response
