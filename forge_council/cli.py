@@ -793,12 +793,15 @@ def cli(ctx: click.Context):
               help="Run meta-review self-check after synthesis (default: enabled).")
 @click.option("--meta-review-json", default=None,
               help="JSON meta-review data to persist (used with --persist-only).")
+@click.option("--no-health-check", "no_health_check", is_flag=True,
+              help="Skip the fail-fast proxy health probe before the discussion "
+                   "(useful when the proxy is known to be briefly flaky).")
 def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | None,
             output: str | None, as_json: bool, quiet: bool, context_text: str | None,
             project_path: str | None, exclude_dirs: tuple[str, ...], triggered_by: str | None, auto_calibrate: bool, auto_evolve: bool,
             data_dir: str | None, council_type: str | None, session_mode: str | None,
             persist_only: bool, synthesis_text: str | None, member_responses_json: str | None,
-            meta_review: bool, meta_review_json: str | None):
+            meta_review: bool, meta_review_json: str | None, no_health_check: bool):
     """Run a council discussion on TOPIC."""
     if len(topic) > 2000:
         console.print("[red]Topic too long (max 2000 characters).[/red]")
@@ -958,6 +961,21 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
 
     engine, memory = _make_engine(data_dir)
     engine._meta_review_enabled = meta_review
+
+    # Fail-fast: probe the proxy before committing to a full discussion.
+    # A dead proxy would otherwise burn through members × rounds × retries
+    # of timeout before failing.  Disable with --no-health-check.
+    if not no_health_check and asyncio.iscoroutinefunction(
+        getattr(engine, "check_health", None)
+    ):
+        if not asyncio.run(engine.check_health()):
+            console.print("[red]Proxy health check failed — the model proxy at "
+                          f"{engine.proxy_url} is unreachable.[/red]")
+            console.print("[yellow]Check that cc-switch / the proxy is running, then retry. "
+                          "Use --no-health-check to bypass this probe if the proxy is only "
+                          "briefly flaky.[/yellow]")
+            sys.exit(1)
+
     session = engine.build_session(topic, parsed_roles, default_tier=ModelTier(tier), auto_roster=auto_roster)
     session.mode = effective_mode
     # effective_roles is always list[AgentRole] — when parsed_roles is empty

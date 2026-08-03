@@ -21,6 +21,15 @@ async def _failing_create(**kwargs):
     raise ConnectionError("proxy down")
 
 
+async def _ok_create(**kwargs):
+    """Simulate a healthy proxy: returns a minimal parseable response."""
+    block = MagicMock()
+    block.text = "ok"
+    response = MagicMock()
+    response.content = [block]
+    return response
+
+
 def _failing_engine() -> CouncilEngine:
     engine = CouncilEngine()
     engine.client = MagicMock()
@@ -93,3 +102,31 @@ class TestCallSeam:
         # Once open, even a member call is refused without hitting the client.
         with pytest.raises(ConnectionError):
             await engine._call_model(session.members[0], "prompt")
+
+
+class TestHealthCheck:
+    """check_health fails fast on a dead proxy and feeds the circuit breaker."""
+
+    @pytest.mark.asyncio
+    async def test_healthy_proxy_returns_true(self) -> None:
+        engine = CouncilEngine()
+        engine.client = MagicMock()
+        engine.client.messages.create = _ok_create
+        engine._circuit_breaker.record_failure()  # pre-seed one failure
+        assert await engine.check_health() is True
+        assert engine._circuit_breaker.failures == 0  # success reset it
+
+    @pytest.mark.asyncio
+    async def test_dead_proxy_returns_false_and_records_failure(self) -> None:
+        engine = _failing_engine()
+        assert await engine.check_health() is False
+        assert engine._circuit_breaker.failures >= 1
+
+    @pytest.mark.asyncio
+    async def test_open_breaker_fails_fast_without_probe(self) -> None:
+        engine = _failing_engine()
+        for _ in range(5):
+            assert await engine.check_health() is False
+        assert engine._circuit_breaker.state == "open"
+        # Breaker open → no probe; must not raise, just returns False.
+        assert await engine.check_health() is False

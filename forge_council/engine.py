@@ -393,6 +393,41 @@ Respond with ONLY a JSON object:
 
         raise last_error or RuntimeError("Model call failed with no error recorded")
 
+    async def check_health(self) -> bool:
+        """Probe the proxy with a minimal request so a dead proxy fails fast.
+
+        Runs a single haiku-tier call with ``max_tokens=1`` and a short
+        timeout, recording the result on the circuit breaker.  Returns False
+        when the proxy is unreachable, so callers can abort a discussion
+        before burning through N members × rounds × retries of timeout.
+
+        Deliberately does NOT route through ``_call_with_reliability``: a
+        health probe that retries defeats the purpose of fail-fast.  It still
+        feeds the same circuit breaker, so a dead proxy trips it immediately.
+        """
+        if not self._circuit_breaker.allow_request():
+            # Breaker already open — proxy known to be down; no probe needed.
+            return False
+
+        haiku_model_id = resolve_model_id(ModelTier.HAIKU, self.model_overrides)
+        probe_timeout = min(self.timeout, 15)
+        try:
+            response = await asyncio.wait_for(
+                self.client.messages.create(
+                    model=haiku_model_id,
+                    max_tokens=1,
+                    messages=[{"role": "user", "content": "ping"}],
+                ),
+                timeout=probe_timeout,
+            )
+            extract_response_text(response)  # ensure the response is parseable
+            self._circuit_breaker.record_success()
+            return True
+        except Exception as exc:
+            logger.warning("Health check failed: %s", exc)
+            self._circuit_breaker.record_failure()
+            return False
+
     # ─── Transcript summarization ─────────────────────────────────────────────
 
     _SUMMARY_PROMPT = (

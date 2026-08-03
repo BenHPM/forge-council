@@ -475,7 +475,7 @@ class TestDiscussAutomation:
                     with patch("forge_council.cli.calibrate_session",
                                new_callable=AsyncMock, side_effect=mock_cal):
                         result = runner.invoke(cli, [
-                            "discuss", "K8s topic", "--auto-calibrate"
+                            "discuss", "K8s topic", "--auto-calibrate", "--no-health-check"
                         ])
 
         assert result.exit_code == 0
@@ -490,7 +490,7 @@ class TestDiscussAutomation:
             with patch("forge_council.cli._run_discuss_with_progress", return_value=(session, True)):
                 with patch("forge_council.cli._get_store", return_value=store):
                     with patch("forge_council.cli.calibrate_session") as mock_cal:
-                        result = runner.invoke(cli, ["discuss", "K8s topic"])
+                        result = runner.invoke(cli, ["discuss", "K8s topic", "--no-health-check"])
 
         assert result.exit_code == 0
         mock_cal.assert_not_called()
@@ -533,7 +533,8 @@ class TestDiscussAutomation:
                                                   return_value={"applied": ["x"], "skipped": []}) as mock_apply:
                                     result = runner.invoke(cli, [
                                         "discuss", "K8s topic",
-                                        "--auto-calibrate", "--auto-evolve"
+                                        "--auto-calibrate", "--auto-evolve",
+                                        "--no-health-check"
                                     ])
 
                                     mock_apply.assert_called_once()
