@@ -195,3 +195,59 @@ def test_auto_roster_session_has_valid_effective_roles() -> None:
             f"member.role is {type(member.role)!r}, expected AgentRole"
         )
         assert member.role.value, "empty role value"
+
+
+# ─── Dimension activity (review Action Item 5) ───────────────────────────────
+
+def test_dimensions_activity_flags_zero_hit_and_often_skipped(tmp_path: Path) -> None:
+    """--activity must show every registry dimension, flag zero-hit ones as
+    deprecated-eligible, and flag ≥50%-skipped ones as often-skipped."""
+    from forge_council.models import DimensionCoverage, DiscussionSession, MetaReview
+    from forge_council.store import DiscussionStore
+
+    store = DiscussionStore(db_path=tmp_path / "data" / "forge_council.db")
+
+    def _session_with(covered: list[tuple[str, str]], skipped: list[tuple[str, str]]) -> None:
+        s = DiscussionSession(topic="activity", members=[], mode="standard")
+        s.meta_review = MetaReview(
+            covered_dimensions=[
+                DimensionCoverage(name=n, display_name=d, status="covered") for n, d in covered
+            ],
+            skipped_dimensions=[
+                DimensionCoverage(name=n, display_name=d, status="skipped", skip_reason="scope")
+                for n, d in skipped
+            ],
+        )
+        store.save(s)
+
+    # Session A: security covered once. Session B: knowledge_management covered
+    # once AND skipped once → 50% skipped. documentation only ever skipped.
+    _session_with([("security", "安全")], [("documentation", "文档")])
+    _session_with([("knowledge_management", "知识管理")], [("knowledge_management", "知识管理"), ("documentation", "文档")])
+
+    runner = CliRunner()
+    result = runner.invoke(
+        cli_module.cli,
+        ["dimensions", "--activity", "--data-dir", str(tmp_path / "data")],
+    )
+    assert result.exit_code == 0, result.output
+    # Registry-backed: security (hit) and documentation (zero-hit) both visible.
+    assert "security" in result.output
+    assert "documentation" in result.output
+    assert "deprecated-eligible" in result.output       # documentation + all untouched dims
+    assert "often-skipped" in result.output             # knowledge_management 1/2 skipped
+    assert "50%" in result.output                       # security & knowledge_management 1/2 hits
+
+
+def test_dimensions_activity_json_empty_data(tmp_path: Path) -> None:
+    """--activity --json on a fresh data dir must return the seeded registry, not crash."""
+    runner = CliRunner()
+    result = runner.invoke(
+        cli_module.cli,
+        ["dimensions", "--activity", "--json", "--data-dir", str(tmp_path / "fresh")],
+    )
+    assert result.exit_code == 0, result.output
+    import json as _json
+    payload = _json.loads(result.output)
+    assert "security" in payload
+    assert payload["security"]["covered"] == 0

@@ -1453,10 +1453,14 @@ def project_cmd():
 @cli.command(name="dimensions")
 @click.option("--history", is_flag=True, help="Show dimension coverage history across recent sessions.")
 @click.option("--signals", is_flag=True, help="Show blind-spot signal history.")
+@click.option("--activity", is_flag=True,
+              help="Show per-dimension hit-rate across all sessions; zero-hit "
+                   "dimensions are marked deprecated-eligible (review: prune the "
+                   "registry instead of letting it grow unchecked).")
 @click.option("--data-dir", "data_dir", type=click.Path(file_okay=False, dir_okay=True),
               help="Data directory override.")
 @click.option("--json", "as_json", is_flag=True, help="Output as JSON.")
-def dimensions(history: bool, signals: bool, data_dir: str | None, as_json: bool):
+def dimensions(history: bool, signals: bool, activity: bool, data_dir: str | None, as_json: bool):
     """List known review dimensions and their coverage status."""
     from forge_council.roles import REVIEW_DIMENSIONS
 
@@ -1484,6 +1488,58 @@ def dimensions(history: bool, signals: bool, data_dir: str | None, as_json: bool
             console.print(table)
         else:
             console.print("[dim]No blind-spot signals detected yet.[/dim]")
+        return
+
+    if activity:
+        store = _get_store(data_dir)
+        meta_reviews = store.load_meta_reviews(limit=200)
+        total = len(meta_reviews)
+
+        # Seed stats with the full registry so zero-hit dimensions are visible
+        # (history mode only shows dimensions that actually appeared).
+        stats: dict[str, dict[str, Any]] = {}
+        for dim_key, dim_data in REVIEW_DIMENSIONS.items():
+            stats[dim_key] = {
+                "display_name": dim_data.get("display_name", dim_key),
+                "covered": 0,
+                "skipped": 0,
+                "unknown": 0,
+            }
+
+        for mr_data in meta_reviews:
+            for d in json.loads(mr_data.get("covered_dimensions", "[]")):
+                name = d.get("name")
+                if name in stats:
+                    stats[name]["covered"] += 1
+            for d in json.loads(mr_data.get("skipped_dimensions", "[]")):
+                name = d.get("name")
+                if name in stats:
+                    status = d.get("status", "skipped")
+                    stats[name][status] += 1
+
+        if as_json:
+            console.print(json.dumps(stats, indent=2, ensure_ascii=False))
+            return
+        if total == 0:
+            console.print("[dim]No meta-review data yet — activity will appear once discussions run.[/dim]")
+            return
+
+        table = Table(title=f"Dimension Activity ({total} sessions)")
+        table.add_column("Dimension", style="cyan")
+        table.add_column("Covered", style="green", justify="right")
+        table.add_column("Skipped", style="yellow", justify="right")
+        table.add_column("Hit rate", style="white", justify="right")
+        table.add_column("Signal", style="magenta")
+        for name, s in sorted(stats.items(), key=lambda kv: -kv[1]["covered"]):
+            rate = f"{s['covered'] / total:.0%}"
+            signal = ""
+            if s["covered"] == 0:
+                signal = "[red]deprecated-eligible[/red]"
+            elif s["skipped"] / total >= 0.5:
+                signal = "[yellow]often-skipped[/yellow]"
+            table.add_row(f"{s['display_name']} ({name})", str(s["covered"]),
+                          str(s["skipped"]), rate, signal)
+        console.print(table)
         return
 
     if history:
