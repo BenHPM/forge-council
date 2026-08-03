@@ -140,6 +140,21 @@ without asking.
 | `--triggered-by` | skill | none | Internal: emit machine-readable marker on stderr |
 | `--context` | text | none | Additional context (code, project info) to inject into the discussion |
 | `--project` | path | none | Project path to auto-collect code context from. CLI reads key files and injects them. |
+| `--discussion-timeout` | int (seconds) | skill: 1800, else unbounded | Whole-discussion deadline. On expiry the discussion stops cleanly, synthesizes from completed rounds, and is marked PARTIAL — never killed externally. `0` = unbounded |
+| `--max-words` | int | none | Protocol-level output budget: each expert keeps responses within N words. Bounds review scope |
+
+## Boundedness (automatic for skill invocations)
+
+Skill-triggered discussions are **architecturally bounded by default**: the CLI
+applies a 30-minute whole-discussion deadline (`--discussion-timeout 1800`)
+whenever `--triggered-by skill` is passed and no timeout is given. This replaces
+the old external kill with a clean architectural guarantee — if a review runs
+long, the engine stops on the deadline, synthesizes from the rounds that
+completed, and marks the session `partial` instead of failing hard.
+
+- To extend/override: pass `--discussion-timeout <seconds>`.
+- To explicitly allow unbounded: pass `--discussion-timeout 0`.
+- To cap each expert's output: add `--max-words 400` (opt-in; quality-preserving default is no cap).
 
 ## Context Collection (MANDATORY — Step 0)
 
@@ -289,6 +304,17 @@ forge-council calibrate --session-id <discussion-id>
 
 This asks each expert to self-assess how their position related to the final recommendation. Results are stored automatically.
 
+The growth loop is only as honest as its data — fitting noise fits noise. To
+enforce a floor on accumulated discussions before calibrating (the growth DB is
+shared across projects):
+
+```bash
+forge-council calibrate --session-id <discussion-id> --min-sessions 10
+```
+
+With `--min-sessions`, calibration refuses (exit 1) until experiences span at
+least N distinct discussions. Default is 0 (no gate, legacy behavior).
+
 ### Evolve (L3)
 
 After accumulating enough calibrations for a role (default: 5), analyze their blind spots:
@@ -298,6 +324,16 @@ forge-council evolve --role SystemArchitect
 ```
 
 This produces a report of blind spots, bias patterns, and suggested prompt improvements.
+
+Same honesty floor applies — a few calibrations spread over 1-2 sessions still
+encodes noise, so gate on discussion count too:
+
+```bash
+forge-council evolve --role SystemArchitect --min-sessions 10
+```
+
+Use `--dry-run` to preview changes before applying, and `--apply` to write them
+back to the project's own role definitions.
 
 ### Project data isolation
 
@@ -351,4 +387,15 @@ or on failure:
 ```
 FORGE_COUNCIL_DONE=failed all_members_failed
 ```
+or when the discussion degraded but still produced a usable result:
+```
+FORGE_COUNCIL_DONE=partial
+```
 This lets calling integrations (relay, skill) know the discussion ended. Do not treat the absence of this marker as an ongoing task — if you've already received the output, the discussion is done.
+
+**Handling `partial`**: a partial marker means some members/rounds failed or the
+discussion deadline was hit, but synthesis still ran. Treat it as a usable result
+with a caveat — present the synthesis, and if the review's goal (e.g. a security
+audit) demands full expert coverage, retry the discussion (optionally with
+`--discussion-timeout 0` for a slow-but-complete run) rather than silently
+accepting the gaps.
