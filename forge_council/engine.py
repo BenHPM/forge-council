@@ -7,8 +7,7 @@ import logging
 import time
 from typing import Any
 
-from anthropic import AsyncAnthropic
-from anthropic.types import RateLimitError  # type: ignore[attr-defined]
+from anthropic import AsyncAnthropic, RateLimitError
 
 from forge_council.config import _normalize_api_key
 from forge_council.json_utils import extract_json, extract_response_text
@@ -309,9 +308,30 @@ Respond with ONLY a JSON object:
         max_tokens: int = 4096,
         model_override: str | None = None,
     ) -> str:
-        """Call a single model with retry, circuit breaker, and timeout handling."""
-        last_error: Exception | None = None
+        """Call a single model through the shared reliability seam."""
         model_id = model_override or member.model.model_id
+        return await self._call_with_reliability(
+            model_id,
+            messages=[{"role": "user", "content": prompt}],
+            system=member.system_prompt,
+            max_tokens=max_tokens,
+        )
+
+    async def _call_with_reliability(
+        self,
+        model_id: str,
+        messages: list[dict],
+        system: str | None = None,
+        max_tokens: int = 4096,
+    ) -> str:
+        """Call a model through the full reliability stack.
+
+        Shared seam for every model call (member responses, synthesis,
+        meta-review, summarization) so timeout, retry, backoff, rate-limit
+        handling, and the circuit breaker apply uniformly — no call path
+        bypasses the breaker.
+        """
+        last_error: Exception | None = None
 
         for attempt in range(1, self.max_retries + 2):
             # ── Circuit breaker check ───────────────────────────────────────────
@@ -320,7 +340,7 @@ Respond with ONLY a JSON object:
                     f"Circuit breaker OPEN — proxy may be down. "
                     f"Will retry after {self._circuit_breaker.cooldown}s cooldown."
                 )
-                logger.error("[%s] circuit breaker open", member.role.value)
+                logger.error("[%s] circuit breaker open", model_id)
                 break
 
             try:
@@ -328,8 +348,8 @@ Respond with ONLY a JSON object:
                     self.client.messages.create(
                         model=model_id,
                         max_tokens=max_tokens,
-                        system=member.system_prompt,
-                        messages=[{"role": "user", "content": prompt}],
+                        system=system,
+                        messages=messages,
                     ),
                     timeout=self.timeout,
                 )
@@ -340,14 +360,14 @@ Respond with ONLY a JSON object:
                 last_error = TimeoutError(
                     f"Model call timed out after {self.timeout}s (attempt {attempt}/{self.max_retries + 1})"
                 )
-                logger.warning("[%s] timeout on attempt %d", member.role.value, attempt)
+                logger.warning("[%s] timeout on attempt %d", model_id, attempt)
                 self._circuit_breaker.record_failure()
 
             except RateLimitError:
                 last_error = RateLimitError(
                     f"Rate limited (429) on attempt {attempt} — backing off"
                 )
-                logger.warning("[%s] rate limited on attempt %d", member.role.value, attempt)
+                logger.warning("[%s] rate limited on attempt %d", model_id, attempt)
                 # Rate limit: extended backoff, but don't count as hard failure for circuit breaker
                 if attempt <= self.max_retries:
                     await asyncio.sleep(self.retry_delay * (4 ** (attempt - 1)))
@@ -356,14 +376,14 @@ Respond with ONLY a JSON object:
             except (ConnectionError, OSError) as exc:
                 last_error = exc
                 logger.warning(
-                    "[%s] connection error on attempt %d: %s", member.role.value, attempt, exc
+                    "[%s] connection error on attempt %d: %s", model_id, attempt, exc
                 )
                 self._circuit_breaker.record_failure()
 
             except Exception as exc:
                 last_error = exc
                 logger.warning(
-                    "[%s] non-retryable error on attempt %d: %s", member.role.value, attempt, exc
+                    "[%s] non-retryable error on attempt %d: %s", model_id, attempt, exc
                 )
                 # Non-retryable (4xx auth, etc.) — break immediately
                 break
@@ -405,15 +425,12 @@ Respond with ONLY a JSON object:
 
             try:
                 prompt = self._SUMMARY_PROMPT.format(response=response)
-                result = await asyncio.wait_for(
-                    self.client.messages.create(
-                        model=haiku_model_id,
-                        max_tokens=self._SUMMARY_MAX_TOKENS,
-                        messages=[{"role": "user", "content": prompt}],
-                    ),
-                    timeout=self.timeout,
+                summary_text = await self._call_with_reliability(
+                    haiku_model_id,
+                    messages=[{"role": "user", "content": prompt}],
+                    max_tokens=self._SUMMARY_MAX_TOKENS,
                 )
-                summary_text = extract_response_text(result).strip()
+                summary_text = summary_text.strip()
                 if not summary_text:
                     raise ValueError("Empty summary returned")
                 summaries.append(f"[{role_label}]: {summary_text}")
@@ -561,16 +578,12 @@ Respond with ONLY a JSON object:
         else:
             synthesizer_tier = SYNTHESIZER_TIER
         synthesizer_model_id = resolve_model_id(synthesizer_tier, self.model_overrides)
-        response = await asyncio.wait_for(
-            self.client.messages.create(
-                model=synthesizer_model_id,
-                max_tokens=8192,
-                system=self.SYNTHESIZER_PROMPT,
-                messages=[{"role": "user", "content": synthesis_prompt}],
-            ),
-            timeout=self.timeout,
+        return await self._call_with_reliability(
+            synthesizer_model_id,
+            messages=[{"role": "user", "content": synthesis_prompt}],
+            system=self.SYNTHESIZER_PROMPT,
+            max_tokens=8192,
         )
-        return extract_response_text(response)
 
     # ─── Meta-Review (Layer 1: self-check) ──────────────────────────────────────
 
@@ -601,15 +614,11 @@ Respond with ONLY a JSON object:
         haiku_model_id = resolve_model_id(ModelTier.HAIKU, self.model_overrides)
 
         try:
-            response = await asyncio.wait_for(
-                self.client.messages.create(
-                    model=haiku_model_id,
-                    max_tokens=1024,
-                    messages=[{"role": "user", "content": prompt}],
-                ),
-                timeout=self.timeout,
+            text = await self._call_with_reliability(
+                haiku_model_id,
+                messages=[{"role": "user", "content": prompt}],
+                max_tokens=1024,
             )
-            text = extract_response_text(response)
             data = extract_json(text)
 
             # Parse covered dimensions
