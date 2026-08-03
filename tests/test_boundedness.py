@@ -165,6 +165,48 @@ class TestSessionCompletion:
         assert session.partial_reasons
 
 
+class TestL1FailLoud:
+    """L1 experience recording failure must surface, not silently starve L2/L3."""
+
+    @pytest.mark.asyncio
+    async def test_l1_recording_failure_marks_partial_and_preserves_result(self) -> None:
+        """A growth-DB write failure during L1 marks the session partial with a
+        specific reason (loud + persisted) instead of crashing the discussion or
+        swallowing the failure."""
+        engine = _engine()
+        engine.client.messages.create = _ok_create
+        engine._synthesize = AsyncMock(return_value="synthesis")
+        engine._meta_review = AsyncMock(return_value=None)
+        memory = MagicMock()
+        memory.record.side_effect = RuntimeError("growth DB locked")
+        engine.memory = memory
+        session = _session(engine, [AgentRole.ARCHITECT, AgentRole.SECURITY])
+        await engine.discuss(session, rounds=2)
+        # Loud: the session carries the exact reason (persisted downstream).
+        assert session.completion == "partial"
+        assert any("L1" in r and "recording" in r for r in session.partial_reasons)
+        # Not silent: record was actually attempted.
+        memory.record.assert_called()
+        # The completed discussion is preserved despite the L1 failure.
+        assert session.synthesis == "synthesis"
+        assert len(session.rounds) == 2
+
+    @pytest.mark.asyncio
+    async def test_l1_success_stays_complete(self) -> None:
+        """With a healthy memory, a clean discussion stays 'complete'."""
+        engine = _engine()
+        engine.client.messages.create = _ok_create
+        engine._synthesize = AsyncMock(return_value="synthesis")
+        engine._meta_review = AsyncMock(return_value=None)
+        memory = MagicMock()
+        memory.record.return_value = "exp-id"
+        engine.memory = memory
+        session = _session(engine, [AgentRole.ARCHITECT])
+        await engine.discuss(session, rounds=1)
+        assert session.completion == "complete"
+        assert session.partial_reasons == []
+
+
 class TestDiscussionDeadline:
     """discussion_timeout stops cleanly and synthesizes from completed rounds."""
 

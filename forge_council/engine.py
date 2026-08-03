@@ -1014,9 +1014,20 @@ Respond with ONLY a JSON object:
 
         _report("done", "Complete")
 
-        # L1: Auto-record experiences for each member's last round response
+        # L1: Auto-record experiences for each member's last round response.
+        # This is the foundation of the L2/L3 growth loop, so a recording
+        # failure must never be silent — but it also must not masquerade as a
+        # discussion failure.  Mark the session partial with the exact reason
+        # (persisted + shown + logged) and keep the completed discussion.
         if self.memory is not None and session.rounds:
-            self._record_experiences(session)
+            try:
+                self._record_experiences(session)
+            except Exception as exc:  # noqa: BLE001 — surface loudly, don't swallow
+                reason = f"L1 experience recording failed: {exc}"
+                logger.warning("Session %s: %s", session.id, reason)
+                if session.completion == "complete":
+                    session.completion = "partial"
+                session.partial_reasons.append(reason)
 
         return session
 
