@@ -195,6 +195,13 @@ _PROJECT_SOURCE_DIRS = frozenset({
     "src", "lib", "app", "pkg", "core", "internal",
 })
 
+# Skill-initiated discussions (--triggered-by skill) get this whole-discussion
+# deadline by default.  It replaces the old 30-minute *operational* timeout
+# with an *architectural* one: on expiry the engine stops cleanly, synthesizes
+# from the rounds that completed, and marks the session partial — it is never
+# killed externally.  Explicit --discussion-timeout 0 opts back into unbounded.
+SKILL_DISCUSSION_TIMEOUT = 1800  # seconds (30 min)
+
 
 def _parse_git_submodules(root: Path) -> set[str]:
     """Parse .gitmodules to extract submodule directory names.
@@ -970,7 +977,12 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
     engine, memory = _make_engine(data_dir)
     engine._meta_review_enabled = meta_review
     # Boundedness knobs — architectural constraints so a review is never
-    # unbounded and never relies on an external wall-clock kill.
+    # unbounded and never relies on an external wall-clock kill.  Skill
+    # integrations get a default whole-discussion deadline (the mechanism,
+    # not the convention: on expiry the discussion degrades to partial and
+    # synthesizes from completed rounds instead of being killed).
+    if discussion_timeout is None and triggered_by == "skill":
+        discussion_timeout = SKILL_DISCUSSION_TIMEOUT
     if discussion_timeout:
         engine.discussion_timeout = discussion_timeout
     if max_words:

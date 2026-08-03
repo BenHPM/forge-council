@@ -80,6 +80,57 @@ def test_partial_session_emits_partial_marker(tmp_path: Path, monkeypatch) -> No
     assert "FORGE_COUNCIL_DONE=partial" in result.stderr
 
 
+def _invoke_with_capture(monkeypatch, tmp_path, *extra_args):
+    """Run discuss and capture the engine's boundedness knobs seen by the runner."""
+    captured: dict = {}
+
+    def fake_run(engine, session, rounds, on_progress=None):
+        captured["discussion_timeout"] = engine.discussion_timeout
+        captured["response_budget_words"] = engine.response_budget_words
+        return session, True
+
+    monkeypatch.setattr(cli_module, "_run_discuss_with_progress", fake_run)
+    runner = CliRunner()
+    result = runner.invoke(cli_module.cli, [
+        "discuss", "bounded topic",
+        "--roles", "SystemArchitect",
+        "--rounds", "1",
+        "--no-health-check",
+        "--quiet",
+        "--data-dir", str(tmp_path / "data"),
+        *extra_args,
+    ])
+    assert result.exit_code == 0, result.output
+    return captured
+
+
+def test_skill_trigger_gets_default_discussion_deadline(tmp_path: Path, monkeypatch) -> None:
+    """Skill-initiated discussions are architecturally bounded by default."""
+    captured = _invoke_with_capture(monkeypatch, tmp_path, "--triggered-by", "skill")
+    assert captured["discussion_timeout"] == cli_module.SKILL_DISCUSSION_TIMEOUT
+
+
+def test_skill_trigger_explicit_timeout_overrides_default(tmp_path: Path, monkeypatch) -> None:
+    captured = _invoke_with_capture(
+        monkeypatch, tmp_path, "--triggered-by", "skill", "--discussion-timeout", "900",
+    )
+    assert captured["discussion_timeout"] == 900
+
+
+def test_skill_trigger_zero_timeout_opts_out_of_bounded(tmp_path: Path, monkeypatch) -> None:
+    """--discussion-timeout 0 explicitly requests unbounded."""
+    captured = _invoke_with_capture(
+        monkeypatch, tmp_path, "--triggered-by", "skill", "--discussion-timeout", "0",
+    )
+    assert captured["discussion_timeout"] is None
+
+
+def test_non_skill_trigger_stays_unbounded_by_default(tmp_path: Path, monkeypatch) -> None:
+    """Only the skill path gets the default deadline; CLI users keep legacy behavior."""
+    captured = _invoke_with_capture(monkeypatch, tmp_path)
+    assert captured["discussion_timeout"] is None
+
+
 def test_dimensions_command_loads_registry(tmp_path: Path) -> None:
     """dimensions must load the REVIEW_DIMENSIONS registry from YAML."""
     runner = CliRunner()
