@@ -227,6 +227,24 @@ class RoleMemory:
 
         return _with_retry(_do_update)
 
+    def delete_session(self, session_id: str) -> int:
+        """Remove all experiences recorded for a session (orphan cleanup).
+
+        Used when a discussion's L1 experiences were recorded inside the engine
+        but the session never reached the store (e.g. the store save failed):
+        the experiences could never be calibrated, yet they would inflate
+        ``count_sessions`` / ``load_uncalibrated`` and poison the growth floor.
+        """
+        def _do_delete():
+            with sqlite3.connect(self.db_path) as conn:
+                cursor = conn.execute(
+                    "DELETE FROM experiences WHERE session_id = ?", (session_id,)
+                )
+                conn.commit()
+                return cursor.rowcount
+
+        return _with_retry(_do_delete)
+
     def stats(self) -> dict[str, Any]:
         """Get memory statistics (cross-project)."""
         with sqlite3.connect(self.db_path) as conn:

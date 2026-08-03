@@ -135,6 +135,26 @@ class TestRoleMemory:
         assert stats["uncalibrated"] == 1
         assert stats["by_role"]["SystemArchitect"] == 3
 
+    def test_delete_session_removes_only_that_session(self, tmp_path):
+        """delete_session removes a session's experiences without touching others."""
+        memory = RoleMemory(db_path=tmp_path / "memory.db")
+        memory.record(Experience(role=AgentRole.ARCHITECT, topic="T1", position="P1",
+                                 session_id="s1"))
+        memory.record(Experience(role=AgentRole.DEVELOPER, topic="T2", position="P2",
+                                 session_id="s1"))
+        memory.record(Experience(role=AgentRole.ARCHITECT, topic="T3", position="P3",
+                                 session_id="s2"))
+        removed = memory.delete_session("s1")
+        assert removed == 2
+        assert memory.count_sessions() == 1
+        remaining = memory.load_for_role(AgentRole.ARCHITECT)
+        assert len(remaining) == 1
+        assert remaining[0].session_id == "s2"
+
+    def test_delete_session_missing_is_noop(self, tmp_path):
+        memory = RoleMemory(db_path=tmp_path / "memory.db")
+        assert memory.delete_session("nonexistent") == 0
+
     def test_count_sessions_distinct(self, tmp_path):
         """count_sessions counts distinct discussions, not experiences."""
         memory = RoleMemory(db_path=tmp_path / "memory.db")

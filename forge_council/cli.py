@@ -862,6 +862,7 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
         session.synthesis = synthesis_text
 
         # Persist to store + memory (L1 experience recording)
+        save_error: Exception | None = None
         try:
             # If member responses were provided, synthesize a fake round so
             # _record_experiences() has data to work with.  Without this,
@@ -895,7 +896,19 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
 
             _get_store(data_dir).save(session)
         except Exception as e:
-            console.print(f"[yellow]Warning: failed to save session: {e}[/yellow]")
+            # Persistence is the whole point of persist-only: report it as a
+            # hard failure (never a green "persisted" marker), and skip L1 —
+            # recording experiences for a session the store can't find would
+            # feed the growth loop a session `calibrate --session-id` can never
+            # retrieve, silently breaking L2/L3.
+            save_error = e
+            console.print(f"[red]Failed to save session: {e}[/red]")
+
+        if save_error is not None:
+            console.print("[red]Session was not persisted — L1/L2/L3 are skipped for it.[/red]")
+            console.print("[dim]Check the store path is writable, then retry the persist.[/dim]")
+            print(f"FORGE_COUNCIL_DONE=failed persist_save_error", file=sys.stderr, flush=True)
+            sys.exit(1)
 
         # Record experiences for each role (L1) — works because we added
         # a fake round above when member-responses are available.
@@ -1066,13 +1079,28 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
     if effective_mode in ("checkpoint", "interactive") and success:
         print(f"FORGE_COUNCIL_MODE={effective_mode}", file=sys.stderr, flush=True)
 
+    # Persist the completed discussion. A save failure must be loud (never a
+    # silent yellow warning): the discussion ran and L1 experiences were already
+    # recorded inside the engine, but without the session in the store it is
+    # invisible to history and uncalibratable, so L2/L3 can't run for it.
+    save_failed = False
     try:
         _get_store(data_dir).save(session)
     except Exception as e:
-        console.print(f"[yellow]Warning: failed to save session: {e}[/yellow]")
+        save_failed = True
+        console.print(f"[red]Failed to save session: {e}[/red]")
+        console.print("[red]Session was not persisted — it won't appear in history, "
+                      "and L2/L3 are skipped for it.[/red]")
+        print(f"FORGE_COUNCIL_SAVE=failed", file=sys.stderr, flush=True)
+        try:
+            # Remove the orphaned L1 experiences so they don't inflate growth
+            # counts or block `calibrate --session-id` (which would say not found).
+            memory.delete_session(session.id)
+        except Exception:
+            pass
 
     # Cross-session blind-spot signal detection (Layer 2)
-    if meta_review and session.meta_review is not None:
+    if not save_failed and meta_review and session.meta_review is not None:
         _detect_cross_session_signals(session, _get_store(data_dir))
 
     if defaults.get("save_reports", True) and not output:
@@ -1091,11 +1119,12 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
         _print_results(session)
 
     # ── Auto-calibrate (L2) ──────────────────────────────────────────────────
-    if auto_calibrate:
-        _run_auto_calibrate(data_dir, session.id, as_json, min_sessions=min_sessions)
+    if not save_failed:
+        if auto_calibrate:
+            _run_auto_calibrate(data_dir, session.id, as_json, min_sessions=min_sessions)
 
-    if auto_evolve:
-        _run_auto_evolve(data_dir, as_json, dry_run=True, min_sessions=min_sessions)
+        if auto_evolve:
+            _run_auto_evolve(data_dir, as_json, dry_run=True, min_sessions=min_sessions)
 
 
 def _run_auto_calibrate(data_dir: str | None, session_id: str, as_json: bool = False,

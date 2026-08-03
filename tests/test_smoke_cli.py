@@ -251,3 +251,103 @@ def test_dimensions_activity_json_empty_data(tmp_path: Path) -> None:
     payload = _json.loads(result.output)
     assert "security" in payload
     assert payload["security"]["covered"] == 0
+
+
+# ─── Persist / save failure honesty (review finding F4) ───────────────────────
+
+def test_persist_only_save_failure_is_a_hard_failure(tmp_path, monkeypatch) -> None:
+    """persist-only must emit a failed marker + exit 1 when the save fails, not
+    claim FORGE_COUNCIL_DONE=persisted (which silently breaks L2/L3)."""
+    from unittest.mock import MagicMock
+
+    from forge_council.engine import CouncilEngine
+    from forge_council.memory import RoleMemory
+
+    memory = RoleMemory(db_path=tmp_path / "growth.db")
+    engine = CouncilEngine(memory=memory)
+    engine.client = MagicMock()  # not used in persist-only
+    monkeypatch.setattr(cli_module, "_make_engine", lambda data_dir=None: (engine, memory))
+
+    failing_store = MagicMock()
+    failing_store.save.side_effect = OSError("disk full")
+    monkeypatch.setattr(cli_module, "_get_store", lambda data_dir=None: failing_store)
+
+    runner = CliRunner()
+    result = runner.invoke(cli_module.cli, [
+        "discuss", "topic", "--persist-only", "--synthesis", "s",
+        "--roles", "SystemArchitect", "--quiet", "--data-dir", str(tmp_path / "data"),
+    ])
+    assert result.exit_code == 1, result.output
+    assert "persist_save_error" in result.stderr
+    assert "FORGE_COUNCIL_DONE=persisted" not in result.stderr
+    # L1 must not be recorded for a session that was never persisted.
+    assert memory.count_sessions() == 0
+
+
+def test_persist_only_save_success_keeps_marker(tmp_path, monkeypatch) -> None:
+    """A healthy persist-only save keeps the persisted marker and records L1."""
+    from unittest.mock import MagicMock
+
+    from forge_council.engine import CouncilEngine
+    from forge_council.memory import RoleMemory
+
+    memory = RoleMemory(db_path=tmp_path / "growth.db")
+    engine = CouncilEngine(memory=memory)
+    engine.client = MagicMock()
+    monkeypatch.setattr(cli_module, "_make_engine", lambda data_dir=None: (engine, memory))
+
+    # member-responses give _record_experiences a fake round to work from
+    from forge_council.store import DiscussionStore
+    store = DiscussionStore(db_path=tmp_path / "data" / "forge_council.db")
+    monkeypatch.setattr(cli_module, "_get_store", lambda data_dir=None: store)
+
+    runner = CliRunner()
+    result = runner.invoke(cli_module.cli, [
+        "discuss", "topic", "--persist-only", "--synthesis", "s",
+        "--roles", "SystemArchitect", "--quiet",
+        "--member-responses", '{"SystemArchitect": "approve the plan"}',
+        "--data-dir", str(tmp_path / "data"),
+    ])
+    assert result.exit_code == 0, result.output
+    assert "FORGE_COUNCIL_DONE=persisted" in result.stderr
+    assert memory.count_sessions() == 1  # L1 recorded via the fake round
+
+
+def test_discuss_save_failure_is_loud_and_cleans_orphans(tmp_path, monkeypatch) -> None:
+    """A normal discussion whose store save fails must surface FORGE_COUNCIL_SAVE=failed,
+    skip L2/L3, and remove the orphaned L1 experiences so growth counts stay honest."""
+    from unittest.mock import MagicMock
+
+    from forge_council.engine import CouncilEngine
+    from forge_council.memory import RoleMemory
+    from forge_council.models import AgentRole, DiscussionRound, Experience
+
+    memory = RoleMemory(db_path=tmp_path / "growth.db")
+    engine = CouncilEngine(memory=memory)
+    engine.client = MagicMock()
+    # A "completed" session, as if the discussion ran and L1 already recorded.
+    session = engine.build_session("t", [AgentRole.ARCHITECT])
+    session.rounds = [DiscussionRound(round_number=1, responses={}, errors={})]
+    session.synthesis = "done"
+    memory.record(Experience(role=AgentRole.ARCHITECT, topic="t", position="p",
+                             session_id=session.id))
+    assert memory.count_sessions() == 1
+
+    monkeypatch.setattr(cli_module, "_make_engine", lambda data_dir=None: (engine, memory))
+    monkeypatch.setattr(cli_module, "_run_discuss_with_progress",
+                        lambda *a, **k: (session, True))
+    failing_store = MagicMock()
+    failing_store.save.side_effect = OSError("disk full")
+    monkeypatch.setattr(cli_module, "_get_store", lambda data_dir=None: failing_store)
+
+    runner = CliRunner()
+    result = runner.invoke(cli_module.cli, [
+        "discuss", "topic", "--roles", "SystemArchitect", "--rounds", "1",
+        "--no-health-check", "--quiet", "--data-dir", str(tmp_path / "data"),
+    ])
+    # The discussion itself succeeded (exit 0 + success marker) but persistence
+    # is reported loudly via a dedicated marker.
+    assert result.exit_code == 0, result.output
+    assert "FORGE_COUNCIL_SAVE=failed" in result.stderr
+    # Orphaned L1 experiences removed so growth counts don't inflate.
+    assert memory.count_sessions() == 0
