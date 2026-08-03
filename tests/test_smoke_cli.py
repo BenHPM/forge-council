@@ -45,7 +45,7 @@ def test_root_help_lists_all_commands() -> None:
     result = runner.invoke(cli_module.cli, ["--help"])
     assert result.exit_code == 0, result.output
     for name in ("discuss", "calibrate", "evolve", "config", "dimensions",
-                 "dimension-add", "history", "scan", "migrate"):
+                 "dimension-add", "history", "scan", "migrate", "project"):
         assert name in result.output
 
 

@@ -29,10 +29,14 @@ Project name detection:
 
 from __future__ import annotations
 
+import hashlib
+import logging
 import os
 import subprocess
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 __all__ = [
     "DEFAULT_DATA_ROOT",
@@ -41,6 +45,7 @@ __all__ = [
     "resolve_db_path",
     "resolve_growth_db_path",
     "detect_project_name",
+    "project_identity",
 ]
 
 # Central data root — all projects live under this directory
@@ -86,8 +91,36 @@ def detect_project_name() -> str:
     except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
         pass
 
-    # 3. CWD basename
+    # 3. CWD basename — prefer the enclosing git repository's root directory
+    #    name so a deep subdirectory (e.g. ``repo/src/module``) does not
+    #    mis-detect as project "module" instead of "repo".
+    root = _git_repo_root()
+    if root is not None:
+        return _sanitize_name(root.name)
     return _sanitize_name(Path.cwd().name)
+
+
+def _git_repo_root() -> Path | None:
+    """Return the enclosing git repository root, or None when not in a repo.
+
+    Used to derive a stable project origin for fingerprinting and to fix
+    deep-subdirectory mis-detection (a repo's data should be keyed by the
+    repo root, not the CWD leaf).
+    """
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if result.returncode == 0:
+            path = result.stdout.strip()
+            if path:
+                return Path(path)
+    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+        pass
+    return None
 
 
 def _sanitize_name(name: str) -> str:
@@ -142,26 +175,154 @@ def resolve_data_dir(
         return path
 
     # 3. Auto-detect: ~/.forge-council/projects/<project-name>/
-    name = project_name or detect_project_name()
-    path = DEFAULT_DATA_ROOT / name
-    path.mkdir(parents=True, exist_ok=True)
+    explicit_identity = (
+        project_name is not None
+        or os.environ.get("FORGE_COUNCIL_PROJECT", "").strip() != ""
+    )
+    if explicit_identity:
+        # The caller deliberately named the project — honor it exactly and
+        # never redirect (collision detection only applies to auto-detection,
+        # where an inferred name can silently collide with a different project).
+        name = project_name or _sanitize_name(os.environ.get("FORGE_COUNCIL_PROJECT", ""))
+        path = DEFAULT_DATA_ROOT / name
+        path.mkdir(parents=True, exist_ok=True)
+        _write_marker(path, name, _compute_fingerprint(_canonical_origin_path()))
+        return path
 
-    # Write ownership marker on first use — helps detect project name
-    # mis-detection and provides a record of when the directory was created.
+    return _resolve_auto_project_dir()
+
+
+def _resolve_auto_project_dir() -> Path:
+    """Resolve the data dir for an auto-detected project, with collision checks.
+
+    The inferred project name is a *display* name — the authoritative identity
+    is the origin path (git repo root, else CWD).  Two different projects whose
+    names sanitize to the same directory (e.g. two repos both called "backend")
+    would silently share one data dir; the fingerprint stored in the
+    ``.project-marker`` detects this and routes the second project to a
+    deterministic ``<name>-<hash8>`` directory instead.
+    """
+    name = detect_project_name()
+    original_name = name
+    fingerprint = _compute_fingerprint(_canonical_origin_path())
+    path = DEFAULT_DATA_ROOT / name
+
+    marker = path / ".project-marker"
+    stored = _read_marker_fingerprint(marker) if marker.exists() else None
+    if stored is not None and stored != fingerprint:
+        # Same sanitized name, different origin → the name alone collided.
+        # Redirect to a deterministic hash-disambiguated directory and keep a
+        # pointer to the original so the user can find the other dataset.
+        logger.warning(
+            "Project name '%s' already used by a different origin — isolating to '%s-%s' "
+            "(collision detection). If this is unexpected, check for a rename/clone.",
+            original_name, original_name, fingerprint,
+        )
+        name = f"{original_name}-{fingerprint}"
+        path = DEFAULT_DATA_ROOT / name
+        path.mkdir(parents=True, exist_ok=True)
+        _write_marker(path, name, fingerprint, redirected_from=original_name)
+        return path
+
+    path.mkdir(parents=True, exist_ok=True)
+    _write_marker(path, name, fingerprint)
+    return path
+
+
+def _canonical_origin_path() -> Path:
+    """Path that identifies the current project origin (git repo root, else CWD).
+
+    Stable per checkout — two same-named projects on this machine produce
+    different fingerprints; one project resolved from any of its subdirectories
+    produces the same fingerprint (deep-directory stability).
+    """
+    root = _git_repo_root()
+    return root or Path.cwd()
+
+
+def _compute_fingerprint(origin: Path) -> str:
+    """Short stable hash of a project origin path (8 hex chars)."""
+    resolved = str(origin.resolve())
+    return hashlib.sha256(resolved.encode("utf-8")).hexdigest()[:8]
+
+
+_MARKER_FINGERPRINT_PREFIX = "fingerprint="
+
+
+def _read_marker_fingerprint(marker: Path) -> str | None:
+    """Return the fingerprint stored in a .project-marker file, or None."""
+    try:
+        text = marker.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        if line.startswith(_MARKER_FINGERPRINT_PREFIX):
+            return line[len(_MARKER_FINGERPRINT_PREFIX):].strip()
+    return None
+
+
+def _write_marker(
+    path: Path,
+    name: str,
+    fingerprint: str,
+    redirected_from: str | None = None,
+) -> None:
+    """Write (or backfill) the ownership marker for a data directory.
+
+    The marker records which project owns the directory and the fingerprint of
+    that project's origin, so later invocations can detect when the same name
+    was reused by a different project.  Pre-fingerprint markers are backfilled
+    in place — they were created by the same resolver, so the current origin is
+    authoritative.
+    """
     marker = path / ".project-marker"
     if not marker.exists():
         try:
             import socket
-            marker.write_text(
-                f"project={name}\n"
-                f"created={_now_utc()}\n"
-                f"host={socket.gethostname()}\n",
-                encoding="utf-8",
-            )
+            lines = [
+                f"project={name}",
+                f"created={_now_utc()}",
+                f"host={socket.gethostname()}",
+                f"fingerprint={fingerprint}",
+            ]
+            if redirected_from:
+                lines.append(f"redirected_from={redirected_from}")
+            marker.write_text("\n".join(lines) + "\n", encoding="utf-8")
         except OSError:
             pass  # Non-critical — don't fail if marker can't be written
+        return
 
-    return path
+    # Backfill a missing fingerprint on an existing marker.
+    if _read_marker_fingerprint(marker) is None:
+        try:
+            with marker.open("a", encoding="utf-8") as f:
+                f.write(f"{_MARKER_FINGERPRINT_PREFIX}{fingerprint}\n")
+        except OSError:
+            pass
+
+
+def project_identity() -> dict[str, str]:
+    """Describe the current project's resolved identity (for diagnostics).
+
+    Returns the detected name, the origin path it fingerprints against, the
+    fingerprint hash, the resolved data directory, and whether the name
+    collided with a different project's data directory.
+    """
+    name = detect_project_name()
+    origin = _canonical_origin_path()
+    fingerprint = _compute_fingerprint(origin)
+    data_dir = resolve_data_dir()
+    marker = data_dir / ".project-marker"
+    collided = False
+    if marker.exists() and _read_marker_fingerprint(marker) != fingerprint:
+        collided = True
+    return {
+        "name": name,
+        "origin": str(origin),
+        "fingerprint": fingerprint,
+        "data_dir": str(data_dir),
+        "collision_detected": str(collided).lower(),
+    }
 
 
 def _now_utc() -> str:

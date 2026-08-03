@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
+from forge_council import data_dir as data_dir_module
 from forge_council.data_dir import (
     DEFAULT_DATA_ROOT,
     GROWTH_DATA_ROOT,
@@ -201,3 +202,148 @@ class TestCrossProjectIsolation:
         assert len(recent_b) == 1
         assert recent_a[0]["topic"] == "Project A topic"
         assert recent_b[0]["topic"] == "Project B topic"
+
+
+class TestOriginDetection:
+    """The project origin is the git repo root, not the CWD leaf."""
+
+    def test_git_repo_root_returns_toplevel(self, tmp_path):
+        from subprocess import CompletedProcess
+        with patch("forge_council.data_dir.subprocess.run") as mock_run:
+            mock_run.return_value = CompletedProcess(
+                args=[], returncode=0, stdout=str(tmp_path) + "\n",
+            )
+            assert data_dir_module._git_repo_root() == tmp_path
+
+    def test_git_repo_root_none_when_not_a_repo(self):
+        from subprocess import CompletedProcess
+        with patch("forge_council.data_dir.subprocess.run") as mock_run:
+            mock_run.return_value = CompletedProcess(args=[], returncode=128, stdout="")
+            assert data_dir_module._git_repo_root() is None
+
+    def test_detect_project_name_prefers_git_root_over_deep_cwd(self, tmp_path):
+        """Deep subdirectory must not mis-detect as a project (design review M4)."""
+        from subprocess import CompletedProcess
+        repo_root = tmp_path / "big-repo"
+        deep_dir = repo_root / "src" / "module"
+        deep_dir.mkdir(parents=True)
+
+        with patch.dict(os.environ, {"FORGE_COUNCIL_PROJECT": ""}, clear=False):
+            with patch("forge_council.data_dir.subprocess.run") as mock_run:
+                # 1st call: git remote get-url → not available
+                # 2nd call: git rev-parse --show-toplevel → repo root
+                mock_run.side_effect = [
+                    CompletedProcess(args=[], returncode=1, stdout=""),
+                    CompletedProcess(args=[], returncode=0, stdout=str(repo_root) + "\n"),
+                ]
+                with patch("forge_council.data_dir.Path.cwd", return_value=deep_dir):
+                    assert detect_project_name() == "big-repo"
+
+    def test_fingerprint_is_stable_and_discriminating(self, tmp_path):
+        """Same origin → same fingerprint; different origins → different."""
+        a = tmp_path / "x" / "backend"
+        b = tmp_path / "y" / "backend"
+        a.mkdir(parents=True)
+        b.mkdir(parents=True)
+        fa = data_dir_module._compute_fingerprint(a)
+        assert fa == data_dir_module._compute_fingerprint(a)
+        assert fa != data_dir_module._compute_fingerprint(b)
+
+
+class TestCollisionDetection:
+    """Two different projects with the same name must not share data."""
+
+    def _setup(self, monkeypatch, tmp_path, name="backend"):
+        root = tmp_path / "data-root"
+        monkeypatch.setattr(data_dir_module, "DEFAULT_DATA_ROOT", root)
+        origin_a = tmp_path / "proj-a" / name
+        origin_b = tmp_path / "proj-b" / name
+        origin_a.mkdir(parents=True)
+        origin_b.mkdir(parents=True)
+        monkeypatch.setattr(data_dir_module, "detect_project_name", lambda: name)
+        return origin_a, origin_b
+
+    def test_second_project_with_same_name_isolated_to_hash_dir(self, tmp_path, monkeypatch):
+        origin_a, origin_b = self._setup(monkeypatch, tmp_path)
+        fp_a = data_dir_module._compute_fingerprint(origin_a)
+        fp_b = data_dir_module._compute_fingerprint(origin_b)
+        assert fp_a != fp_b
+
+        # First project claims the bare name.
+        monkeypatch.setattr(data_dir_module, "_canonical_origin_path", lambda: origin_a)
+        pa = resolve_data_dir()
+        assert pa == data_dir_module.DEFAULT_DATA_ROOT / "backend"
+
+        # Second project with the same inferred name collides → hash dir.
+        monkeypatch.setattr(data_dir_module, "_canonical_origin_path", lambda: origin_b)
+        pb = resolve_data_dir()
+        assert pb == data_dir_module.DEFAULT_DATA_ROOT / f"backend-{fp_b}"
+        assert pb.exists()
+        marker_text = (pb / ".project-marker").read_text(encoding="utf-8")
+        assert "redirected_from=backend" in marker_text
+
+        # Deterministic: resolving project A again returns its original dir.
+        monkeypatch.setattr(data_dir_module, "_canonical_origin_path", lambda: origin_a)
+        assert resolve_data_dir() == pa
+
+    def test_marker_fingerprint_backfilled_without_redirect(self, tmp_path, monkeypatch):
+        """Pre-fingerprint markers (old format) get backfilled in place."""
+        root = tmp_path / "data-root"
+        monkeypatch.setattr(data_dir_module, "DEFAULT_DATA_ROOT", root)
+        origin = tmp_path / "repo"
+        origin.mkdir(parents=True)
+        proj_dir = root / "myproj"
+        proj_dir.mkdir(parents=True)
+        (proj_dir / ".project-marker").write_text(
+            "project=myproj\ncreated=2026-01-01\nhost=h\n", encoding="utf-8",
+        )
+        monkeypatch.setattr(data_dir_module, "detect_project_name", lambda: "myproj")
+        monkeypatch.setattr(data_dir_module, "_canonical_origin_path", lambda: origin)
+
+        path = resolve_data_dir()
+        assert path == proj_dir  # same origin, no redirect
+        fp = data_dir_module._compute_fingerprint(origin)
+        assert f"fingerprint={fp}" in (proj_dir / ".project-marker").read_text(encoding="utf-8")
+
+    def test_explicit_project_name_never_redirects(self, tmp_path, monkeypatch):
+        """Deliberate naming (project_name / env var) wins over collision checks."""
+        root = tmp_path / "data-root"
+        monkeypatch.setattr(data_dir_module, "DEFAULT_DATA_ROOT", root)
+        origin_a = tmp_path / "a"
+        origin_b = tmp_path / "b"
+        origin_a.mkdir(parents=True)
+        origin_b.mkdir(parents=True)
+
+        monkeypatch.setattr(data_dir_module, "_canonical_origin_path", lambda: origin_a)
+        p1 = resolve_data_dir(project_name="shared")
+        monkeypatch.setattr(data_dir_module, "_canonical_origin_path", lambda: origin_b)
+        p2 = resolve_data_dir(project_name="shared")
+        assert p1 == p2 == root / "shared"
+
+    def test_env_project_explicit_never_redirects(self, tmp_path, monkeypatch):
+        root = tmp_path / "data-root"
+        monkeypatch.setattr(data_dir_module, "DEFAULT_DATA_ROOT", root)
+        monkeypatch.setattr(data_dir_module, "detect_project_name", lambda: "envproj")
+        monkeypatch.setattr(data_dir_module, "_canonical_origin_path", lambda: tmp_path / "a")
+        with patch.dict(os.environ, {"FORGE_COUNCIL_PROJECT": "envproj", "FORGE_COUNCIL_DATA_DIR": ""}):
+            p1 = resolve_data_dir()
+        monkeypatch.setattr(data_dir_module, "_canonical_origin_path", lambda: tmp_path / "b")
+        with patch.dict(os.environ, {"FORGE_COUNCIL_PROJECT": "envproj", "FORGE_COUNCIL_DATA_DIR": ""}):
+            p2 = resolve_data_dir()
+        assert p1 == p2 == root / "envproj"
+
+
+class TestProjectIdentity:
+    def test_project_identity_shape(self, tmp_path, monkeypatch):
+        root = tmp_path / "data-root"
+        monkeypatch.setattr(data_dir_module, "DEFAULT_DATA_ROOT", root)
+        origin = tmp_path / "repo"
+        origin.mkdir(parents=True)
+        monkeypatch.setattr(data_dir_module, "detect_project_name", lambda: "ident")
+        monkeypatch.setattr(data_dir_module, "_canonical_origin_path", lambda: origin)
+
+        info = data_dir_module.project_identity()
+        assert info["name"] == "ident"
+        assert info["fingerprint"] == data_dir_module._compute_fingerprint(origin)
+        assert info["data_dir"] == str(root / "ident")
+        assert info["collision_detected"] == "false"

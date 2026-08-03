@@ -1418,6 +1418,26 @@ def config(roles: tuple[str, ...], add_role: str | None):
         console.print(f"\n[green]Role '{add_role}' configured.[/green]")
 
 
+@cli.command(name="project")
+def project_cmd():
+    """Show the current project's resolved identity and data isolation.
+
+    Reveals which project name was detected, the origin path it fingerprints
+    against (git repo root, else CWD), and whether the name collided with a
+    different project's data directory (collision detection).
+    """
+    from forge_council.data_dir import project_identity
+
+    info = project_identity()
+    console.print(f"[cyan]Project:[/cyan] {info['name']}")
+    console.print(f"[cyan]Origin:[/cyan] {info['origin']}")
+    console.print(f"[cyan]Fingerprint:[/cyan] {info['fingerprint']}")
+    console.print(f"[cyan]Data dir:[/cyan] {info['data_dir']}")
+    if info["collision_detected"] == "true":
+        console.print("[yellow]Collision detected — this name was used by a different "
+                      "project; data is isolated under the hash-disambiguated path above.[/yellow]")
+
+
 @cli.command(name="dimensions")
 @click.option("--history", is_flag=True, help="Show dimension coverage history across recent sessions.")
 @click.option("--signals", is_flag=True, help="Show blind-spot signal history.")
