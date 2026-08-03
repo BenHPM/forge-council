@@ -356,17 +356,21 @@ forge-council discuss "topic" --data-dir /path/to/custom/dir
 
 ### Applying evolution suggestions
 
-After `evolve` produces suggestions, use `--apply` to write them back:
+After `evolve` produces suggestions, use `--apply` to write them back.
+Suggestions are written as role overrides into your project's data dir
+(`<data-dir>/role_overrides.yaml`) — never into ForgeCouncil's source
+`roles_data.yaml`:
 
 ```bash
 # Preview changes
 forge-council evolve --role SystemArchitect --dry-run --data-dir /path/to/my-project/.forge-council
 
-# Apply changes to the project's own roles definition
-forge-council evolve --role SystemArchitect --apply --roles-file /path/to/my-project/roles.py --data-dir /path/to/my-project/.forge-council
+# Apply changes to the project's own role overrides
+forge-council evolve --role SystemArchitect --apply --data-dir /path/to/my-project/.forge-council
 ```
 
-The `--roles-file` flag targets the project's role definitions (not ForgeCouncil's). Apply the suggestions when ready.
+The `--data-dir` flag (default: `~/.forge-council/projects/<project-name>/`)
+controls where suggestions are written. Apply the suggestions when ready.
 
 ## After the Discussion
 

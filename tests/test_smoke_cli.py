@@ -59,6 +59,63 @@ def test_discuss_help_shows_boundedness_flags() -> None:
     assert "--no-health-check" in result.output
 
 
+def test_all_members_failed_emits_marker_from_session_state(tmp_path: Path, monkeypatch) -> None:
+    """F5: all-members-failed must emit FORGE_COUNCIL_DONE=failed all_members_failed,
+    derived from session.completion — the old len(errors)==len(responses) loop was
+    unreachable (errors and responses are mutually exclusive; and the engine aborts
+    the round BEFORE appending it, so rounds is empty on this path)."""
+    def fake_run(engine, session, rounds, on_progress=None):
+        session.completion = "failed"
+        session.rounds = []  # engine aborts before appending the failed round
+        session.partial_reasons = ["All 1 members failed — proxy down"]
+        session.synthesis = None  # never reached _synthesize
+        return session, False
+
+    monkeypatch.setattr(cli_module, "_run_discuss_with_progress", fake_run)
+    runner = CliRunner()
+    result = runner.invoke(cli_module.cli, [
+        "discuss", "topic",
+        "--roles", "SystemArchitect",
+        "--rounds", "1",
+        "--no-health-check",
+        "--quiet",
+        "--data-dir", str(tmp_path / "data"),
+    ])
+    assert result.exit_code == 0, result.output
+    assert "FORGE_COUNCIL_DONE=failed all_members_failed" in result.stderr
+    # The abort reason is surfaced (stdout via Rich), not silently dropped
+    assert "proxy down" in result.output
+    # Guidance fires even though no round was appended (was silent before)
+    assert "All experts failed" in result.output
+
+
+def test_all_members_failed_session_persists_without_crash(tmp_path: Path, monkeypatch) -> None:
+    """A failed session (no synthesis) must still persist so history reflects the
+    attempt — previously store.save crashed on synthesis=None."""
+    def fake_run(engine, session, rounds, on_progress=None):
+        session.completion = "failed"
+        session.rounds = []
+        session.partial_reasons = ["All 1 members failed — proxy down"]
+        session.synthesis = None
+        return session, False
+
+    monkeypatch.setattr(cli_module, "_run_discuss_with_progress", fake_run)
+    runner = CliRunner()
+    result = runner.invoke(cli_module.cli, [
+        "discuss", "topic",
+        "--roles", "SystemArchitect",
+        "--rounds", "1",
+        "--no-health-check",
+        "--quiet",
+        "--data-dir", str(tmp_path / "data"),
+    ])
+    assert result.exit_code == 0, result.output
+    # Session appears in history (attempt is recorded, not silently lost)
+    history = runner.invoke(cli_module.cli, ["history", "--data-dir", str(tmp_path / "data")])
+    assert history.exit_code == 0, history.output
+    assert "topic" in history.output
+
+
 def test_partial_session_emits_partial_marker(tmp_path: Path, monkeypatch) -> None:
     """A degraded-but-usable discussion must emit FORGE_COUNCIL_DONE=partial."""
     def fake_run(engine, session, rounds, on_progress=None):
@@ -148,6 +205,64 @@ def test_config_command_runs_offline(tmp_path: Path) -> None:
     result = runner.invoke(cli_module.cli, ["config"])
     assert result.exit_code == 0, result.output
     assert len(result.output) > 0
+
+
+def test_config_roles_replaces_default_roster(tmp_path, monkeypatch) -> None:
+    """F7: config --roles must persist the default roster to config.yaml,
+    and discuss without -r must consume it."""
+    cfg = tmp_path / "config.yaml"
+    monkeypatch.setattr("forge_council.config.CONFIG_PATH", cfg)
+    runner = CliRunner()
+    result = runner.invoke(cli_module.cli,
+                           ["config", "--roles", "SecurityArchitect,SoftwareDeveloper"])
+    assert result.exit_code == 0, result.output
+    assert "Default roster set" in result.output
+    import yaml as _yaml
+    data = _yaml.safe_load(cfg.read_text(encoding="utf-8"))
+    assert data["default_roles"] == ["SecurityArchitect", "SoftwareDeveloper"]
+
+    # discuss without -r uses the configured roster
+    captured: dict = {}
+
+    def fake_run(engine, session, rounds, on_progress=None):
+        captured["roles"] = [m.role.value for m in session.members]
+        return session, True
+
+    monkeypatch.setattr(cli_module, "_run_discuss_with_progress", fake_run)
+    result = runner.invoke(cli_module.cli, [
+        "discuss", "topic", "--rounds", "1", "--no-health-check", "--quiet",
+        "--data-dir", str(tmp_path / "data"),
+    ])
+    assert result.exit_code == 0, result.output
+    assert captured["roles"] == ["SecurityArchitect", "SoftwareDeveloper"]
+
+
+def test_config_add_appends_to_default_roster(tmp_path, monkeypatch) -> None:
+    """F7: config --add appends to the persisted roster (not a fake message)."""
+    cfg = tmp_path / "config.yaml"
+    monkeypatch.setattr("forge_council.config.CONFIG_PATH", cfg)
+    runner = CliRunner()
+    assert runner.invoke(cli_module.cli, ["config", "--roles", "SystemArchitect"]).exit_code == 0
+    result = runner.invoke(cli_module.cli, ["config", "--add", "SecurityArchitect"])
+    assert result.exit_code == 0, result.output
+    assert "Default roster set" in result.output
+    import yaml as _yaml
+    data = _yaml.safe_load(cfg.read_text(encoding="utf-8"))
+    assert data["default_roles"] == ["SystemArchitect", "SecurityArchitect"]
+
+
+def test_config_add_existing_is_noop(tmp_path, monkeypatch) -> None:
+    """F7: adding an already-present role is reported, not duplicated."""
+    cfg = tmp_path / "config.yaml"
+    monkeypatch.setattr("forge_council.config.CONFIG_PATH", cfg)
+    runner = CliRunner()
+    assert runner.invoke(cli_module.cli, ["config", "--roles", "SystemArchitect"]).exit_code == 0
+    result = runner.invoke(cli_module.cli, ["config", "--add", "SystemArchitect"])
+    assert result.exit_code == 0, result.output
+    assert "already in the default roster" in result.output
+    import yaml as _yaml
+    data = _yaml.safe_load(cfg.read_text(encoding="utf-8"))
+    assert data["default_roles"] == ["SystemArchitect"]
 
 
 def test_history_empty_reports_cleanly(tmp_path: Path) -> None:

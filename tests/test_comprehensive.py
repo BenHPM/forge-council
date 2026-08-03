@@ -152,10 +152,11 @@ class TestCLI:
         assert result.exit_code == 0
         assert "SystemArchitect" in result.output
 
-    def test_config_with_add(self):
+    def test_config_add_rejects_unknown_role(self):
+        """config --add must reject an unknown role, not fake a success (F7)."""
         result = self.runner.invoke(cli, ["config", "--add", "CustomRole"])
-        assert result.exit_code == 0
-        assert "CustomRole" in result.output
+        assert result.exit_code == 2
+        assert "Default roster set" not in result.output  # no fake 'configured' message
 
     def test_calibrate_no_session(self):
         """calibrate exits with error when session ID not found."""

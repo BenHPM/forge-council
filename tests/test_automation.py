@@ -79,7 +79,8 @@ class TestAutoCalibrate:
         assert "nothing to calibrate" in out.lower() or "No uncalibrated" in out
 
     def test_auto_calibrate_api_error(self, tmp_path, capsys):
-        """Should handle calibration failure gracefully."""
+        """Should handle calibration failure gracefully — and surface an explicit
+        failure marker so a cron caller doesn't read it as a clean no-op (F6)."""
         session, store, memory = self._make_scenario(tmp_path)
 
         with patch("forge_council.cli.calibrate_session",
@@ -88,8 +89,26 @@ class TestAutoCalibrate:
                 with patch("forge_council.cli.RoleMemory", return_value=memory):
                     _run_auto_calibrate(None, session.id)
 
-        out = capsys.readouterr().out
-        assert "failed" in out.lower()
+        captured = capsys.readouterr()
+        assert "failed" in captured.out.lower()
+        assert "FORGE_COUNCIL_AUTO=failed 1" in captured.err
+
+    def test_auto_calibrate_api_error_json(self, tmp_path, capsys):
+        """F6: in --json mode an API failure must produce structured output,
+        not empty stdout."""
+        session, store, memory = self._make_scenario(tmp_path)
+
+        with patch("forge_council.cli.calibrate_session",
+                   new_callable=AsyncMock, side_effect=Exception("API timeout")):
+            with patch("forge_council.cli._get_store", return_value=store):
+                with patch("forge_council.cli.RoleMemory", return_value=memory):
+                    _run_auto_calibrate(None, session.id, as_json=True)
+
+        import json as _json
+        payload = _json.loads(capsys.readouterr().out)
+        assert payload["status"] == "failed"
+        assert "API timeout" in payload["error"]
+        assert payload["calibrations"] == []
 
 
 # ─── Growth Data Gate (review Item 6) ─────────────────────────────────────────
@@ -312,7 +331,8 @@ class TestAutoEvolve:
         assert "No roles qualified" in capsys.readouterr().out
 
     def test_auto_evolve_handles_api_failure(self, tmp_path, capsys):
-        """Should continue when one role's evolution fails."""
+        """Should continue when one role's evolution fails — and surface the
+        failure as a distinct event, not a silent no-op (F6)."""
         store = DiscussionStore(db_path=tmp_path / "test.db")
         memory = RoleMemory(db_path=tmp_path / "test.db")
         engine = CouncilEngine()
@@ -341,8 +361,80 @@ class TestAutoEvolve:
                                           return_value={"applied": [], "skipped": []}):
                             _run_auto_evolve(None, as_json=False)
 
-        out = capsys.readouterr().out
-        assert "SecurityArchitect" in out
+        captured = capsys.readouterr()
+        assert "SecurityArchitect" in captured.out
+        # F6: the API failure is counted and reported, with an explicit marker.
+        assert "1 evolution attempt(s) failed" in captured.out
+        assert "FORGE_COUNCIL_AUTO=failed 1" in captured.err
+
+    def test_auto_evolve_all_failed_is_distinct_from_noop(self, tmp_path, capsys):
+        """F6: when every qualifying role errors, that is NOT 'no roles qualified'.
+        A cron caller must see an error signal, not a message that reads like a
+        legitimate data-qualification no-op (which would never be re-examined)."""
+        store = DiscussionStore(db_path=tmp_path / "test.db")
+        memory = RoleMemory(db_path=tmp_path / "test.db")
+        engine = CouncilEngine()
+
+        for i in range(6):
+            for role in [AgentRole.ARCHITECT, AgentRole.SECURITY]:
+                exp = Experience(role=role, topic=f"T{i}", position=f"P{i}",
+                               outcome="confirmed", session_id=f"s{i}_{role.value}")
+                memory.record(exp)
+                memory.calibrate(exp.id, "confirmed", "")
+
+        async def mock_evolve(role, *args, **kwargs):
+            raise Exception("API timeout")
+
+        with patch("forge_council.cli._get_store", return_value=store):
+            with patch("forge_council.cli._make_engine", return_value=(engine, memory)):
+                with patch("forge_council.cli.RoleMemory", return_value=memory):
+                    with patch.object(engine, "_async_evolve_role",
+                                      new_callable=AsyncMock, side_effect=mock_evolve):
+                        _run_auto_evolve(None, as_json=False)
+
+        captured = capsys.readouterr()
+        # The old behavior mislabeled the API failures as a clean no-op.
+        assert "No roles qualified for evolution this round." not in captured.out
+        assert "2 evolution attempt(s) failed" in captured.out
+        assert "NOT" in captured.out
+        assert "FORGE_COUNCIL_AUTO=failed 2" in captured.err
+
+    def test_auto_evolve_json_emits_structured_output(self, tmp_path, capsys):
+        """F2/F6: --json must emit structured output, never empty, and must
+        distinguish failures from legitimate no-ops."""
+        store = DiscussionStore(db_path=tmp_path / "test.db")
+        memory = RoleMemory(db_path=tmp_path / "test.db")
+        engine = CouncilEngine()
+
+        for i in range(6):
+            for role in [AgentRole.ARCHITECT, AgentRole.SECURITY]:
+                exp = Experience(role=role, topic=f"T{i}", position=f"P{i}",
+                               outcome="confirmed", session_id=f"s{i}_{role.value}")
+                memory.record(exp)
+                memory.calibrate(exp.id, "confirmed", "")
+
+        async def mock_evolve(role, *args, **kwargs):
+            if role == AgentRole.ARCHITECT:
+                raise Exception("API timeout")
+            r = EvolutionReport(AgentRole.SECURITY)
+            r.suggested_perspective_additions = ["SECURITY improvement"]
+            return r
+
+        with patch("forge_council.cli._get_store", return_value=store):
+            with patch("forge_council.cli._make_engine", return_value=(engine, memory)):
+                with patch("forge_council.cli.RoleMemory", return_value=memory):
+                    with patch.object(engine, "_async_evolve_role",
+                                      new_callable=AsyncMock, side_effect=mock_evolve):
+                        with patch.object(EvolutionWriter, "apply",
+                                          return_value={"applied": ["item"], "skipped": []}):
+                            _run_auto_evolve(None, as_json=True)
+
+        import json as _json
+        payload = _json.loads(capsys.readouterr().out)
+        assert payload["status"] == "failed"
+        assert [f["role"] for f in payload["failed"]] == ["SystemArchitect"]
+        assert "SecurityArchitect" in payload["evolved"]
+        assert payload["dry_run"] is True
 
 
 # ─── EvolutionWriter Tests ────────────────────────────────────────────────────
@@ -515,6 +607,47 @@ class TestEvolveCLI:
         assert "SystemArchitect" in result.output
         assert "SecurityArchitect" in result.output
 
+    def test_evolve_all_uses_calibrated_not_total_count(self, tmp_path):
+        """F3: --all must qualify by calibrated count, not total count. A role
+        with many experiences but few calibrations has no evolution signal."""
+        store = DiscussionStore(db_path=tmp_path / "test.db")
+        memory = RoleMemory(db_path=tmp_path / "test.db")
+        # ARCHITECT: 6 total, 6 calibrated (qualifies).
+        for i in range(6):
+            exp = Experience(role=AgentRole.ARCHITECT, topic=f"T{i}", position=f"P{i}",
+                           outcome="confirmed", session_id=f"s{i}")
+            memory.record(exp)
+            memory.calibrate(exp.id, "confirmed", "")
+        # SECURITY: 8 total but only 2 calibrated (must NOT qualify).
+        for i in range(8):
+            exp = Experience(role=AgentRole.SECURITY, topic=f"S{i}", position=f"SP{i}",
+                           session_id=f"sec{i}")
+            memory.record(exp)
+            if i < 2:
+                memory.calibrate(exp.id, "confirmed", "")
+
+        runner = CliRunner()
+        with patch("forge_council.cli._get_store", return_value=store):
+            with patch("forge_council.cli._make_engine") as mock_make:
+                engine = CouncilEngine()
+                mock_make.return_value = (engine, memory)
+
+                async def async_side(role, *args, **kwargs):
+                    r = EvolutionReport(role)
+                    r.suggested_perspective_additions = [f"{role.value} addition"]
+                    r.suggested_framework_changes = []
+                    return r
+
+                with patch.object(engine, "_async_evolve_role",
+                                  new_callable=AsyncMock, side_effect=async_side) as mock_evolve:
+                    result = runner.invoke(cli, ["evolve", "--all"])
+
+        assert result.exit_code == 0, result.output
+        called_roles = [c.args[0] for c in mock_evolve.call_args_list]
+        assert AgentRole.ARCHITECT in called_roles
+        assert AgentRole.SECURITY not in called_roles, (
+            "SECURITY has 8 experiences but 2 calibrated — must not be evolved")
+
     def test_evolve_role_and_all_mutually_exclusive(self):
         runner = CliRunner()
         result = runner.invoke(cli, ["evolve", "--role", "SystemArchitect", "--all"])
@@ -588,6 +721,42 @@ class TestEvolveCLI:
         assert result.exit_code == 0
         assert "Dry run" in result.output
 
+    def test_evolve_apply_writes_to_data_dir(self, tmp_path):
+        """F8: evolve --apply must write into the --data-dir target, not the
+        package's roles_data.yaml (which previously ignored --data-dir)."""
+        store = DiscussionStore(db_path=tmp_path / "test.db")
+        memory = RoleMemory(db_path=tmp_path / "test.db")
+        for i in range(6):
+            exp = Experience(role=AgentRole.ARCHITECT, topic=f"T{i}", position=f"P{i}",
+                           outcome="confirmed", session_id=f"s{i}")
+            memory.record(exp)
+            memory.calibrate(exp.id, "confirmed", "")
+
+        runner = CliRunner()
+        with patch("forge_council.cli._get_store", return_value=store):
+            with patch("forge_council.cli._make_engine") as mock_make:
+                engine = CouncilEngine()
+                mock_make.return_value = (engine, memory)
+
+                async def async_side(role, *args, **kwargs):
+                    r = EvolutionReport(role)
+                    r.suggested_perspective_additions = [f"{role.value} addition"]
+                    r.suggested_framework_changes = []
+                    r.confidence = "medium"
+                    return r
+
+                with patch.object(engine, "_async_evolve_role",
+                                  new_callable=AsyncMock, side_effect=async_side):
+                    result = runner.invoke(cli, [
+                        "evolve", "--role", "SystemArchitect", "--apply",
+                        "--data-dir", str(tmp_path / "data"),
+                    ])
+
+        assert result.exit_code == 0, result.output
+        target = tmp_path / "data" / "role_overrides.yaml"
+        assert target.exists(), "evolution suggestions must write into --data-dir"
+        assert "SystemArchitect" in target.read_text(encoding="utf-8")
+
 
 # ─── Discuss Automation Tests ─────────────────────────────────────────────────
 
@@ -641,6 +810,27 @@ class TestDiscussAutomation:
 
         assert result.exit_code == 0
         mock_cal.assert_not_called()
+
+    def test_discuss_auto_evolve_min_calibrations_threaded(self, tmp_path):
+        """F1: discuss --auto-evolve must forward --min-calibrations to
+        _run_auto_evolve (mirroring `evolve --min-calibrations`)."""
+        session, store, memory = self._make_scenario(tmp_path)
+        runner = CliRunner()
+        with patch("forge_council.cli._make_engine") as mock_make:
+            engine = CouncilEngine()
+            mock_make.return_value = (engine, memory)
+            with patch("forge_council.cli._run_discuss_with_progress", return_value=(session, True)):
+                with patch("forge_council.cli._get_store", return_value=store):
+                    with patch("forge_council.cli._run_auto_evolve") as mock_evolve:
+                        result = runner.invoke(cli, [
+                            "discuss", "K8s topic", "--no-health-check",
+                            "--auto-evolve", "--min-calibrations", "3",
+                            "--data-dir", str(tmp_path / "data"),
+                        ])
+
+        assert result.exit_code == 0, result.output
+        mock_evolve.assert_called_once()
+        assert mock_evolve.call_args.kwargs.get("min_calibrations") == 3
 
     def test_discuss_full_pipeline(self, tmp_path):
         session, store, memory = self._make_scenario(tmp_path)

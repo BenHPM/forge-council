@@ -274,7 +274,9 @@ class DiscussionStore:
 
         lines.append("## Synthesis")
         lines.append("")
-        lines.append(session.synthesis)
+        # A failed session (all members errored) has no synthesis — persist the
+        # session honestly (history shows the attempt) instead of crashing on None.
+        lines.append(session.synthesis or "")
         lines.append("")
 
         # Meta-review section

@@ -140,6 +140,39 @@ def get_defaults(config: dict[str, Any] | None = None) -> dict[str, Any]:
     }
 
 
+# Built-in default council roster, used when config.yaml has no `default_roles`.
+DEFAULT_ROSTER: list[str] = ["SystemArchitect", "SoftwareDeveloper", "TheOpponent"]
+
+
+def get_default_roles(config: dict[str, Any] | None = None) -> list[str]:
+    """Get the default discuss roster from config.yaml (set via `config --roles/--add`).
+
+    Falls back to the built-in trio when unset or malformed.
+    """
+    config = config or load_config()
+    roles = config.get("default_roles")
+    if isinstance(roles, list) and roles and all(isinstance(r, str) for r in roles):
+        return roles
+    return list(DEFAULT_ROSTER)
+
+
+def save_config(data: dict[str, Any]) -> None:
+    """Persist config.yaml atomically and invalidate the module cache.
+
+    The write goes through a temp file + atomic replace so a crash mid-write
+    cannot leave a truncated config behind.
+    """
+    global _config_cache
+    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = CONFIG_PATH.with_name(CONFIG_PATH.name + ".tmp")
+    tmp_path.write_text(
+        yaml.dump(data, allow_unicode=True, default_flow_style=False, sort_keys=False),
+        encoding="utf-8",
+    )
+    tmp_path.replace(CONFIG_PATH)
+    _config_cache = None
+
+
 def get_tier_models(config: dict[str, Any] | None = None) -> dict[str, str]:
     """Resolve the 4-tier model map from config / env vars / defaults.
 

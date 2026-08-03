@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import json
 import sys
@@ -19,10 +18,10 @@ from rich.table import Table
 from rich.text import Text
 
 from forge_council.calibration import calibrate_session
-from forge_council.config import get_defaults, get_proxy_url
-from forge_council.data_dir import resolve_data_dir, resolve_db_path, detect_project_name
+from forge_council.config import get_default_roles, get_defaults, get_proxy_url
+from forge_council.data_dir import resolve_data_dir, resolve_db_path
 from forge_council.engine import CouncilEngine, ModelTier
-from forge_council.evolution import EvolutionEngine, EvolutionReport, EvolutionWriter
+from forge_council.evolution import EvolutionReport, EvolutionWriter
 from forge_council.members import auto_select_roster
 from forge_council.memory import RoleMemory
 from forge_council.models import AgentRole, DiscussionSession
@@ -187,12 +186,6 @@ _VENDOR_DIR_NAMES = frozenset({
 _ARCHIVE_DIR_NAMES = frozenset({
     "_archive", "archive", "archived", "_deprecated", "deprecated",
     "legacy", "old", "backup", "_backup",
-})
-
-# Directories that typically contain the project's own source code.
-# When present, context collection prioritizes these directories.
-_PROJECT_SOURCE_DIRS = frozenset({
-    "src", "lib", "app", "pkg", "core", "internal",
 })
 
 # Skill-initiated discussions (--triggered-by skill) get this whole-discussion
@@ -667,8 +660,10 @@ def _print_failure_guidance(session: DiscussionSession, project_path: str | None
             lines.append("  → Use --exclude to filter out vendor/archive/third-party directories")
             lines.append("  → Or use --context instead of --project to inject only relevant files")
 
-    # Diagnose: all members failed (API issue)
-    if total_responses == 0 and total_errors > 0:
+    # Diagnose: all members failed (API issue).  Also fires when the engine
+    # aborted before any round was appended — rounds empty, completion="failed"
+    # — which the total_responses==0 alone would have missed (silent failure).
+    if total_responses == 0 and (total_errors > 0 or session.completion == "failed"):
         lines.append("• [yellow]All experts failed[/yellow] — likely an API connectivity issue")
         lines.append("  → Verify cc-switch proxy is running at http://127.0.0.1:15721")
         lines.append("  → Try: forge-council discuss \"test\" -r SystemArchitect -n 1 --quiet")
@@ -714,7 +709,7 @@ def _save_report(session: DiscussionSession, path: Path):
             lines.append("")
     lines.append("## Synthesis")
     lines.append("")
-    lines.append(session.synthesis)
+    lines.append(session.synthesis or "")
     lines.append("")
     path.write_text("\n".join(lines), encoding="utf-8")
     console.print(f"[green]Report saved to {path}[/green]")
@@ -752,9 +747,9 @@ def cli(ctx: click.Context):
 
 @cli.command(name="discuss")
 @click.argument("topic", required=True)
-@click.option("--roles", "-r", multiple=True,
-              default=["SystemArchitect", "SoftwareDeveloper", "TheOpponent"],
-              help="Council member roles, comma-separated.")
+@click.option("--roles", "-r", multiple=True, default=None,
+              help="Council member roles, comma-separated. Defaults to the "
+                   "configured roster (config --roles/--add) or the built-in trio.")
 @click.option("--rounds", "-n", default=None, type=int, help="Number of discussion rounds (default from config).")
 @click.option("--tier", "-t", type=click.Choice(["haiku", "fable", "sonnet", "opus", "fast", "strong"]), default=None,
               help="Model tier: haiku/fable/sonnet/opus (CC Switch models). Legacy: fast=sonnet, strong=opus. Default: fable (role defaults apply).")
@@ -773,6 +768,9 @@ def cli(ctx: click.Context):
               help="Automatically calibrate all experts after the discussion (L2).")
 @click.option("--auto-evolve", "auto_evolve", is_flag=True,
               help="After calibration, automatically evolve experts that qualify (L3).")
+@click.option("--min-calibrations", default=5, show_default=True,
+              help="Minimum calibrated experiences per role for --auto-evolve "
+                   "(mirrors `evolve --min-calibrations`).")
 @click.option("--min-sessions", default=0, show_default=True,
               help="Auto growth data gate: skip --auto-calibrate/--auto-evolve "
                    "until the growth DB has experiences from at least N distinct "
@@ -819,7 +817,7 @@ def cli(ctx: click.Context):
 def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | None,
             output: str | None, as_json: bool, quiet: bool, context_text: str | None,
             project_path: str | None, exclude_dirs: tuple[str, ...], triggered_by: str | None, auto_calibrate: bool, auto_evolve: bool,
-            min_sessions: int,
+            min_calibrations: int, min_sessions: int,
             data_dir: str | None, council_type: str | None, session_mode: str | None,
             persist_only: bool, synthesis_text: str | None, member_responses_json: str | None,
             meta_review: bool, meta_review_json: str | None, no_health_check: bool,
@@ -845,9 +843,11 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
             console.print("[dim]Persist-only mode: saving pre-computed results...[/dim]")
 
         engine, memory = _make_engine(data_dir)
+        if not roles:
+            roles = tuple(get_default_roles())
         raw_role_strs = list(roles)
         auto_roster = any(r.lower() == "auto" for r in raw_role_strs)
-        using_default_roles = raw_role_strs == ["SystemArchitect", "SoftwareDeveloper", "TheOpponent"]
+        using_default_roles = tuple(raw_role_strs) == tuple(get_default_roles())
 
         if council_type and using_default_roles:
             parsed_roles = COUNCIL_TYPE_ROSTERS.get(council_type, _parse_roles(raw_role_strs))
@@ -967,9 +967,15 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
         safe = triggered_by.replace("\n", "").replace("\r", "")[:64]
         print(f"FORGE_COUNCIL_TRIGGER={safe}", file=sys.stderr, flush=True)
 
+    # --roles default: Click's multiple=True yields () when no -r is given, so
+    # an empty tuple means "user didn't pass -r".  The effective default roster
+    # comes from config.yaml (config --roles/--add) falling back to the trio.
+    if not roles:
+        roles = tuple(get_default_roles())
     raw_role_strs = list(roles)
+    effective_default = tuple(get_default_roles())
     auto_roster = any(r.lower() == "auto" for r in raw_role_strs)
-    using_default_roles = raw_role_strs == ["SystemArchitect", "SoftwareDeveloper", "TheOpponent"]
+    using_default_roles = tuple(raw_role_strs) == effective_default
 
     if auto_roster:
         parsed_roles: list[AgentRole] = []
@@ -1059,10 +1065,15 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
     status = "success" if success else "failed"
     error_detail = ""
     if not success:
-        for rnd in session.rounds:
-            if len(rnd.errors) == len(rnd.responses) and rnd.errors:
-                error_detail = " all_members_failed"
-                break
+        # All-members-failed detection.  The engine aborts the round with a
+        # RuntimeError BEFORE appending it to session.rounds and marks
+        # completion="failed", so we detect from that session state — the old
+        # len(errors)==len(responses) loop was unreachable (errors and responses
+        # are mutually exclusive per member) and rounds is empty on this path.
+        if session.completion == "failed":
+            error_detail = " all_members_failed"
+            for reason in session.partial_reasons:
+                console.print(f"[yellow]  ! {reason}[/yellow]")
         # Provide actionable guidance when discussion fails
         _print_failure_guidance(session, project_path, data_dir)
     elif session.completion == "partial":
@@ -1124,7 +1135,8 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
             _run_auto_calibrate(data_dir, session.id, as_json, min_sessions=min_sessions)
 
         if auto_evolve:
-            _run_auto_evolve(data_dir, as_json, dry_run=True, min_sessions=min_sessions)
+            _run_auto_evolve(data_dir, as_json, dry_run=True, min_sessions=min_sessions,
+                             min_calibrations=min_calibrations)
 
 
 def _run_auto_calibrate(data_dir: str | None, session_id: str, as_json: bool = False,
@@ -1157,7 +1169,14 @@ def _run_auto_calibrate(data_dir: str | None, session_id: str, as_json: bool = F
     try:
         result = asyncio.run(calibrate_session(session_id, store=store, memory=memory))
     except Exception as e:
-        console.print(f"[yellow]Auto-calibration failed: {e}[/yellow]")
+        if as_json:
+            console.print(json.dumps({"error": str(e), "calibrations": [],
+                                      "status": "failed"}, ensure_ascii=False))
+        else:
+            console.print(f"[yellow]Auto-calibration failed: {e}[/yellow]")
+        # Explicit failure signal — a cron caller must not mistake this for a
+        # clean "nothing to calibrate" no-op.
+        print("FORGE_COUNCIL_AUTO=failed 1", file=sys.stderr, flush=True)
         return
 
     if as_json:
@@ -1180,6 +1199,7 @@ def _run_auto_calibrate(data_dir: str | None, session_id: str, as_json: bool = F
         console.print(f"\n[yellow]{len(failed)} calibrations failed:[/yellow]")
         for c in failed:
             console.print(f"  [red]![/red] {c['role']}: {c['error'][:80]}")
+        print(f"FORGE_COUNCIL_AUTO=failed {len(failed)}", file=sys.stderr, flush=True)
 
     console.print(f"\n[green]Calibrated {len(calibrated)}/{len(result.get('calibrations', []))} experiences.[/green]")
 
@@ -1221,12 +1241,16 @@ def _run_auto_evolve(data_dir: str | None, as_json: bool, dry_run: bool = True,
         calibrated_by_role[role.value] = calibrated_count
 
     evolved_any = False
+    failures: list[tuple[str, str]] = []          # (role, error) — API/apply errors
+    evolved_roles: list[str] = []
+    waiting_roles: list[str] = []
 
     for role in AgentRole:
         count = calibrated_by_role.get(role.value, 0)
         if count < min_calibrations:
             if not as_json:
                 console.print(f"  [dim]{role.value}: {count}/{min_calibrations} calibrations (waiting)[/dim]")
+            waiting_roles.append(role.value)
             continue
 
         if not as_json:
@@ -1235,13 +1259,16 @@ def _run_auto_evolve(data_dir: str | None, as_json: bool, dry_run: bool = True,
         try:
             report = asyncio.run(engine._async_evolve_role(role, memory, min_calibrations=min_calibrations))
         except Exception as e:
-            console.print(f"  [yellow]{role.value}: evolution failed — {e}[/yellow]")
+            failures.append((role.value, str(e)))
+            if not as_json:
+                console.print(f"  [yellow]{role.value}: evolution failed — {e}[/yellow]")
             continue
 
         if report is None:
             # Shouldn't happen since we check count >= min_calibrations above, but handle it
             if not as_json:
                 console.print(f"  [dim]{role.value}: not enough calibrated data[/dim]")
+            waiting_roles.append(role.value)
             continue
 
         has_suggestions = bool(report.suggested_perspective_additions or report.suggested_framework_changes)
@@ -1250,8 +1277,9 @@ def _run_auto_evolve(data_dir: str | None, as_json: bool, dry_run: bool = True,
                 console.print(f"  [dim]{role.value}: no suggestions this round[/dim]")
             continue
 
-        # Apply or preview changes
-        writer = EvolutionWriter(project_name=detect_project_name())
+        # Apply or preview changes — target the data dir from --data-dir (F8),
+        # not the CWD-detected project name.
+        writer = EvolutionWriter(data_file=resolve_data_dir(data_dir) / "role_overrides.yaml")
         try:
             result = writer.apply(report, dry_run=dry_run)
             applied = result.get("applied", [])
@@ -1267,14 +1295,41 @@ def _run_auto_evolve(data_dir: str | None, as_json: bool, dry_run: bool = True,
                 if skipped:
                     console.print(f"  [dim]{role.value}: {len(skipped)} already present[/dim]")
             evolved_any = True
+            evolved_roles.append(role.value)
         except Exception as e:
-            console.print(f"  [yellow]{role.value}: apply failed — {e}[/yellow]")
+            failures.append((role.value, str(e)))
+            if not as_json:
+                console.print(f"  [yellow]{role.value}: apply failed — {e}[/yellow]")
 
-    if not as_json:
-        if evolved_any:
-            console.print("\n[green]Evolution complete. Use 'git diff forge_council/roles.py' to review.[/green]")
-        else:
-            console.print("\n[dim]No roles qualified for evolution this round.[/dim]")
+    if as_json:
+        # Structured output so programmatic callers can distinguish failures from
+        # a legitimate no-op. Never empty output (regression: was silent in --json).
+        console.print(json.dumps({
+            "evolved": evolved_roles,
+            "waiting": waiting_roles,
+            "failed": [{"role": r, "error": err} for r, err in failures],
+            "min_calibrations": min_calibrations,
+            "dry_run": dry_run,
+            "status": "ok" if not failures else "failed",
+        }, indent=2, ensure_ascii=False))
+        return
+
+    if failures:
+        console.print(f"\n[yellow]{len(failures)} evolution attempt(s) failed (API/apply errors):[/yellow]")
+        for role, err in failures:
+            console.print(f"  [red]![/red] {role}: {err[:100]}")
+        # Explicit failure signal — a cron caller must not read the absence of a
+        # success message as a clean "no roles qualified" no-op.
+        print(f"FORGE_COUNCIL_AUTO=failed {len(failures)}", file=sys.stderr, flush=True)
+
+    if evolved_any:
+        console.print("\n[green]Evolution complete. Suggestions written to "
+                      "<data-dir>/role_overrides.yaml.[/green]")
+    elif failures:
+        console.print("[yellow]No evolution succeeded — the failures above are errors to retry, "
+                      "NOT a 'no roles qualified' state.[/yellow]")
+    else:
+        console.print("\n[dim]No roles qualified for evolution this round.[/dim]")
 
 
 @cli.command(name="calibrate")
@@ -1377,7 +1432,8 @@ def calibrate(session_id: str, min_sessions: int, data_dir: str | None, as_json:
               help="Directory for ForgeCouncil data. Defaults to ~/.forge-council/projects/<project-name>/.")
 @click.option("--json", "as_json", is_flag=True, help="Output as JSON.")
 @click.option("--apply", "apply_changes", is_flag=True,
-              help="Apply suggestions to forge_council/roles.py (writes to source).")
+              help="Apply suggestions to the project's role overrides "
+                   "(<data-dir>/role_overrides.yaml).")
 @click.option("--dry-run", "dry_run", is_flag=True,
               help="Preview changes without writing.")
 def evolve(role: str | None, evolve_all: bool, auto_mode: bool, min_calibrations: int, min_sessions: int,
@@ -1423,10 +1479,14 @@ def evolve(role: str | None, evolve_all: bool, auto_mode: bool, min_calibrations
     roles_to_process: list[tuple[AgentRole, str]] = []
 
     if evolve_all:
-        stats = memory.stats()
+        # Qualify by CALIBRATED count, not total count (F3): a role with 8 total
+        # experiences but only 2 calibrated has no evolution signal yet.  The old
+        # stats()["by_role"] total-count check let it through, _async_evolve_role
+        # returned None, and `--all` claimed an analysis ran when none could.
         for r in AgentRole:
-            count = stats.get("by_role", {}).get(r.value, 0)
-            if count >= min_calibrations:
+            role_experiences = memory.load_for_role(r, limit=100)
+            calibrated_count = sum(1 for e in role_experiences if e.outcome is not None)
+            if calibrated_count >= min_calibrations:
                 roles_to_process.append((r, f"[cyan]Analyzing {r.value}'s calibration history...[/cyan]"))
             else:
                 roles_to_process.append((r, None))
@@ -1448,9 +1508,10 @@ def evolve(role: str | None, evolve_all: bool, auto_mode: bool, min_calibrations
             reports[agent_role] = None
             continue
         if report is None:
-            count = memory.stats().get("by_role", {}).get(agent_role.value, 0)
+            count = sum(1 for e in memory.load_for_role(agent_role, limit=100)
+                        if e.outcome is not None)
             if not as_json:
-                console.print(f"[yellow]Insufficient data: {count} experiences for {agent_role.value}[/yellow]")
+                console.print(f"[yellow]Insufficient data: {count} calibrated experiences for {agent_role.value}[/yellow]")
             reports[agent_role] = None
         else:
             reports[agent_role] = report
@@ -1497,10 +1558,15 @@ def evolve(role: str | None, evolve_all: bool, auto_mode: bool, min_calibrations
     # Apply / dry-run
     if not (apply_changes or dry_run):
         console.print("\n[green]Analysis complete.[/green]")
-        console.print("[dim]Use --apply to write suggestions into forge_council/roles.py.[/dim]")
+        console.print("[dim]Use --apply to write suggestions into the project's "
+                      "role overrides (<data-dir>/role_overrides.yaml).[/dim]")
         return
 
-    writer = EvolutionWriter()
+    # Write into the data dir resolved from --data-dir (F8): the old
+    # EvolutionWriter() default targeted the package's roles_data.yaml,
+    # ignoring --data-dir entirely.
+    evolution_file = resolve_data_dir(data_dir) / "role_overrides.yaml"
+    writer = EvolutionWriter(data_file=evolution_file)
     all_applied: list[str] = []
     all_skipped: list[str] = []
 
@@ -1510,25 +1576,67 @@ def evolve(role: str | None, evolve_all: bool, auto_mode: bool, min_calibrations
         all_skipped.extend(result.get("skipped", []))
 
     if dry_run:
-        console.print(f"\n[cyan]Dry run — {len(all_applied)} changes would be applied to forge_council/roles.py[/cyan]")
+        console.print(f"\n[cyan]Dry run — {len(all_applied)} changes would be applied to {evolution_file.name}[/cyan]")
         for item in all_applied:
             console.print(f"  + {item}")
     else:
-        console.print(f"\n[green]Applied {len(all_applied)} changes to forge_council/roles.py[/green]")
+        console.print(f"\n[green]Applied {len(all_applied)} changes to {evolution_file}[/green]")
         for item in all_applied:
             console.print(f"  ✓ {item}")
-        console.print("[dim]Use 'git diff forge_council/roles.py' to review changes.[/dim]")
+        console.print("[dim]Review: 'git diff --no-index /dev/null "
+                      f"{evolution_file}' (or read the file).[/dim]")
 
     if all_skipped:
         console.print(f"\n[dim]{len(all_skipped)} items already present (skipped)[/dim]")
 
 
 @cli.command()
-@click.option("--roles", "-r", multiple=True, type=click.Choice([r.value for r in AgentRole]))
-@click.option("--add", "add_role", help="Add a role to defaults.")
+@click.option("--roles", "-r", multiple=True,
+              help="Replace the default discuss roster with these roles "
+                   "(comma-separated, e.g. --roles SystemArchitect,SecurityArchitect).")
+@click.option("--add", "add_role", type=click.Choice([r.value for r in AgentRole]),
+              help="Append a role to the default discuss roster.")
 def config(roles: tuple[str, ...], add_role: str | None):
-    """Manage council configuration."""
+    """Manage council configuration (default member roster).
+
+    The default roster is used by `discuss` when no -r is given.  Changes
+    persist to config.yaml (gitignored, per-user).  Run without options to
+    view the current roster.
+    """
+    from forge_council.config import load_config, save_config
     from forge_council.engine import CouncilEngine
+
+    if roles or add_role:
+        data = load_config()
+        new_roles = list(roles) if roles else list(get_default_roles(data))
+        if roles:
+            # Accept comma-separated + repeated -r, validated against AgentRole.
+            valid_values = {r.value for r in AgentRole}
+            new_roles = []
+            for chunk in roles:
+                for name in (c.strip() for c in chunk.split(",")):
+                    if not name:
+                        continue
+                    if name not in valid_values:
+                        console.print(f"[red]Unknown role '{name}'. Valid roles: "
+                                      f"{', '.join(sorted(valid_values))}[/red]")
+                        sys.exit(1)
+                    new_roles.append(name)
+            if not new_roles:
+                console.print("[red]--roles requires at least one role.[/red]")
+                sys.exit(1)
+        if add_role:
+            if add_role in new_roles:
+                console.print(f"[yellow]Role '{add_role}' is already in the default roster.[/yellow]")
+            else:
+                new_roles.append(add_role)
+        data["default_roles"] = new_roles
+        save_config(data)
+        console.print(f"[green]Default roster set: {', '.join(new_roles)}[/green]")
+        console.print("[dim]Applied to 'discuss' when no -r is given. "
+                      "Run 'forge-council config' to view.[/dim]")
+        return
+
     table = Table(title="Available Council Roles")
     table.add_column("Role", style="cyan")
     table.add_column("Perspective", style="dim")
@@ -1536,8 +1644,10 @@ def config(roles: tuple[str, ...], add_role: str | None):
         perspective = CouncilEngine.ROLE_PERSPECTIVES.get(role, "")
         table.add_row(role.value, perspective[:80] + "..." if len(perspective) > 80 else perspective)
     console.print(table)
-    if add_role:
-        console.print(f"\n[green]Role '{add_role}' configured.[/green]")
+    current = get_default_roles()
+    console.print(f"\n[cyan]Current default roster:[/cyan] {', '.join(current)}")
+    console.print("[dim]Use --roles <A,B,C> to replace it or --add <Role> to "
+                  "extend it; changes write to config.yaml.[/dim]")
 
 
 @cli.command(name="project")
