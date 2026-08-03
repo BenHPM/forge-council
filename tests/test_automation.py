@@ -92,6 +92,63 @@ class TestAutoCalibrate:
         assert "failed" in out.lower()
 
 
+# ─── Growth Data Gate (review Item 6) ─────────────────────────────────────────
+
+class TestGrowthDataGate:
+    """L2/L3 must not fit noise: --min-sessions floors calibrate/evolve on the
+    number of accumulated discussions in the growth DB."""
+
+    def _memory_with_sessions(self, tmp_path, n):
+        memory = RoleMemory(db_path=tmp_path / "gate.db")
+        for i in range(n):
+            memory.record(Experience(role=AgentRole.ARCHITECT, topic=f"T{i}",
+                                     position=f"P{i}", session_id=f"s{i}"))
+        return memory
+
+    def test_calibrate_gate_blocks_thin_data(self, tmp_path):
+        """--min-sessions must refuse when the growth DB spans too few sessions."""
+        memory = self._memory_with_sessions(tmp_path, 2)
+        with patch("forge_council.cli.RoleMemory", return_value=memory):
+            result = CliRunner().invoke(cli, [
+                "calibrate", "--session-id", "s0", "--min-sessions", "5",
+                "--data-dir", str(tmp_path / "data"),
+            ])
+        assert result.exit_code == 1, result.output
+        assert "Insufficient growth data" in result.output
+        assert "2 discussions" in result.output
+
+    def test_calibrate_gate_passes_with_enough_data(self, tmp_path):
+        """At/above the floor the gate lets the flow proceed (fails later on lookup)."""
+        memory = self._memory_with_sessions(tmp_path, 5)
+        with patch("forge_council.cli.RoleMemory", return_value=memory):
+            result = CliRunner().invoke(cli, [
+                "calibrate", "--session-id", "missing", "--min-sessions", "5",
+                "--data-dir", str(tmp_path / "data"),
+            ])
+        assert "Insufficient growth data" not in result.output
+        assert "not found" in result.output.lower()
+
+    def test_calibrate_default_has_no_gate(self, tmp_path):
+        """Legacy behavior: without --min-sessions, thin data still calibrates."""
+        memory = self._memory_with_sessions(tmp_path, 1)
+        with patch("forge_council.cli.RoleMemory", return_value=memory):
+            result = CliRunner().invoke(cli, [
+                "calibrate", "--session-id", "missing", "--data-dir", str(tmp_path / "data"),
+            ])
+        assert "Insufficient growth data" not in result.output
+
+    def test_evolve_gate_blocks_thin_data(self, tmp_path):
+        """--min-sessions must refuse evolve even when --min-calibrations is met."""
+        memory = self._memory_with_sessions(tmp_path, 3)
+        with patch("forge_council.cli._make_engine", return_value=(MagicMock(), memory)):
+            result = CliRunner().invoke(cli, [
+                "evolve", "--role", "SystemArchitect", "--min-sessions", "5",
+                "--data-dir", str(tmp_path / "data"),
+            ])
+        assert result.exit_code == 1, result.output
+        assert "Insufficient growth data" in result.output
+
+
 # ─── Auto-Evolve Tests ────────────────────────────────────────────────────────
 
 class TestAutoEvolve:

@@ -252,6 +252,27 @@ class RoleMemory:
                 "by_project": dict(by_project),
             }
 
+    def count_sessions(self, project_name: str | None = None) -> int:
+        """Number of distinct discussions that produced experiences in the growth DB.
+
+        This is the data gate for the L2/L3 growth loop: calibrating or evolving
+        from a handful of sessions fits noise to noise. When ``project_name`` is
+        given, only count sessions from that project; otherwise count across all
+        projects (the growth system is shared).
+        """
+        with sqlite3.connect(self.db_path) as conn:
+            if project_name:
+                row = conn.execute(
+                    """SELECT COUNT(DISTINCT session_id) FROM experiences
+                       WHERE project_name = ?""",
+                    (project_name,),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT COUNT(DISTINCT session_id) FROM experiences"
+                ).fetchone()
+            return int(row[0])
+
     def _row_to_experience(self, row: sqlite3.Row) -> Experience:
         return Experience(
             id=row["id"],

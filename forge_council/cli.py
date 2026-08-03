@@ -1218,15 +1218,31 @@ def _run_auto_evolve(data_dir: str | None, as_json: bool, dry_run: bool = True) 
 
 @cli.command(name="calibrate")
 @click.option("--session-id", "-s", required=True, help="Discussion session ID to calibrate.")
+@click.option("--min-sessions", default=0, show_default=True,
+              help="L2 data gate: refuse to calibrate until the growth DB has "
+                   "experiences from at least N distinct discussions. The growth "
+                   "loop fits noise to noise below this floor.")
 @click.option("--data-dir", "data_dir", type=click.Path(file_okay=False, dir_okay=True),
               help="Directory for ForgeCouncil data. Defaults to ~/.forge-council/projects/<project-name>/.")
 @click.option("--json", "as_json", is_flag=True, help="Output as JSON.")
-def calibrate(session_id: str, data_dir: str | None, as_json: bool):
+def calibrate(session_id: str, min_sessions: int, data_dir: str | None, as_json: bool):
     """Calibrate experts' judgments from a past discussion (L2)."""
     from forge_council.calibration import Calibrator, calibrate_session
 
     store = _get_store(data_dir)
     memory = RoleMemory()  # Shared cross-project growth DB
+
+    # L2 data gate (review: "无数据门槛，拿噪声拟合噪声") — the growth DB is
+    # shared across projects, so the floor counts accumulated discussions globally.
+    accumulated = memory.count_sessions()
+    if min_sessions > 0 and accumulated < min_sessions:
+        console.print(
+            f"[red]Insufficient growth data: {accumulated} discussions recorded, "
+            f"need at least {min_sessions} to calibrate (--min-sessions).[/red]"
+        )
+        console.print("[dim]Calibrating from a handful of sessions feeds noise into "
+                      "L3 evolution. Record more discussions first, or lower the gate.[/dim]")
+        sys.exit(1)
 
     session = store.load(session_id)
     if session is None:
@@ -1243,7 +1259,8 @@ def calibrate(session_id: str, data_dir: str | None, as_json: bool):
         console.print("[dim]Experiences are only recorded when RoleMemory is enabled.[/dim]")
         sys.exit(0)
 
-    console.print(f"[cyan]Calibrating {len(uncalibrated)} experiences from session {session_id[:8]}...[/cyan]")
+    console.print(f"[cyan]Calibrating {len(uncalibrated)} experiences from session "
+                  f"{session_id[:8]} (growth DB spans {accumulated} discussions)...[/cyan]")
 
     try:
         result = asyncio.run(calibrate_session(session_id, store=store, memory=memory))
@@ -1286,6 +1303,11 @@ def calibrate(session_id: str, data_dir: str | None, as_json: bool):
               help="Evolve all roles with enough calibration data.")
 @click.option("--min-calibrations", default=5, show_default=True,
               help="Minimum calibrated experiences needed.")
+@click.option("--min-sessions", default=0, show_default=True,
+              help="L3 data gate: refuse to evolve until the growth DB has "
+                   "experiences from at least N distinct discussions. Per-role "
+                   "--min-calibrations alone still fits noise when only a couple "
+                   "of sessions were ever calibrated.")
 @click.option("--data-dir", "data_dir", type=click.Path(file_okay=False, dir_okay=True),
               help="Directory for ForgeCouncil data. Defaults to ~/.forge-council/projects/<project-name>/.")
 @click.option("--json", "as_json", is_flag=True, help="Output as JSON.")
@@ -1293,8 +1315,8 @@ def calibrate(session_id: str, data_dir: str | None, as_json: bool):
               help="Apply suggestions to forge_council/roles.py (writes to source).")
 @click.option("--dry-run", "dry_run", is_flag=True,
               help="Preview changes without writing.")
-def evolve(role: str | None, evolve_all: bool, min_calibrations: int, data_dir: str | None,
-           as_json: bool, apply_changes: bool, dry_run: bool):
+def evolve(role: str | None, evolve_all: bool, min_calibrations: int, min_sessions: int,
+           data_dir: str | None, as_json: bool, apply_changes: bool, dry_run: bool):
     """Analyze experts' calibration history and propose improvements (L3).
 
     Use --role to target a specific role, or --all to evolve every role
@@ -1309,6 +1331,20 @@ def evolve(role: str | None, evolve_all: bool, min_calibrations: int, data_dir: 
 
     engine, memory = _make_engine(data_dir)
     store = _get_store(data_dir)
+
+    # L3 data gate (review: "无数据门槛，拿噪声拟合噪声") — a session floor on
+    # top of the per-role calibration count. Without it, 5 calibrations spread
+    # over 1-2 sessions still produce noise-fitted bias patterns.
+    accumulated = memory.count_sessions()
+    if min_sessions > 0 and accumulated < min_sessions:
+        console.print(
+            f"[red]Insufficient growth data: {accumulated} discussions recorded, "
+            f"need at least {min_sessions} to evolve (--min-sessions).[/red]"
+        )
+        console.print("[dim]Evolution fits bias patterns from calibrated history; "
+                      "a thin dataset just encodes noise. Record more discussions, "
+                      "or lower the gate.[/dim]")
+        sys.exit(1)
 
     roles_to_process: list[tuple[AgentRole, str]] = []
 

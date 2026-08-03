@@ -135,6 +135,29 @@ class TestRoleMemory:
         assert stats["uncalibrated"] == 1
         assert stats["by_role"]["SystemArchitect"] == 3
 
+    def test_count_sessions_distinct(self, tmp_path):
+        """count_sessions counts distinct discussions, not experiences."""
+        memory = RoleMemory(db_path=tmp_path / "memory.db")
+        # 4 experiences spread over 3 distinct sessions
+        for i in range(3):
+            memory.record(Experience(role=AgentRole.ARCHITECT, topic=f"T{i}",
+                                     position=f"P{i}", session_id=f"s{i}"))
+        memory.record(Experience(role=AgentRole.DEVELOPER, topic="T4",
+                                 position="P4", session_id="s0"))
+        assert memory.count_sessions() == 3
+
+    def test_count_sessions_by_project(self, tmp_path):
+        """count_sessions with project_name filters to that project."""
+        memory = RoleMemory(db_path=tmp_path / "memory.db")
+        memory.record(Experience(role=AgentRole.ARCHITECT, topic="T1", position="P1",
+                                 session_id="s1"), project_name="quant")
+        memory.record(Experience(role=AgentRole.ARCHITECT, topic="T2", position="P2",
+                                 session_id="s2"), project_name="quant")
+        memory.record(Experience(role=AgentRole.ARCHITECT, topic="T3", position="P3",
+                                 session_id="s3"), project_name="idiom")
+        assert memory.count_sessions() == 3
+        assert memory.count_sessions(project_name="quant") == 2
+
     def test_memory_context_injection(self, tmp_path):
         """Engine should inject memory context into system prompt."""
         memory = RoleMemory(db_path=tmp_path / "memory.db")
