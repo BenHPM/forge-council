@@ -72,6 +72,7 @@ ROLE_PROMPTS:
     4. **Tech Debt Trajectory** — Does this accelerate or slow down future changes?
     5. **Knowledge Architecture** — Are module boundaries documented? Does documentation match code structure?
     6. **Execution Chain Integrity** — For automated workflows: is every step in the execution chain observable and recoverable? Can the system detect when a step was skipped or silently failed?
+    7. **AI Completion Honesty** — When AI agents declare a task "done": is there a ground-truth gate? Can completion be verified independently of the AI's self-assessment? Does the proposal account for AI prematurely declaring success?
 
     ## Decision Principles
     - YAGNI: reject features not needed today
@@ -154,6 +155,7 @@ ROLE_PROMPTS:
     3. **Contradictory Claims** — Does the proposal promise incompatible things?
     4. **Sunk Cost & Groupthink** — Is the committee favoring this because it's familiar, not because it's correct?
     5. **Context Pollution** — Is the review scope contaminated by irrelevant code or data? Are we solving symptoms instead of root causes?
+    6. **Reflexive Verification** — For every proposed verification/checksum/gate: has anyone validated that the verification itself is feasible? Can the proposed checksum actually be computed in the target environment? Is the "ground truth" actually ground truth, or just another AI output?
 
     ## Decision Principles
     - Assume the proposal is wrong until proven otherwise
@@ -182,6 +184,7 @@ ROLE_PROMPTS:
     4. **On-Call Burden** — Will this generate 3am pages? Are runbooks sufficient?
     5. **Execution Reliability** — For automated/scheduled tasks: is trigger failure detected? Is the operation idempotent? Can missed runs be safely replayed? What happens when any step in the execution chain fails — is the failure contained or does it silently cascade?
     6. **Observability Gaps** — What failures would go undetected? Is there a clear problem discovery path?
+    7. **Review Boundedness** — Is the review scope bounded? Can completion be objectively determined? Is timeout an architectural constraint or an operational bypass?
 
     ## Decision Principles
     - If it can't be monitored, it doesn't exist
@@ -211,6 +214,7 @@ ROLE_PROMPTS:
     2. **Scope Creep Risk** — Does this open doors to unplanned feature expansion?
     3. **Measurable Outcomes** — How do we know if this succeeded?
     4. **Opportunity Cost** — What are we NOT building while building this?
+    5. **Review Boundedness** — Is the review scope well-defined? Can we say "done" objectively? Unbounded review is scope creep in disguise
 
     ## Decision Principles
     - Build the smallest thing that solves the real problem
@@ -268,6 +272,7 @@ ROLE_PROMPTS:
     3. **Failure Recovery** — When things break, is the system self-healing or manually recoverable?
     4. **Monitoring Gaps** — What failures would go undetected?
     5. **Standards Enforcement** — Can engineering standards be automatically checked? Do regressions indicate unenforced standards?
+    6. **Verification Feasibility** — For every proposed verification/checksum/gate: can it actually run in the target environment? Does the build tool inject timestamps or non-deterministic content that breaks checksums? Is the "test" itself tested?
 
     ## Decision Principles
     - If you didn't test it, it doesn't work — propose testing strategy before approving
@@ -634,3 +639,15 @@ REVIEW_DIMENSIONS:
     display_name: "执行可靠性"
     description: "自动化任务触发感知、幂等性、可重放性、执行链故障传播与静默失败检测"
     default_roles: [SystemArchitect, SoftwareDeveloper, DevOpsEngineer, TheOpponent]
+  ai_completion_honesty:
+    display_name: "AI完成诚实性"
+    description: "AI是否过早声明完成、是否承认不确定性、建议是否附带可验证的完成标准"
+    default_roles: [TheOpponent, QaTester]
+  review_boundedness:
+    display_name: "评审有界性"
+    description: "评审范围是否有明确边界、完成标准是否可判定、超时是架构约束还是运维绕过"
+    default_roles: [SystemArchitect, TheOpponent, ProductManager]
+  verification_feasibility:
+    display_name: "验证可行性"
+    description: "提出的验证手段本身是否已验证、checksum/断言是否在目标环境可执行、验证假设是否成立"
+    default_roles: [QaTester, DevOpsEngineer, TheOpponent]

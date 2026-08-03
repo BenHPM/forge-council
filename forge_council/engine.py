@@ -157,6 +157,8 @@ Analyze the discussion for coverage gaps and blind spots. Answer these questions
    - time_anomaly: discussion took abnormally long (context organization issues)
    - regression: previously fixed issues reappeared (symptom vs root cause)
    - execution_gap: the discussion focused on strategy/design/quality but nobody asked "who ensures this actually gets executed?" — signals missing execution_reliability dimension
+   - premature_completion: the discussion or synthesis declares something "done" or "resolved" without a ground-truth gate — nobody asked how to independently verify completion
+   - unvalidated_verification: a proposed verification method (checksum, test, gate) was not itself validated for feasibility in the target environment
 5. **Gut Feelings**: Are there conclusions that "feel wrong but you can't articulate why"?
 6. **Next Review Suggestions**: What dimensions or roles should be added for future reviews of similar topics?
 
@@ -759,6 +761,108 @@ Respond with ONLY a JSON object:
                     description="Topic involves scheduled/recurring automation but no role raised execution reliability concerns (idempotency, replayability, failure detection)",
                     severity="high",
                     related_dimension="execution_reliability",
+                ))
+
+        # Signal: premature completion — synthesis declares something "done" or
+        # "resolved" but no role proposed a ground-truth gate or independent verification.
+        # Detects AI completion heuristic: the system accepted "done" without
+        # asking "how do we KNOW it's done?"
+        if session.synthesis and session.rounds:
+            completion_keywords = [
+                "resolved", "done", "complete", "finished", "已解决", "已完成",
+            ]
+            verification_keywords = [
+                "ground truth", "independent verif", "checksum", "hash",
+                "assert", "gate", "canary", "smoke test", "验证", "校验",
+                "how do we know", "how to verify", "completion criteria",
+            ]
+            synthesis_lower = session.synthesis.lower()
+            synthesis_claims_done = any(kw in synthesis_lower for kw in completion_keywords)
+
+            # Check if any role proposed independent verification
+            verification_proposed = False
+            for round_data in session.rounds:
+                for member_id, response in round_data.responses.items():
+                    if response:
+                        response_lower = response.lower()
+                        if any(kw in response_lower for kw in verification_keywords):
+                            verification_proposed = True
+                            break
+                if verification_proposed:
+                    break
+
+            # Also check if ai_completion_honesty dimension was covered
+            completion_dim_covered = any(
+                d.name == "ai_completion_honesty" and d.status == "covered"
+                for d in mr.covered_dimensions
+            )
+
+            if synthesis_claims_done and not verification_proposed and not completion_dim_covered:
+                signals.append(BlindSpotSignal(
+                    signal_type="premature_completion",
+                    description="Synthesis declares completion but no role proposed independent ground-truth verification — AI may be prematurely declaring 'done'",
+                    severity="high",
+                    related_dimension="ai_completion_honesty",
+                ))
+
+        # Signal: unvalidated verification — a proposed verification method
+        # (checksum, test, gate) was mentioned but nobody asked whether the
+        # method itself is feasible in the target environment.
+        if session.synthesis and session.rounds:
+            # Collect all proposed verification methods from all rounds
+            proposed_methods: list[str] = []
+            method_keywords = {
+                "checksum": "checksum",
+                "hash": "hash",
+                "sha": "SHA hash",
+                "md5": "MD5 hash",
+                "signature": "signature verification",
+                "assert": "assertion",
+                "gate": "gate check",
+                "canary": "canary check",
+                "smoke test": "smoke test",
+                "校验和": "checksum",
+                "哈希": "hash",
+            }
+            for round_data in session.rounds:
+                for member_id, response in round_data.responses.items():
+                    if response:
+                        response_lower = response.lower()
+                        for kw, label in method_keywords.items():
+                            if kw in response_lower and label not in proposed_methods:
+                                proposed_methods.append(label)
+
+            # Check if anyone questioned feasibility of those methods
+            feasibility_keywords = [
+                "feasib", "can this actually", "is this possible", "non-determin",
+                "timestamp", "time stamp", "环境", "target environment",
+                "actually run", "actually work", "verified itself",
+                "验证可行性", "是否可行",
+            ]
+            feasibility_questioned = False
+            for round_data in session.rounds:
+                for member_id, response in round_data.responses.items():
+                    if response:
+                        response_lower = response.lower()
+                        if any(kw in response_lower for kw in feasibility_keywords):
+                            feasibility_questioned = True
+                            break
+                if feasibility_questioned:
+                    break
+
+            # Also check if verification_feasibility dimension was covered
+            verif_dim_covered = any(
+                d.name == "verification_feasibility" and d.status == "covered"
+                for d in mr.covered_dimensions
+            )
+
+            if proposed_methods and not feasibility_questioned and not verif_dim_covered:
+                methods_str = ", ".join(proposed_methods[:5])
+                signals.append(BlindSpotSignal(
+                    signal_type="unvalidated_verification",
+                    description=f"Verification methods proposed ({methods_str}) but nobody questioned whether they are feasible in the target environment — e.g., build tools may inject timestamps breaking checksums",
+                    severity="medium",
+                    related_dimension="verification_feasibility",
                 ))
 
         return signals

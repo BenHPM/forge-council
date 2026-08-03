@@ -134,7 +134,7 @@ class DimensionCoverage(BaseModel):
 
 class BlindSpotSignal(BaseModel):
     """A signal indicating a potentially uncovered review dimension."""
-    signal_type: str                   # contradiction | recurrence | homogeneity | time_anomaly | regression | execution_gap
+    signal_type: str                   # contradiction | recurrence | homogeneity | time_anomaly | regression | execution_gap | premature_completion | unvalidated_verification
     description: str
     severity: Literal["high", "medium", "low"] = "medium"
     related_dimension: str = ""        # Possibly related missing dimension
