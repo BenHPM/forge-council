@@ -453,23 +453,28 @@ class ProgressDisplay:
     def _render(self) -> Panel:
         member_names = ", ".join(r.value for r in self.roles)
         if self._phase == "member_call":
-            lines = [
-                Text.assemble(("Round ", "dim"), (f"{len(self.session_rounds) + 1}/{self.total_rounds}", "bold yellow")),
-                Text.assemble(("Querying ", "dim"), (self._detail, "bold cyan")),
-                Text.assemble(("Members: ", "dim"), (member_names, "white")),
-            ]
-            spinner = Spinner("dots", style="blue")
-            content = Text.assemble(Text("\n\n"), spinner, Text("  "), lines[0], Text("\n"), lines[1], Text("\n"), lines[2], Text("\n\n"))
+            grid = Table.grid(padding=(0, 1))
+            grid.add_row(
+                Spinner("dots", style="blue"),
+                Text(f"Round {self.session_rounds + 1}/{self.total_rounds}", style="bold yellow"),
+            )
+            grid.add_row("", Text(f"Querying {self._detail}", style="bold cyan"))
+            grid.add_row("", Text(f"Members: {member_names}", style="white"))
         elif self._phase == "synthesizing":
-            content = Text.assemble(Text("\n\n"), Spinner("dots", style="green"), Text("  "),
+            grid = Table.grid(padding=(0, 1))
+            grid.add_row(
+                Spinner("dots", style="green"),
                 Text("Synthesizing council recommendation...", style="bold green"),
-                Text("\n"), Text(f"Members: {member_names}", style="dim"), Text("\n\n"))
+            )
+            grid.add_row("", Text(f"Members: {member_names}", style="dim"))
         elif self._phase == "done":
-            content = Text("\n")
+            grid = Table.grid()
+            grid.add_row(Text(""))
         else:
-            content = Text.assemble(Text("\n\n"), Text(f"Topic: {self.topic}", style="bold cyan"),
-                Text(f"\nRounds: {self.total_rounds} | Members: {member_names}"), Text("\n\n"))
-        return Panel(content, title="[bold]ForgeCouncil[/bold]", border_style="blue")
+            grid = Table.grid(padding=(0, 1))
+            grid.add_row(Text(f"Topic: {self.topic}", style="bold cyan"))
+            grid.add_row(Text(f"Rounds: {self.total_rounds} | Members: {member_names}"))
+        return Panel(grid, title="[bold]ForgeCouncil[/bold]", border_style="blue")
 
     def __call__(self, phase: str, detail: str) -> None:
         self._phase = phase
@@ -1052,7 +1057,7 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
 
     try:
         if use_spinner:
-            with Live(progress._render, console=console, refresh_per_second=4, transient=True):
+            with Live(get_renderable=progress._render, console=console, refresh_per_second=4, transient=True):
                 session, success = _run_discuss_with_progress(engine, session, rounds, on_progress=progress)
         else:
             session, success = _run_discuss_with_progress(engine, session, rounds)

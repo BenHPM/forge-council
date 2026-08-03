@@ -466,3 +466,51 @@ def test_discuss_save_failure_is_loud_and_cleans_orphans(tmp_path, monkeypatch) 
     assert "FORGE_COUNCIL_SAVE=failed" in result.stderr
     # Orphaned L1 experiences removed so growth counts don't inflate.
     assert memory.count_sessions() == 0
+
+
+# ─── Progress display (Rich Live) regression guards ──────────────────────────
+
+def test_progress_display_renders_all_phases() -> None:
+    """ProgressDisplay._render() must render every phase without error.
+
+    This used to crash twice: ``len(self.session_rounds)`` was called on an int
+    counter (TypeError during member_call), and ``Text.assemble`` was fed
+    ``Text``/``Spinner`` renderables instead of ``(text, style)`` tuples.  The
+    display only ever ran in a real TTY, so piped CI never caught it.
+    """
+    from forge_council.cli import ProgressDisplay
+
+    pd = ProgressDisplay("topic", [AgentRole.DEVELOPER], 3)
+    for phase in ("starting", "member_call", "synthesizing", "done"):
+        pd._phase = phase
+        panel = pd._render()
+        assert panel is not None, phase
+    # member_call path exercises the round counter + spinner composition.
+    pd("member_call", "SoftwareDeveloper")
+    pd.session_rounds = 1
+    assert pd._render() is not None
+
+
+def test_live_spinner_accepts_callable_renderable() -> None:
+    """Live must take the progress renderer as a callable (get_renderable=).
+
+    Rich 14.3.3+ no longer auto-calls callables passed as the positional
+    ``renderable`` arg, so ``Live(pd._render, ...)`` crashes a real TTY with
+    ``NotRenderableError: Unable to render <bound method ProgressDisplay._render>``.
+    A forced-terminal console reproduces the interactive path the smoke tests
+    (piped stdout) never exercise.
+    """
+    from rich.console import Console
+    from rich.live import Live
+
+    from forge_council.cli import ProgressDisplay
+
+    pd = ProgressDisplay("topic", [AgentRole.DEVELOPER], 3)
+    rec = Console(force_terminal=True, record=True)
+    with Live(get_renderable=pd._render, console=rec, refresh_per_second=20, transient=True):
+        pd("member_call", "SoftwareDeveloper")
+        pd.session_rounds = 1
+        pd("synthesizing", "")
+        pd("done", "")
+    text = rec.export_text()
+    assert "Round" in text or "ForgeCouncil" in text
