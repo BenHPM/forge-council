@@ -773,6 +773,12 @@ def cli(ctx: click.Context):
               help="Automatically calibrate all experts after the discussion (L2).")
 @click.option("--auto-evolve", "auto_evolve", is_flag=True,
               help="After calibration, automatically evolve experts that qualify (L3).")
+@click.option("--min-sessions", default=0, show_default=True,
+              help="Auto growth data gate: skip --auto-calibrate/--auto-evolve "
+                   "until the growth DB has experiences from at least N distinct "
+                   "discussions. A no-op (not an error) below the floor — safe for "
+                   "cron-driven discussions that should only feed the growth loop "
+                   "once it has accumulated enough data.")
 @click.option("--data-dir", "data_dir", type=click.Path(file_okay=False, dir_okay=True),
               help="Data directory override. Default: ~/.forge-council/projects/<auto-detected-project-name>/. "
                    "Auto-detection uses git remote or CWD name.")
@@ -813,6 +819,7 @@ def cli(ctx: click.Context):
 def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | None,
             output: str | None, as_json: bool, quiet: bool, context_text: str | None,
             project_path: str | None, exclude_dirs: tuple[str, ...], triggered_by: str | None, auto_calibrate: bool, auto_evolve: bool,
+            min_sessions: int,
             data_dir: str | None, council_type: str | None, session_mode: str | None,
             persist_only: bool, synthesis_text: str | None, member_responses_json: str | None,
             meta_review: bool, meta_review_json: str | None, no_health_check: bool,
@@ -1085,16 +1092,29 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
 
     # ── Auto-calibrate (L2) ──────────────────────────────────────────────────
     if auto_calibrate:
-        _run_auto_calibrate(data_dir, session.id, as_json)
+        _run_auto_calibrate(data_dir, session.id, as_json, min_sessions=min_sessions)
 
     if auto_evolve:
-        _run_auto_evolve(data_dir, as_json, dry_run=True)  # auto-evolve is dry-run only; use --apply for writes
+        _run_auto_evolve(data_dir, as_json, dry_run=True, min_sessions=min_sessions)
 
 
-def _run_auto_calibrate(data_dir: str | None, session_id: str, as_json: bool = False) -> None:
+def _run_auto_calibrate(data_dir: str | None, session_id: str, as_json: bool = False,
+                        min_sessions: int = 0) -> None:
     """Automatically calibrate all uncalibrated experiences from a session."""
     store = _get_store(data_dir)
     memory = RoleMemory()  # Shared cross-project growth DB
+
+    # Growth data gate — same floor as `calibrate --min-sessions`, but a soft
+    # no-op here: a cron-triggered discussion shouldn't fail after completing
+    # just because the growth DB hasn't accumulated enough data yet.
+    accumulated = memory.count_sessions()
+    if min_sessions > 0 and accumulated < min_sessions:
+        if not as_json:
+            console.print(
+                f"[dim]Auto-calibrate waiting: {accumulated}/{min_sessions} "
+                f"discussions (--min-sessions). No calibration this round.[/dim]"
+            )
+        return
 
     uncalibrated = [e for e in memory.load_uncalibrated(limit=50) if e.session_id == session_id]
     if not uncalibrated:
@@ -1135,7 +1155,8 @@ def _run_auto_calibrate(data_dir: str | None, session_id: str, as_json: bool = F
     console.print(f"\n[green]Calibrated {len(calibrated)}/{len(result.get('calibrations', []))} experiences.[/green]")
 
 
-def _run_auto_evolve(data_dir: str | None, as_json: bool, dry_run: bool = True) -> None:
+def _run_auto_evolve(data_dir: str | None, as_json: bool, dry_run: bool = True,
+                     min_sessions: int = 0, min_calibrations: int = 5) -> None:
     """Check all roles for evolution eligibility and evolve those that qualify.
 
     dry_run=True (default): only reports suggestions, does not write to roles.py.
@@ -1145,11 +1166,22 @@ def _run_auto_evolve(data_dir: str | None, as_json: bool, dry_run: bool = True) 
     memory = RoleMemory()  # Use shared cross-project growth DB
     engine = _make_engine(data_dir)[0]
 
+    # Growth data gate — same floor as `evolve --min-sessions`, soft no-op:
+    # per-role calibration count alone isn't enough (5 calibrations across 1-2
+    # sessions still fits noise), but a cron run shouldn't fail below the floor.
+    accumulated = memory.count_sessions()
+    if min_sessions > 0 and accumulated < min_sessions:
+        if not as_json:
+            console.print(
+                f"[dim]Auto-evolve waiting: {accumulated}/{min_sessions} "
+                f"discussions (--min-sessions). No evolution this round.[/dim]"
+            )
+        return
+
     if not as_json:
         mode = "[cyan](dry-run)[/cyan]" if dry_run else "[yellow](writing)[/yellow]"
         console.print(f"\n[cyan]Checking which experts qualify for evolution... {mode}[/cyan]")
 
-    stats = memory.stats()
     # Use calibrated count (by_outcome), not total count (by_role),
     # because evolve_role() requires min_calibrations calibrated experiences.
     calibrated_by_role: dict[str, int] = {}
@@ -1163,22 +1195,22 @@ def _run_auto_evolve(data_dir: str | None, as_json: bool, dry_run: bool = True) 
 
     for role in AgentRole:
         count = calibrated_by_role.get(role.value, 0)
-        if count < 5:
+        if count < min_calibrations:
             if not as_json:
-                console.print(f"  [dim]{role.value}: {count}/5 calibrations (waiting)[/dim]")
+                console.print(f"  [dim]{role.value}: {count}/{min_calibrations} calibrations (waiting)[/dim]")
             continue
 
         if not as_json:
             console.print(f"  [green]{role.value}: {count} calibrations — evolving[/green]")
 
         try:
-            report = asyncio.run(engine._async_evolve_role(role, memory, min_calibrations=5))
+            report = asyncio.run(engine._async_evolve_role(role, memory, min_calibrations=min_calibrations))
         except Exception as e:
             console.print(f"  [yellow]{role.value}: evolution failed — {e}[/yellow]")
             continue
 
         if report is None:
-            # Shouldn't happen since we check count >= 5 above, but handle it
+            # Shouldn't happen since we check count >= min_calibrations above, but handle it
             if not as_json:
                 console.print(f"  [dim]{role.value}: not enough calibrated data[/dim]")
             continue
@@ -1301,6 +1333,10 @@ def calibrate(session_id: str, min_sessions: int, data_dir: str | None, as_json:
               help="Role to analyze and evolve (omit with --all to evolve all qualifying roles).")
 @click.option("--all", "evolve_all", is_flag=True,
               help="Evolve all roles with enough calibration data.")
+@click.option("--auto", "auto_mode", is_flag=True,
+              help="Auto-scan mode (cron-friendly): evolve every role that "
+                   "qualifies, with no --role/--all needed. A no-op below the "
+                   "--min-sessions floor. Default is dry-run; add --apply to write.")
 @click.option("--min-calibrations", default=5, show_default=True,
               help="Minimum calibrated experiences needed.")
 @click.option("--min-sessions", default=0, show_default=True,
@@ -1315,15 +1351,24 @@ def calibrate(session_id: str, min_sessions: int, data_dir: str | None, as_json:
               help="Apply suggestions to forge_council/roles.py (writes to source).")
 @click.option("--dry-run", "dry_run", is_flag=True,
               help="Preview changes without writing.")
-def evolve(role: str | None, evolve_all: bool, min_calibrations: int, min_sessions: int,
+def evolve(role: str | None, evolve_all: bool, auto_mode: bool, min_calibrations: int, min_sessions: int,
            data_dir: str | None, as_json: bool, apply_changes: bool, dry_run: bool):
     """Analyze experts' calibration history and propose improvements (L3).
 
-    Use --role to target a specific role, or --all to evolve every role
-    that has enough calibration data.
+    Use --role to target a specific role, --all to evolve every role that has
+    enough calibration data, or --auto for a cron-friendly scan that evolves
+    whatever qualifies (a no-op until the --min-sessions floor is reached).
     """
+    if auto_mode:
+        if role or evolve_all:
+            console.print("[red]--auto cannot be combined with --role or --all.[/red]")
+            sys.exit(1)
+        _run_auto_evolve(data_dir, as_json, dry_run=not apply_changes,
+                         min_sessions=min_sessions, min_calibrations=min_calibrations)
+        return
+
     if not role and not evolve_all:
-        console.print("[red]Specify --role <name> or use --all.[/red]")
+        console.print("[red]Specify --role <name>, --all, or --auto.[/red]")
         sys.exit(1)
     if role and evolve_all:
         console.print("[red]--role and --all are mutually exclusive.[/red]")

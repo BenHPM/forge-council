@@ -148,6 +148,96 @@ class TestGrowthDataGate:
         assert result.exit_code == 1, result.output
         assert "Insufficient growth data" in result.output
 
+    # ── Auto path wiring: the same floor on discuss --auto-* and evolve --auto ──
+
+    def test_auto_calibrate_gate_soft_noop(self, tmp_path, capsys):
+        """_run_auto_calibrate below the floor is a no-op, not an error."""
+        memory = self._memory_with_sessions(tmp_path, 2)
+        with patch("forge_council.cli.RoleMemory", return_value=memory), \
+             patch("forge_council.cli._get_store", return_value=MagicMock()), \
+             patch("forge_council.cli.calibrate_session", new_callable=AsyncMock) as mock_cal:
+            _run_auto_calibrate(str(tmp_path / "data"), "s0", False, min_sessions=5)
+        mock_cal.assert_not_called()
+        assert "waiting" in capsys.readouterr().out.lower()
+
+    def test_auto_evolve_gate_soft_noop(self, tmp_path, capsys):
+        """_run_auto_evolve below the floor never calls _async_evolve_role."""
+        memory = self._memory_with_sessions(tmp_path, 2)
+        engine = MagicMock()
+        with patch("forge_council.cli.RoleMemory", return_value=memory), \
+             patch("forge_council.cli._get_store", return_value=MagicMock()), \
+             patch("forge_council.cli._make_engine", return_value=(engine, memory)):
+            _run_auto_evolve(str(tmp_path / "data"), False, min_sessions=5)
+        engine._async_evolve_role.assert_not_called()
+        assert "waiting" in capsys.readouterr().out.lower()
+
+    def test_auto_evolve_respects_min_calibrations(self, tmp_path):
+        """--min-calibrations flows through the auto path (was hardcoded 5)."""
+        memory = RoleMemory(db_path=tmp_path / "test.db")
+        for i in range(3):
+            exp = Experience(role=AgentRole.ARCHITECT, topic=f"T{i}", position=f"P{i}",
+                           outcome="confirmed", session_id=f"s{i}")
+            memory.record(exp)
+            memory.calibrate(exp.id, "confirmed", "")
+        engine = MagicMock()
+        report = MagicMock()
+        report.suggested_perspective_additions = ["perspective"]
+        report.suggested_framework_changes = []
+        engine._async_evolve_role = AsyncMock(return_value=report)
+        with patch("forge_council.cli.RoleMemory", return_value=memory), \
+             patch("forge_council.cli._get_store", return_value=MagicMock()), \
+             patch("forge_council.cli._make_engine", return_value=(engine, memory)), \
+             patch.object(EvolutionWriter, "apply", return_value={"applied": [], "skipped": []}):
+            _run_auto_evolve(str(tmp_path / "data"), False, min_sessions=0, min_calibrations=3)
+        engine._async_evolve_role.assert_called_once_with(
+            AgentRole.ARCHITECT, memory, min_calibrations=3)
+
+    def test_evolve_auto_delegates_to_auto_evolve(self, tmp_path):
+        """evolve --auto is the cron entry: delegates to _run_auto_evolve."""
+        with patch("forge_council.cli._run_auto_evolve") as mock_auto:
+            result = CliRunner().invoke(cli, [
+                "evolve", "--auto", "--min-sessions", "7", "--min-calibrations", "3",
+                "--data-dir", str(tmp_path / "data"),
+            ])
+        assert result.exit_code == 0, result.output
+        mock_auto.assert_called_once()
+        _, kwargs = mock_auto.call_args
+        assert kwargs["dry_run"] is True
+        assert kwargs["min_sessions"] == 7
+        assert kwargs["min_calibrations"] == 3
+
+    def test_evolve_auto_apply_writes(self, tmp_path):
+        """evolve --auto --apply switches to write mode (dry_run=False)."""
+        with patch("forge_council.cli._run_auto_evolve") as mock_auto:
+            result = CliRunner().invoke(cli, [
+                "evolve", "--auto", "--apply", "--data-dir", str(tmp_path / "data"),
+            ])
+        assert result.exit_code == 0, result.output
+        _, kwargs = mock_auto.call_args
+        assert kwargs["dry_run"] is False
+
+    def test_evolve_auto_real_noop_below_floor(self, tmp_path):
+        """evolve --auto on thin data exits 0 without touching the model."""
+        memory = self._memory_with_sessions(tmp_path, 1)
+        with patch("forge_council.cli.RoleMemory", return_value=memory), \
+             patch("forge_council.cli._get_store", return_value=MagicMock()), \
+             patch("forge_council.cli._make_engine", return_value=(MagicMock(), memory)):
+            result = CliRunner().invoke(cli, [
+                "evolve", "--auto", "--min-sessions", "5",
+                "--data-dir", str(tmp_path / "data"),
+            ])
+        assert result.exit_code == 0, result.output
+        assert "waiting" in result.output.lower()
+
+    def test_evolve_auto_conflicts_with_role(self, tmp_path):
+        """--auto cannot be combined with --role/--all."""
+        result = CliRunner().invoke(cli, [
+            "evolve", "--auto", "--role", "SystemArchitect",
+            "--data-dir", str(tmp_path / "data"),
+        ])
+        assert result.exit_code == 1
+        assert "cannot be combined" in result.output
+
 
 # ─── Auto-Evolve Tests ────────────────────────────────────────────────────────
 
