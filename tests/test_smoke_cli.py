@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""P0 smoke-test baseline for ForgeCouncil.
+
+Guards the CLI surface against regression:
+- Fresh-install dependency completeness (click etc. must be importable)
+- CLI command wiring (all commands registered, no import-time crashes)
+- Dimension registry loads from roles_data.yaml
+- auto_roster path returns valid AgentRole members (the effective_roles bug)
+- _parse_roles handles comma-separated and auto tokens
+
+These run without any API/proxy calls — they are the CI smoke baseline the
+design review demanded.  Fast (<5s), run before the full 5-minute suite.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from click.testing import CliRunner
+
+from forge_council import cli as cli_module
+from forge_council.cli import _parse_roles
+from forge_council.engine import CouncilEngine
+from forge_council.models import AgentRole
+
+
+# ─── Dependency completeness (fresh-install smoke) ───────────────────────────
+
+def test_click_is_available_for_cli_entry() -> None:
+    """Click must be importable — pyproject declares it, CLI entry depends on it."""
+    import click  # noqa: F401  (raises ImportError if missing)
+
+
+def test_cli_module_imports_without_error() -> None:
+    """Importing the CLI module must not crash (catches YAML/deps/wiring issues)."""
+    assert hasattr(cli_module, "cli")
+    assert hasattr(cli_module, "main")
+
+
+# ─── Command wiring ───────────────────────────────────────────────────────────
+
+def test_root_help_lists_all_commands() -> None:
+    runner = CliRunner()
+    result = runner.invoke(cli_module.cli, ["--help"])
+    assert result.exit_code == 0, result.output
+    for name in ("discuss", "calibrate", "evolve", "config", "dimensions",
+                 "dimension-add", "history", "scan", "migrate"):
+        assert name in result.output
+
+
+def test_dimensions_command_loads_registry(tmp_path: Path) -> None:
+    """dimensions must load the REVIEW_DIMENSIONS registry from YAML."""
+    runner = CliRunner()
+    result = runner.invoke(
+        cli_module.cli,
+        ["dimensions", "--data-dir", str(tmp_path / "data")],
+    )
+    assert result.exit_code == 0, result.output
+    # Registry is non-empty and includes core dimensions
+    assert "execution_reliability" in result.output or "执行可靠性" in result.output
+
+
+def test_config_command_runs_offline(tmp_path: Path) -> None:
+    runner = CliRunner()
+    result = runner.invoke(cli_module.cli, ["config"])
+    assert result.exit_code == 0, result.output
+    assert len(result.output) > 0
+
+
+def test_history_empty_reports_cleanly(tmp_path: Path) -> None:
+    """history on a fresh data dir must not crash."""
+    runner = CliRunner()
+    result = runner.invoke(
+        cli_module.cli,
+        ["history", "--data-dir", str(tmp_path / "fresh")],
+    )
+    assert result.exit_code == 0, result.output
+
+
+def test_dimension_add_help_available() -> None:
+    runner = CliRunner()
+    result = runner.invoke(cli_module.cli, ["dimension-add", "--help"])
+    assert result.exit_code == 0, result.output
+
+
+# ─── Role parsing & auto_roster regression (the effective_roles bug) ─────────
+
+def test_parse_roles_comma_separated() -> None:
+    roles = _parse_roles(("SystemArchitect,SoftwareDeveloper", "TheOpponent"))
+    assert roles == [AgentRole.ARCHITECT, AgentRole.DEVELOPER, AgentRole.REVIEWER]
+
+
+def test_parse_roles_invalid_raises_usage_error() -> None:
+    from click import BadParameter
+    with pytest.raises(BadParameter):
+        _parse_roles(("NotARole",))
+
+
+def test_auto_roster_session_has_valid_effective_roles() -> None:
+    """auto_roster must produce members with real AgentRole values (regression:
+    effective_roles was previously polluted with a non-enum type, crashing the
+    auto_roster path in the CLI)."""
+    engine = CouncilEngine()
+    session = engine.build_session(
+        "评审分布式系统的一致性设计",
+        roles=[],  # ignored when auto_roster=True
+        auto_roster=True,
+    )
+    assert session.members, "auto_roster selected no members"
+    for member in session.members:
+        assert isinstance(member.role, AgentRole), (
+            f"member.role is {type(member.role)!r}, expected AgentRole"
+        )
+        assert member.role.value, "empty role value"

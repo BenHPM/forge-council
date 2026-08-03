@@ -32,8 +32,11 @@ DEFAULT_TIER_MODELS: dict[str, str] = {
     "opus": "claude-opus-4-8",
 }
 
-# Module-level config cache: (content, mtime)
-_config_cache: tuple[dict[str, Any], float] | None = None
+# Module-level config cache: (path, content, mtime)
+# Keyed on path as well as mtime — otherwise a same-second replacement (or a
+# test patching CONFIG_PATH to a new file with an identical mtime) returns
+# stale content from a different file.
+_config_cache: tuple[Path, dict[str, Any], float] | None = None
 
 
 def load_config() -> dict[str, Any]:
@@ -51,8 +54,8 @@ def load_config() -> dict[str, Any]:
         return {}
 
     if _config_cache is not None:
-        cached_content, cached_mtime = _config_cache
-        if cached_mtime == mtime:
+        cached_path, cached_content, cached_mtime = _config_cache
+        if cached_path == CONFIG_PATH and cached_mtime == mtime:
             return cached_content
 
     try:
@@ -65,7 +68,7 @@ def load_config() -> dict[str, Any]:
         logger.error("Failed to read config.yaml: %s. Using defaults.", e)
         return {}
 
-    _config_cache = (content, mtime)
+    _config_cache = (CONFIG_PATH, content, mtime)
     return content
 
 

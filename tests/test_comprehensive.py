@@ -425,6 +425,10 @@ class TestEngine:
             return "Mock response from model."
 
         engine._call_model = mock_call
+        # _synthesize/_meta_review bypass _call_model and hit self.client directly —
+        # mock them so this unit test stays hermetic (no real proxy calls).
+        engine._synthesize = AsyncMock(return_value="Mock synthesis.")
+        engine._meta_review = AsyncMock(return_value=None)
         session = engine.build_session("test", [AgentRole.ARCHITECT])
         result = await engine.discuss(session, rounds=2)
         assert len(result.rounds) == 2
@@ -895,11 +899,18 @@ class TestPublicAPI:
         assert store is not None
 
     def test_library_usage_workflow(self):
-        """End-to-end: build session → discuss → get synthesis."""
+        """End-to-end: build session → discuss → get synthesis (hermetic)."""
         import asyncio
         from forge_council import CouncilEngine, AgentRole, ModelTier
 
         engine = CouncilEngine()
+        # Hermetic: replace the real AsyncAnthropic client and the
+        # direct-client synthesis/meta-review paths so no proxy call is made.
+        engine.client = MagicMock()
+        engine.client.messages = MagicMock()
+        engine.client.messages.create = AsyncMock()
+        engine._synthesize = AsyncMock(return_value="Mock synthesis.")
+        engine._meta_review = AsyncMock(return_value=None)
         session = engine.build_session(
             "Library test topic",
             [AgentRole.ARCHITECT, AgentRole.DEVELOPER],
