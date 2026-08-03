@@ -109,6 +109,24 @@ class DiscussionStore:
                 CREATE INDEX IF NOT EXISTS idx_discussions_created
                 ON discussions(created_at)
             """)
+            # v4: boundedness — session completion status + per-round partial flag.
+            # Old databases get the columns backfilled with their default values.
+            for ddl in (
+                "completion TEXT NOT NULL DEFAULT 'complete'",
+                "partial_reasons TEXT NOT NULL DEFAULT ''",
+            ):
+                try:
+                    conn.execute(f"ALTER TABLE discussions ADD COLUMN {ddl}")
+                except sqlite3.OperationalError:
+                    pass  # Column already exists
+            try:
+                conn.execute("ALTER TABLE discussion_rounds ADD COLUMN was_partial INTEGER NOT NULL DEFAULT 0")
+            except sqlite3.OperationalError:
+                pass  # Column already exists
+            conn.execute(
+                "INSERT OR IGNORE INTO schema_version (version) VALUES (?)",
+                (4,),
+            )
             conn.commit()
 
     def save(self, session: DiscussionSession) -> str:
@@ -139,8 +157,9 @@ class DiscussionStore:
             with sqlite3.connect(self.db_path) as conn:
                 conn.execute(
                     """INSERT OR REPLACE INTO discussions
-                       (id, topic, mode, members, rounds_count, synthesis, created_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                       (id, topic, mode, members, rounds_count, synthesis, created_at,
+                        completion, partial_reasons)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         session.id,
                         session.topic,
@@ -149,6 +168,8 @@ class DiscussionStore:
                         len(session.rounds),
                         session.synthesis,
                         session.created_at.isoformat(),
+                        session.completion,
+                        json.dumps(session.partial_reasons),
                     ),
                 )
                 # Delete existing rounds first to prevent accumulation on re-save
@@ -160,13 +181,14 @@ class DiscussionStore:
                 for rnd in session.rounds:
                     conn.execute(
                         """INSERT OR REPLACE INTO discussion_rounds
-                           (discussion_id, round_number, member_responses, member_errors)
-                           VALUES (?, ?, ?, ?)""",
+                           (discussion_id, round_number, member_responses, member_errors, was_partial)
+                           VALUES (?, ?, ?, ?, ?)""",
                         (
                             session.id,
                             rnd.round_number,
                             json.dumps(rnd.responses),
                             json.dumps(rnd.errors),
+                            1 if rnd.was_partial else 0,
                         ),
                     )
                 conn.commit()
@@ -221,6 +243,14 @@ class DiscussionStore:
             f"- **Rounds:** {len(session.rounds)}",
             f"- **Members:** {', '.join(m.role.value for m in session.members)}",
             "",
+        ]
+        if session.completion != "complete":
+            lines.append(f"- **Completion:** {session.completion}")
+            for reason in session.partial_reasons:
+                lines.append(f"  - {reason}")
+            lines.append("")
+
+        lines += [
             "---",
             "",
         ]
@@ -315,7 +345,8 @@ class DiscussionStore:
 
             # Load rounds
             round_rows = conn.execute(
-                "SELECT round_number, member_responses, member_errors FROM discussion_rounds "
+                "SELECT round_number, member_responses, member_errors, was_partial "
+                "FROM discussion_rounds "
                 "WHERE discussion_id = ? ORDER BY round_number",
                 (discussion_id,),
             ).fetchall()
@@ -325,6 +356,7 @@ class DiscussionStore:
                     round_number=r["round_number"],
                     responses=json.loads(r["member_responses"]),
                     errors=json.loads(r["member_errors"]),
+                    was_partial=bool(r["was_partial"]),
                 )
                 for r in round_rows
             ]
@@ -351,6 +383,15 @@ class DiscussionStore:
                     raw_response=mr_row["raw_response"] or "",
                 )
 
+            # Boundedness state — backfill defaults for pre-v4 databases where
+            # the columns don't exist yet.
+            completion = (
+                row["completion"] if "completion" in row.keys() else "complete"
+            )
+            partial_reasons = (
+                json.loads(row["partial_reasons"]) if row["partial_reasons"] else []
+            )
+
             return DiscussionSession(
                 id=row["id"],
                 topic=row["topic"],
@@ -360,6 +401,8 @@ class DiscussionStore:
                 synthesis=row["synthesis"],
                 created_at=datetime.fromisoformat(row["created_at"]),
                 meta_review=meta_review,
+                completion=completion,
+                partial_reasons=partial_reasons,
             )
 
     def list_recent(self, limit: int = 10) -> list[dict[str, Any]]:

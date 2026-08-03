@@ -796,12 +796,20 @@ def cli(ctx: click.Context):
 @click.option("--no-health-check", "no_health_check", is_flag=True,
               help="Skip the fail-fast proxy health probe before the discussion "
                    "(useful when the proxy is known to be briefly flaky).")
+@click.option("--discussion-timeout", "discussion_timeout", type=int, default=None,
+              help="Architectural wall-clock budget for the whole discussion (seconds). "
+                   "On expiry the discussion stops cleanly, synthesizes from the rounds "
+                   "that completed, and is marked PARTIAL instead of being killed externally.")
+@click.option("--max-words", "max_words", type=int, default=None,
+              help="Protocol-level output budget: instruct every expert to keep their "
+                   "response within N words. Bounds review scope architecturally.")
 def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | None,
             output: str | None, as_json: bool, quiet: bool, context_text: str | None,
             project_path: str | None, exclude_dirs: tuple[str, ...], triggered_by: str | None, auto_calibrate: bool, auto_evolve: bool,
             data_dir: str | None, council_type: str | None, session_mode: str | None,
             persist_only: bool, synthesis_text: str | None, member_responses_json: str | None,
-            meta_review: bool, meta_review_json: str | None, no_health_check: bool):
+            meta_review: bool, meta_review_json: str | None, no_health_check: bool,
+            discussion_timeout: int | None, max_words: int | None):
     """Run a council discussion on TOPIC."""
     if len(topic) > 2000:
         console.print("[red]Topic too long (max 2000 characters).[/red]")
@@ -961,6 +969,12 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
 
     engine, memory = _make_engine(data_dir)
     engine._meta_review_enabled = meta_review
+    # Boundedness knobs — architectural constraints so a review is never
+    # unbounded and never relies on an external wall-clock kill.
+    if discussion_timeout:
+        engine.discussion_timeout = discussion_timeout
+    if max_words:
+        engine.response_budget_words = max_words
 
     # Fail-fast: probe the proxy before committing to a full discussion.
     # A dead proxy would otherwise burn through members × rounds × retries
@@ -1019,6 +1033,13 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
                 break
         # Provide actionable guidance when discussion fails
         _print_failure_guidance(session, project_path, data_dir)
+    elif session.completion == "partial":
+        # First-class partial: discussion degraded (member errors or budget
+        # exhausted) but synthesis ran.  Emit a distinct completion marker so
+        # skill/cron integrations can accept or retry explicitly.
+        status = "partial"
+        for reason in session.partial_reasons:
+            console.print(f"[yellow]  ! {reason}[/yellow]")
     print(f"FORGE_COUNCIL_DONE={status}{error_detail}", file=sys.stderr, flush=True)
 
     # Emit checkpoint markers for interactive modes — skill layer can use

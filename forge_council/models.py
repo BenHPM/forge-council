@@ -120,6 +120,7 @@ class DiscussionRound(BaseModel):
     round_number: int
     responses: dict[str, str] = Field(default_factory=dict)  # member_id -> response
     errors: dict[str, str] = Field(default_factory=dict)    # member_id -> error message
+    was_partial: bool = False  # True when ≥1 member failed this round (degraded)
     timestamp: datetime = Field(default_factory=datetime.now)
 
 
@@ -167,6 +168,12 @@ class DiscussionSession(BaseModel):
                     "Serialized as string keys for JSON compatibility.",
     )
     meta_review: MetaReview | None = None
+    # Boundedness state — a session is "complete" when every member finished
+    # every round.  "partial" means some members/rounds degraded (errors, or the
+    # discussion budget was exhausted) but synthesis still ran; "failed" means
+    # the discussion aborted before producing a usable result.
+    completion: Literal["complete", "partial", "failed"] = "complete"
+    partial_reasons: list[str] = Field(default_factory=list)
 
 
 OutcomeType = Literal["confirmed", "rejected", "partial", "superseded", "unknown"]

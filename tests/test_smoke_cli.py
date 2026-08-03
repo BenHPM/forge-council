@@ -49,6 +49,37 @@ def test_root_help_lists_all_commands() -> None:
         assert name in result.output
 
 
+def test_discuss_help_shows_boundedness_flags() -> None:
+    """The boundedness flags must be wired into the discuss command."""
+    runner = CliRunner()
+    result = runner.invoke(cli_module.cli, ["discuss", "--help"])
+    assert result.exit_code == 0, result.output
+    assert "--discussion-timeout" in result.output
+    assert "--max-words" in result.output
+    assert "--no-health-check" in result.output
+
+
+def test_partial_session_emits_partial_marker(tmp_path: Path, monkeypatch) -> None:
+    """A degraded-but-usable discussion must emit FORGE_COUNCIL_DONE=partial."""
+    def fake_run(engine, session, rounds, on_progress=None):
+        session.completion = "partial"
+        session.partial_reasons = ["Round 1: SecurityArchitect failed — proxy blip"]
+        return session, True
+
+    monkeypatch.setattr(cli_module, "_run_discuss_with_progress", fake_run)
+    runner = CliRunner()
+    result = runner.invoke(cli_module.cli, [
+        "discuss", "boundedness topic",
+        "--roles", "SystemArchitect",
+        "--rounds", "1",
+        "--no-health-check",
+        "--quiet",
+        "--data-dir", str(tmp_path / "data"),
+    ])
+    assert result.exit_code == 0, result.output
+    assert "FORGE_COUNCIL_DONE=partial" in result.stderr
+
+
 def test_dimensions_command_loads_registry(tmp_path: Path) -> None:
     """dimensions must load the REVIEW_DIMENSIONS registry from YAML."""
     runner = CliRunner()

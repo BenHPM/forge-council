@@ -187,6 +187,8 @@ Respond with ONLY a JSON object:
         memory: RoleMemory | None = None,
         memory_limit: int = 3,
         model_overrides: dict[ModelTier, str] | None = None,
+        discussion_timeout: int | None = None,
+        response_budget_words: int | None = None,
     ):
         self.proxy_url = proxy_url
         self.timeout = timeout
@@ -197,6 +199,15 @@ Respond with ONLY a JSON object:
         self.api_key = _normalize_api_key(api_key)
         self.client = AsyncAnthropic(api_key=self.api_key, base_url=proxy_url)
         self.model_overrides = model_overrides or {}
+        # Boundedness knobs.  A discussion is architecturally bounded so it
+        # never relies on an external wall-clock kill (e.g. a cron timeout):
+        #   - discussion_timeout: whole-discussion deadline; on expiry the
+        #     remaining rounds are skipped and the session is marked partial.
+        #   - response_budget_words: protocol-level output budget injected into
+        #     every member prompt to keep individual reviews bounded.
+        # Both default to None = unbounded, preserving legacy behavior.
+        self.discussion_timeout = discussion_timeout
+        self.response_budget_words = response_budget_words
         # Meta-review: enabled by default, can be disabled via CLI --no-meta-review
         self._meta_review_enabled: bool = True
         # Circuit breaker: protects against cascading failures when proxy is down
@@ -545,6 +556,13 @@ Respond with ONLY a JSON object:
                     f"<user-topic>{session.topic}</user-topic>\n\n"
                     f"Be concise but thorough. State your position clearly with reasoning."
                 )
+            # Protocol-level output budget: bounds each review so an expert
+            # cannot generate an unbounded response (the architectural bound).
+            if self.response_budget_words:
+                prompt += (
+                    f"\n\nPlease keep your response within {self.response_budget_words} words — "
+                    f"state your position first, then concise reasoning. No filler."
+                )
             return await self._call_model(member, prompt, model_override=round_model_id)
 
         tasks = [_call_with_context(m) for m in session.members]
@@ -559,6 +577,10 @@ Respond with ONLY a JSON object:
                 error_count += 1
             else:
                 round_data.responses[member.id] = result
+
+        # First-class partial: any member failure this round makes it degraded
+        # (an all-failed round raises below and marks the session "failed").
+        round_data.was_partial = error_count > 0
 
         if error_count == len(session.members):
             errors_summary = "; ".join(f"{m.role.value}: {round_data.errors[m.id]}" for m in session.members)
@@ -932,13 +954,49 @@ Respond with ONLY a JSON object:
             if on_progress:
                 on_progress(phase, detail)
 
+        # Architectural wall-clock bound for the whole discussion.  When set,
+        # the engine stops cleanly on expiry (marking the session partial) so
+        # callers never have to rely on an external kill to bound a review.
+        deadline = (
+            time.monotonic() + self.discussion_timeout
+            if self.discussion_timeout
+            else None
+        )
+
         _report("start", f"Starting {rounds} rounds with {len(session.members)} members")
         for i in range(1, rounds + 1):
+            if deadline is not None and time.monotonic() >= deadline:
+                reason = (
+                    f"Discussion budget exhausted after {i - 1}/{rounds} rounds "
+                    f"({self.discussion_timeout}s) — remaining rounds skipped"
+                )
+                session.completion = "partial"
+                session.partial_reasons.append(reason)
+                logger.warning(reason)
+                _report("round_skipped", f"Round {i} skipped: budget exhausted")
+                break
             _report("round_start", f"Round {i}/{rounds}")
             for member in session.members:
                 _report("member_call", f"{member.role.value} responding...")
-            round_data = await self._round(session, i)
+            try:
+                round_data = await self._round(session, i)
+            except RuntimeError as exc:
+                # All members failed this round — the discussion aborted without
+                # a usable result.  Mark the session so the caller's reference
+                # reflects the failure, then propagate (existing behavior).
+                session.completion = "failed"
+                session.partial_reasons.append(str(exc))
+                raise
             session.rounds.append(round_data)
+            if round_data.was_partial:
+                if session.completion == "complete":
+                    session.completion = "partial"
+                for member_id, err in round_data.errors.items():
+                    role = next(
+                        (m.role.value for m in session.members if m.id == member_id),
+                        member_id,
+                    )
+                    session.partial_reasons.append(f"Round {i}: {role} failed — {err}")
             _report("round_complete", f"Round {i} done")
 
         _report("synthesizing", "Synthesizing final recommendation...")
