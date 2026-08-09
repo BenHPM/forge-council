@@ -606,6 +606,47 @@ def _load_dimensions_from_yaml(raw: dict) -> dict[str, dict[str, Any]]:
     return dimensions
 
 
+def _merge_override_file(
+    override_file: Path,
+    merged_perspectives: dict[AgentRole, str],
+    merged_prompts: dict[AgentRole, str],
+    merged_dimensions: dict[str, dict[str, Any]],
+    _value_to_role: dict[str, AgentRole],
+) -> bool:
+    """Merge one ``role_overrides.yaml`` file into the merged dicts (in place).
+
+    Returns True if the file existed and was merged, False otherwise.
+    """
+    if not override_file.exists():
+        return False
+    try:
+        override_raw = yaml.safe_load(override_file.read_text(encoding="utf-8"))
+    except Exception:
+        logger.warning("Failed to load %s — skipping", override_file, exc_info=True)
+        return False
+    if not isinstance(override_raw, dict):
+        logger.warning("%s is not a dict — skipping", override_file)
+        return False
+
+    override_perspectives = override_raw.get("ROLE_PERSPECTIVES", {})
+    if isinstance(override_perspectives, dict):
+        for key, val in override_perspectives.items():
+            role = _value_to_role.get(key)
+            if role is not None and isinstance(val, str):
+                merged_perspectives[role] = val
+
+    override_prompts = override_raw.get("ROLE_PROMPTS", {})
+    if isinstance(override_prompts, dict):
+        for key, val in override_prompts.items():
+            role = _value_to_role.get(key)
+            if role is not None and isinstance(val, str):
+                merged_prompts[role] = val
+
+    merged_dimensions.update(_load_dimensions_from_yaml(override_raw))
+    logger.debug("Loaded role overrides from %s", override_file)
+    return True
+
+
 def _load_yaml_data() -> tuple[dict[AgentRole, str], dict[AgentRole, str], dict[str, dict[str, Any]]]:
     """Load ROLE_PERSPECTIVES, ROLE_PROMPTS, and REVIEW_DIMENSIONS from roles_data.yaml.
 
@@ -659,35 +700,23 @@ def _load_yaml_data() -> tuple[dict[AgentRole, str], dict[AgentRole, str], dict[
     # Load package-level dimensions
     merged_dimensions = _load_dimensions_from_yaml(raw)
 
-    # Layer 3: project-specific overrides from role_overrides.yaml
+    # Layer 3: overrides on top of the package defaults.
+    #  3a. Global growth overrides (~/.forge-council/growth/role_overrides.yaml):
+    #      evolution (L3) analyzes cross-project calibration data, so its output
+    #      is shared and every project invocation picks it up.
+    #  3b. Project-specific overrides — applied last so a project can tune the
+    #      shared evolution for its own context.
     try:
-        from forge_council.data_dir import resolve_data_dir
-        project_dir = resolve_data_dir()
-        override_file = project_dir / "role_overrides.yaml"
-        if override_file.exists():
-            override_raw = yaml.safe_load(override_file.read_text(encoding="utf-8"))
-            if isinstance(override_raw, dict):
-                override_perspectives = override_raw.get("ROLE_PERSPECTIVES", {})
-                if isinstance(override_perspectives, dict):
-                    for key, val in override_perspectives.items():
-                        role = _value_to_role.get(key)
-                        if role is not None and isinstance(val, str):
-                            merged_perspectives[role] = val
-
-                override_prompts = override_raw.get("ROLE_PROMPTS", {})
-                if isinstance(override_prompts, dict):
-                    for key, val in override_prompts.items():
-                        role = _value_to_role.get(key)
-                        if role is not None and isinstance(val, str):
-                            merged_prompts[role] = val
-
-                # Merge project-level dimensions (override package-level)
-                override_dimensions = _load_dimensions_from_yaml(override_raw)
-                merged_dimensions.update(override_dimensions)
-            logger.debug("Loaded project role overrides from %s", override_file)
+        from forge_council.data_dir import resolve_data_dir, resolve_growth_overrides_path
+        for override_file in (
+            resolve_growth_overrides_path(),
+            resolve_data_dir() / "role_overrides.yaml",
+        ):
+            _merge_override_file(override_file, merged_perspectives, merged_prompts,
+                                 merged_dimensions, _value_to_role)
     except Exception:
-        # Project overrides are optional — don't fail if unavailable
-        logger.debug("No project role overrides loaded", exc_info=True)
+        # Overrides are optional — don't fail if unavailable
+        logger.debug("No role overrides loaded", exc_info=True)
 
     return merged_perspectives, merged_prompts, merged_dimensions
 
@@ -758,23 +787,32 @@ def get_dimension_checks(role: AgentRole) -> str:
 
 
 def _load_project_dimensions() -> dict[str, dict[str, Any]]:
-    """Load only project-level dimensions from role_overrides.yaml.
+    """Load dimensions from role_overrides.yaml files (global + project).
 
-    Returns empty dict if no project overrides exist or they contain
+    Reads both the shared growth overrides and the project's own overrides
+    (project wins on key collisions), so evolution-discovered dimensions
+    apply across projects just like the base load in :func:`_load_yaml_data`.
+
+    Returns empty dict if no override files exist or they contain
     no REVIEW_DIMENSIONS section.
     """
+    dimensions: dict[str, dict[str, Any]] = {}
     try:
-        from forge_council.data_dir import resolve_data_dir
-        project_dir = resolve_data_dir()
-        override_file = project_dir / "role_overrides.yaml"
-        if not override_file.exists():
-            return {}
-        raw = yaml.safe_load(override_file.read_text(encoding="utf-8"))
-        if not isinstance(raw, dict):
-            return {}
-        raw_dims = raw.get("REVIEW_DIMENSIONS", {})
-        if not isinstance(raw_dims, dict):
-            return {}
-        return {k: v for k, v in raw_dims.items() if isinstance(v, dict)}
+        from forge_council.data_dir import resolve_data_dir, resolve_growth_overrides_path
+        for override_file in (
+            resolve_growth_overrides_path(),
+            resolve_data_dir() / "role_overrides.yaml",
+        ):
+            if not override_file.exists():
+                continue
+            raw = yaml.safe_load(override_file.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                continue
+            raw_dims = raw.get("REVIEW_DIMENSIONS", {})
+            if isinstance(raw_dims, dict):
+                for k, v in raw_dims.items():
+                    if isinstance(v, dict):
+                        dimensions[k] = v
     except Exception:
         return {}
+    return dimensions

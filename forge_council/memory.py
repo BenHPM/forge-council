@@ -301,6 +301,7 @@ class RoleMemory:
             outcome=row["outcome"],
             outcome_notes=row["outcome_notes"] or "",
             session_id=row["session_id"],
+            project_name=row["project_name"] if "project_name" in row.keys() else "",
             created_at=datetime.fromisoformat(row["created_at"]),
             calibrated_at=(
                 datetime.fromisoformat(row["calibrated_at"])

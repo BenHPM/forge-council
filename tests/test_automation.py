@@ -12,8 +12,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
 from click.testing import CliRunner
 
+from forge_council.calibration import Calibrator
 from forge_council.cli import cli, _run_auto_calibrate, _run_auto_evolve
-from forge_council.evolution import EvolutionReport, EvolutionWriter
+from forge_council.evolution import EvolutionEngine, EvolutionReport, EvolutionWriter
 from forge_council.engine import CouncilEngine
 from forge_council.memory import RoleMemory
 from forge_council.models import AgentRole, DiscussionSession, Experience
@@ -722,8 +723,9 @@ class TestEvolveCLI:
         assert "Dry run" in result.output
 
     def test_evolve_apply_writes_to_data_dir(self, tmp_path):
-        """F8: evolve --apply must write into the --data-dir target, not the
-        package's roles_data.yaml (which previously ignored --data-dir)."""
+        """F8: evolve --apply with --scope project must write into the --data-dir
+        target, not the package's roles_data.yaml (which previously ignored
+        --data-dir)."""
         store = DiscussionStore(db_path=tmp_path / "test.db")
         memory = RoleMemory(db_path=tmp_path / "test.db")
         for i in range(6):
@@ -749,6 +751,7 @@ class TestEvolveCLI:
                                   new_callable=AsyncMock, side_effect=async_side):
                     result = runner.invoke(cli, [
                         "evolve", "--role", "SystemArchitect", "--apply",
+                        "--scope", "project",
                         "--data-dir", str(tmp_path / "data"),
                     ])
 
@@ -756,6 +759,91 @@ class TestEvolveCLI:
         target = tmp_path / "data" / "role_overrides.yaml"
         assert target.exists(), "evolution suggestions must write into --data-dir"
         assert "SystemArchitect" in target.read_text(encoding="utf-8")
+
+    def test_evolve_apply_writes_global_by_default(self, tmp_path):
+        """P1-6: evolve --apply defaults to the shared growth overrides so every
+        project picks up the same evolution (calibration data is cross-project)."""
+        store = DiscussionStore(db_path=tmp_path / "test.db")
+        memory = RoleMemory(db_path=tmp_path / "test.db")
+        for i in range(6):
+            exp = Experience(role=AgentRole.ARCHITECT, topic=f"T{i}", position=f"P{i}",
+                           outcome="confirmed", session_id=f"s{i}")
+            memory.record(exp)
+            memory.calibrate(exp.id, "confirmed", "")
+
+        global_file = tmp_path / "growth" / "role_overrides.yaml"
+        runner = CliRunner()
+        with patch("forge_council.cli._get_store", return_value=store):
+            with patch("forge_council.cli._make_engine") as mock_make:
+                engine = CouncilEngine()
+                mock_make.return_value = (engine, memory)
+
+                async def async_side(role, *args, **kwargs):
+                    r = EvolutionReport(role)
+                    r.suggested_perspective_additions = [f"{role.value} addition"]
+                    r.suggested_framework_changes = []
+                    r.confidence = "medium"
+                    return r
+
+                with patch.object(engine, "_async_evolve_role",
+                                  new_callable=AsyncMock, side_effect=async_side):
+                    with patch("forge_council.cli.resolve_growth_overrides_path",
+                               return_value=global_file):
+                        result = runner.invoke(cli, [
+                            "evolve", "--role", "SystemArchitect", "--apply",
+                            "--data-dir", str(tmp_path / "data"),
+                        ])
+
+        assert result.exit_code == 0, result.output
+        assert global_file.exists(), "default scope must write the shared growth overrides"
+        assert "SystemArchitect" in global_file.read_text(encoding="utf-8")
+        assert not (tmp_path / "data" / "role_overrides.yaml").exists()
+
+    def test_roles_load_global_then_project_overrides(self, tmp_path, monkeypatch):
+        """P1-6: roles load merges the shared growth overrides, then the project's
+        own overrides win on collision — evolution output reaches every project
+        while each project can still tune it."""
+        import forge_council.roles as roles_mod
+
+        global_file = tmp_path / "growth" / "role_overrides.yaml"
+        global_file.parent.mkdir(parents=True, exist_ok=True)
+        global_file.write_text(
+            "ROLE_PERSPECTIVES:\n"
+            "  SystemArchitect: 'GLOBAL evolved perspective'\n"
+            "REVIEW_DIMENSIONS:\n"
+            "  evolved_dim:\n"
+            "    display_name: 'Evolved Dimension'\n"
+            "    description: 'added by evolution'\n"
+            "    default_roles: [SystemArchitect]\n",
+            encoding="utf-8",
+        )
+        proj_dir = tmp_path / "proj"
+        monkeypatch.setattr("forge_council.data_dir.resolve_growth_overrides_path",
+                            lambda: global_file)
+        monkeypatch.setattr("forge_council.data_dir.resolve_data_dir",
+                            lambda: proj_dir)
+
+        # No project override file yet → global evolution applies.
+        perspectives, prompts, dims = roles_mod._load_yaml_data()
+        assert perspectives[AgentRole.ARCHITECT] == "GLOBAL evolved perspective"
+        assert "evolved_dim" in dims
+        assert dims["evolved_dim"]["display_name"] == "Evolved Dimension"
+
+        # Project override wins on the role perspective; global dimension stays.
+        proj_file = proj_dir / "role_overrides.yaml"
+        proj_file.parent.mkdir(parents=True, exist_ok=True)
+        proj_file.write_text(
+            "ROLE_PERSPECTIVES:\n"
+            "  SystemArchitect: 'PROJECT tuned perspective'\n",
+            encoding="utf-8",
+        )
+        perspectives2, _, dims2 = roles_mod._load_yaml_data()
+        assert perspectives2[AgentRole.ARCHITECT] == "PROJECT tuned perspective"
+        assert "evolved_dim" in dims2
+
+        # _load_project_dimensions also sees both layers.
+        proj_dims = roles_mod._load_project_dimensions()
+        assert "evolved_dim" in proj_dims
 
 
 # ─── Discuss Automation Tests ─────────────────────────────────────────────────
@@ -880,3 +968,525 @@ class TestDiscussAutomation:
                                     assert call_args[1]["dry_run"] is True
 
         assert result.exit_code == 0
+
+
+# ─── Batch Calibration (calibrate --all) ──────────────────────────────────────
+
+class TestCalibrateAll:
+    """P1: batch-calibrate every uncalibrated experience across all projects.
+
+    Experiences live in the shared growth DB but the outcome (synthesis) lives
+    in each project's own store. --all groups by session_id and calibrates each
+    session against its origin project's store; sessions with no synthesis are
+    skipped and reported instead of being silently left uncalibrated.
+    """
+
+    def _make_batch_scenario(self, tmp_path):
+        import asyncio as _asyncio
+        # Two origin projects, each with a session that produced a synthesis.
+        proj_a = tmp_path / "proj-a"
+        proj_a.mkdir()
+        store_a = DiscussionStore(db_path=proj_a / "forge_council.db")
+        session_a = DiscussionSession(topic="A", members=[], rounds=[],
+                                      synthesis="Council recommends A.")
+        store_a.save(session_a)
+
+        proj_b = tmp_path / "proj-b"
+        proj_b.mkdir()
+        store_b = DiscussionStore(db_path=proj_b / "forge_council.db")
+        session_b = DiscussionSession(topic="B", members=[], rounds=[],
+                                      synthesis="Council recommends B.")
+        store_b.save(session_b)
+
+        memory = RoleMemory(db_path=tmp_path / "growth.db")
+        for role in [AgentRole.ARCHITECT, AgentRole.DEVELOPER]:
+            memory.record(Experience(role=role, topic="A", position="Yes",
+                                     session_id=session_a.id), project_name="proj-a")
+        memory.record(Experience(role=AgentRole.ARCHITECT, topic="B", position="No",
+                                 session_id=session_b.id), project_name="proj-b")
+        # Orphan: session with no synthesis in its origin store → must be skipped.
+        memory.record(Experience(role=AgentRole.REVIEWER, topic="Orphan", position="Maybe",
+                                 session_id="orphan-session"), project_name="proj-a")
+        return memory
+
+    @staticmethod
+    def _fake_resolve(tmp_path):
+        """resolve_data_dir(project_name=...) → tmp_path/<project_name>."""
+        from unittest.mock import patch
+
+        def resolver(data_dir=None, project_name=None):
+            return tmp_path / project_name
+
+        return patch("forge_council.data_dir.resolve_data_dir", side_effect=resolver)
+
+    def test_batch_calibrates_all_projects(self, tmp_path):
+        import asyncio
+        from forge_council.calibration import Calibrator, calibrate_all_uncalibrated
+
+        memory = self._make_batch_scenario(tmp_path)
+
+        async def mock_calibrate(exp, outcome_summary):
+            return {"outcome": "confirmed", "notes": "auto-batch"}
+
+        with self._fake_resolve(tmp_path):
+            with patch.object(Calibrator, "_calibrate_experience",
+                              new_callable=AsyncMock, side_effect=mock_calibrate):
+                result = asyncio.run(calibrate_all_uncalibrated(memory))
+
+        assert result["sessions_processed"] == 2
+        assert result["sessions_skipped"] == 1
+        assert len(result["calibrations"]) == 3
+        # Orphan skipped with an honest reason, not silently dropped.
+        assert result["skipped_sessions"][0]["session_id"] == "orphan-session"
+        assert "no synthesis" in result["skipped_sessions"][0]["reason"]
+
+        # Outcomes persisted to the growth DB.
+        updated = RoleMemory(db_path=tmp_path / "growth.db")
+        assert updated.stats()["calibrated"] == 3
+        # The orphan (no synthesis) stays uncalibrated — exactly one remains.
+        remaining = updated.load_uncalibrated(limit=10)
+        assert len(remaining) == 1
+        assert remaining[0].session_id == "orphan-session"
+
+    def test_batch_nothing_uncalibrated(self, tmp_path):
+        import asyncio
+        from forge_council.calibration import calibrate_all_uncalibrated
+
+        memory = RoleMemory(db_path=tmp_path / "growth.db")
+        result = asyncio.run(calibrate_all_uncalibrated(memory))
+        assert result["note"]
+        assert result["total_uncalibrated"] == 0
+        assert result["calibrations"] == []
+
+    def test_calibrate_all_cli_flag(self, tmp_path):
+        """calibrate --all runs the batch path via the CLI."""
+        runner = CliRunner()
+
+        async def fake_all(memory, limit=200):
+            return {
+                "total_uncalibrated": 2,
+                "sessions_processed": 1,
+                "sessions_skipped": 0,
+                "calibrations": [{
+                    "session_id": "s1", "role": "SystemArchitect",
+                    "outcome": "confirmed", "notes": "n",
+                }],
+                "skipped_sessions": [],
+            }
+
+        with patch("forge_council.cli.RoleMemory") as mock_mem:
+            mock_mem.return_value.count_sessions.return_value = 10
+            mock_mem.return_value.load_uncalibrated.return_value = [MagicMock()] * 2
+            with patch("forge_council.calibration.calibrate_all_uncalibrated",
+                       new_callable=AsyncMock, side_effect=fake_all):
+                result = runner.invoke(cli, ["calibrate", "--all", "--data-dir", str(tmp_path / "data")])
+
+        assert result.exit_code == 0, result.output
+        assert "Batch-calibrating" in result.output
+        assert "Calibrated 1/1" in result.output
+
+    def test_calibrate_all_and_session_id_mutually_exclusive(self, tmp_path):
+        runner = CliRunner()
+        result = runner.invoke(cli, [
+            "calibrate", "--all", "--session-id", "abc",
+            "--data-dir", str(tmp_path / "data"),
+        ])
+        assert result.exit_code == 1
+        assert "mutually exclusive" in result.output
+
+    def test_calibrate_requires_target(self, tmp_path):
+        runner = CliRunner()
+        result = runner.invoke(cli, ["calibrate", "--data-dir", str(tmp_path / "data")])
+        assert result.exit_code == 1
+        assert "Specify --session-id" in result.output
+
+    def test_calibrate_all_reports_evolve_eligibility(self, tmp_path):
+        """P2: after batch calibration, roles crossing the L3 threshold are
+        flagged so the L2→L3 handoff is visible, not a dead end."""
+        runner = CliRunner()
+
+        async def fake_all(memory, limit=200):
+            return {
+                "total_uncalibrated": 6,
+                "sessions_processed": 1,
+                "sessions_skipped": 0,
+                "calibrations": [{
+                    "session_id": "s", "role": "SystemArchitect",
+                    "outcome": "confirmed", "notes": "n",
+                }],
+                "skipped_sessions": [],
+            }
+
+        # SystemArchitect already has 6 calibrated experiences (≥ threshold 5).
+        memory = RoleMemory(db_path=tmp_path / "growth.db")
+        for i in range(6):
+            exp = Experience(role=AgentRole.ARCHITECT, topic=f"T{i}", position=f"P{i}",
+                             outcome="confirmed", session_id=f"s{i}")
+            memory.record(exp)
+            memory.calibrate(exp.id, "confirmed", "")
+
+        with patch.object(memory, "load_uncalibrated", return_value=[MagicMock()] * 6):
+            with patch("forge_council.cli.RoleMemory", return_value=memory):
+                with patch("forge_council.calibration.calibrate_all_uncalibrated",
+                           new_callable=AsyncMock, side_effect=fake_all):
+                    result = runner.invoke(cli, ["calibrate", "--all", "--data-dir", str(tmp_path / "data")])
+
+        assert result.exit_code == 0, result.output
+        assert "Roles ready for evolution" in result.output
+        assert "SystemArchitect" in result.output
+        assert "evolve --all --apply" in result.output
+
+    def test_calibrate_all_evolution_closed_loop_apply(self, tmp_path):
+        """P2: the full loop — batch calibrate then evolve --all --apply —
+        writes evolution suggestions into the project override file."""
+        import yaml
+        runner = CliRunner()
+
+        async def fake_all(memory, limit=200):
+            return {
+                "total_uncalibrated": 6,
+                "sessions_processed": 1,
+                "sessions_skipped": 0,
+                "calibrations": [{
+                    "session_id": "s", "role": "SystemArchitect",
+                    "outcome": "confirmed", "notes": "n",
+                }],
+                "skipped_sessions": [],
+            }
+
+        memory = RoleMemory(db_path=tmp_path / "growth.db")
+        for i in range(6):
+            exp = Experience(role=AgentRole.ARCHITECT, topic=f"T{i}", position=f"P{i}",
+                             outcome="confirmed", session_id=f"s{i}")
+            memory.record(exp)
+            memory.calibrate(exp.id, "confirmed", "")
+
+        with patch.object(memory, "load_uncalibrated", return_value=[MagicMock()] * 6):
+            with patch("forge_council.cli.RoleMemory", return_value=memory):
+                with patch("forge_council.calibration.calibrate_all_uncalibrated",
+                           new_callable=AsyncMock, side_effect=fake_all):
+                    result = runner.invoke(cli, ["calibrate", "--all", "--data-dir", str(tmp_path / "data")])
+        assert result.exit_code == 0, result.output
+
+        # Now evolve the qualifying role and apply to the project override.
+        engine = CouncilEngine()
+        mock_report = EvolutionReport(AgentRole.ARCHITECT)
+        mock_report.suggested_perspective_additions = ["Consider distributed systems."]
+        mock_report.suggested_framework_changes = []
+        mock_report.confidence = "high"
+
+        with patch("forge_council.cli._get_store", return_value=MagicMock()):
+            with patch("forge_council.cli._make_engine", return_value=(engine, memory)):
+                with patch.object(engine, "_async_evolve_role",
+                                  new_callable=AsyncMock, return_value=mock_report):
+                    result2 = runner.invoke(cli, [
+                        "evolve", "--role", "SystemArchitect", "--apply",
+                        "--scope", "project",
+                        "--data-dir", str(tmp_path / "data"),
+                    ])
+
+        assert result2.exit_code == 0, result2.output
+        target = tmp_path / "data" / "role_overrides.yaml"
+        assert target.exists(), "evolve --apply must write the project override"
+        content = yaml.safe_load(target.read_text(encoding="utf-8"))
+        assert "SystemArchitect" in content.get("ROLE_PERSPECTIVES", {})
+
+
+# ─── Cross-Project Blind-Spot Aggregation (dimensions --all-projects) ─────────
+
+class TestDimensionsAllProjects:
+    """P3: blind-spot signals and dimension coverage are most meaningful
+    cross-project (L2/L3 growth is shared). --all-projects aggregates across
+    every project store instead of just the current one, so a blind spot seen
+    in one project can inform the shared role registry."""
+
+    def _make_project_with_signal(self, tmp_path, project_name, signal_type, description):
+        from forge_council.models import BlindSpotSignal, DiscussionSession, MetaReview
+        proj = tmp_path / project_name
+        proj.mkdir()
+        store = DiscussionStore(db_path=proj / "forge_council.db")
+        session = DiscussionSession(
+            topic=f"{project_name} topic", members=[], rounds=[], synthesis="S",
+            meta_review=MetaReview(blind_spot_signals=[
+                BlindSpotSignal(signal_type=signal_type, description=description, severity="medium"),
+            ]),
+        )
+        store.save(session)
+        return store
+
+    def test_signals_all_projects_aggregates_across_stores(self, tmp_path):
+        import json as _json
+        self._make_project_with_signal(tmp_path, "proj-a", "contradiction", "A contradiction")
+        self._make_project_with_signal(tmp_path, "proj-b", "homogeneity", "B groupthink")
+
+        runner = CliRunner()
+        with patch("forge_council.data_dir.DEFAULT_DATA_ROOT", tmp_path):
+            result = runner.invoke(cli, ["dimensions", "--signals", "--all-projects", "--json"])
+
+        assert result.exit_code == 0, result.output
+        signals = _json.loads(result.output)
+        pairs = {(s.get("signal_type"), s.get("_project")) for s in signals}
+        assert ("contradiction", "proj-a") in pairs
+        assert ("homogeneity", "proj-b") in pairs
+
+    def test_signals_default_is_single_project(self, tmp_path):
+        """Without --all-projects, only the current project's store is read."""
+        import json as _json
+        self._make_project_with_signal(tmp_path, "proj-a", "contradiction", "A")
+        self._make_project_with_signal(tmp_path, "proj-b", "homogeneity", "B")
+
+        runner = CliRunner()
+        # Default mode resolves the *current* project via _get_store, which uses
+        # the real project detection - point --data-dir at proj-a so only its
+        # signals are visible.
+        with patch("forge_council.data_dir.DEFAULT_DATA_ROOT", tmp_path):
+            result = runner.invoke(cli, [
+                "dimensions", "--signals", "--json",
+                "--data-dir", str(tmp_path / "proj-a"),
+            ])
+
+        assert result.exit_code == 0, result.output
+        signals = _json.loads(result.output)
+        types = {s.get("signal_type") for s in signals}
+        assert "contradiction" in types
+        assert "homogeneity" not in types
+
+    def test_activity_all_projects_counts_cross_project(self, tmp_path):
+        """--activity --all-projects totals sessions across every project."""
+        import json as _json
+        self._make_project_with_signal(tmp_path, "proj-a", "contradiction", "A")
+        self._make_project_with_signal(tmp_path, "proj-b", "homogeneity", "B")
+
+        runner = CliRunner()
+        with patch("forge_council.data_dir.DEFAULT_DATA_ROOT", tmp_path):
+            result = runner.invoke(cli, ["dimensions", "--activity", "--all-projects", "--json"])
+
+        assert result.exit_code == 0, result.output
+        stats = _json.loads(result.output)
+        # 2 sessions across both projects - the activity total reflects this.
+        # (Dimension coverage stays 0 because the test signals carry no
+        # covered_dimensions, but the call must not error on cross-project read.)
+        assert isinstance(stats, dict)
+
+    def test_signals_all_projects_text_shows_project_column(self, tmp_path):
+        """The text view adds a Project column when --all-projects is set."""
+        self._make_project_with_signal(tmp_path, "proj-a", "contradiction", "A contradiction")
+
+        runner = CliRunner()
+        with patch("forge_council.data_dir.DEFAULT_DATA_ROOT", tmp_path):
+            result = runner.invoke(cli, ["dimensions", "--signals", "--all-projects"])
+
+        assert result.exit_code == 0, result.output
+        assert "proj-a" in result.output
+        assert "all projects" in result.output
+
+# ─── Regression: max_tokens / thinking / summary fixes (P2-6) ────────────────
+
+class TestRegressionModelCallFixes:
+    """Regression tests for the extended-thinking starvation fixes.
+
+    Root cause (2026-08): the cc-switch proxy ignores ``thinking={"type":
+    "disabled"}`` and sonnet still emits a long thinking block on complex
+    prompts.  A small ``max_tokens`` let that block eat the whole budget, so
+    the JSON text block was never produced and every calibration / evolution /
+    meta-review silently collapsed with "Expecting value at char 0" — which is
+    what made the L2/L3 loop look perpetually dead.  The fix raised
+    ``max_tokens`` to 16384 on every JSON-extraction path (a ceiling only —
+    billing is actual usage) and preserved raw output on parse failure instead
+    of silently degrading.  These tests lock that contract in.
+    """
+
+    # ── calibration ────────────────────────────────────────────────────────
+
+    @pytest.mark.asyncio
+    async def test_calibrate_experience_large_max_tokens_and_disabled_thinking(self):
+        """_calibrate_experience must call the client with max_tokens=16384
+        and thinking disabled."""
+        seen = {}
+
+        async def fake_create(**kwargs):
+            seen.update(kwargs)
+            block = MagicMock()
+            block.text = '{"outcome": "confirmed", "notes": "n"}'
+            response = MagicMock()
+            response.content = [block]
+            return response
+
+        calibrator = Calibrator(client=MagicMock())
+        calibrator.client.messages.create = fake_create
+        exp = Experience(role=AgentRole.ARCHITECT, topic="t", position="p")
+        result = await calibrator._calibrate_experience(exp, "outcome summary")
+        assert seen["max_tokens"] == 16384
+        assert seen["thinking"] == {"type": "disabled"}
+        assert result == {"outcome": "confirmed", "notes": "n"}
+
+    @pytest.mark.asyncio
+    async def test_calibrate_parse_failure_preserves_raw_output(self):
+        """A parse failure must carry a CALIBRATION_ERROR prefix plus the raw
+        model output — NOT a silent 'unknown' that hides the failure."""
+        async def fake_create(**kwargs):
+            block = MagicMock()
+            block.text = "Sure, here's my chain of thought... but no JSON"
+            response = MagicMock()
+            response.content = [block]
+            return response
+
+        calibrator = Calibrator(client=MagicMock())
+        calibrator.client.messages.create = fake_create
+        exp = Experience(role=AgentRole.ARCHITECT, topic="t", position="p")
+        result = await calibrator._calibrate_experience(exp, "outcome summary")
+        assert result["outcome"] == "unknown"
+        assert "CALIBRATION_ERROR:" in result["notes"]
+        assert "chain of thought" in result["notes"]
+
+    def test_outcome_summary_includes_tail_recommendation(self):
+        """_build_outcome_summary must window BOTH ends of the synthesis: the
+        final recommendation lands at the tail, and a head-only window showed
+        the evaluator only instructions and forced a false unknown (P3-6)."""
+        # > 4000 chars so the head+tail windowing applies.
+        long_synthesis = "framing\n" * 600 + "RECOMMENDATION: use PostgreSQL" + "\n" * 200
+        assert len(long_synthesis) > 4000
+        session = DiscussionSession(topic="t", members=[], synthesis=long_synthesis)
+        summary = Calibrator._build_outcome_summary(session)
+        assert "RECOMMENDATION: use PostgreSQL" in summary   # tail reached
+        assert summary.startswith("framing")                  # head kept for context
+        assert "middle omitted" in summary                    # window marker present
+        assert len(summary) < len(long_synthesis)             # actually truncated
+
+    def test_outcome_summary_short_synthesis_not_truncated(self):
+        """Syntheses under the window limit are returned in full — no
+        arbitrary 2000-char cut that drops the verdict."""
+        short_synthesis = "x" * 1500 + "RECOMMENDATION: use PostgreSQL" + "y" * 100
+        assert len(short_synthesis) <= 4000
+        session = DiscussionSession(topic="t", members=[], synthesis=short_synthesis)
+        summary = Calibrator._build_outcome_summary(session)
+        assert "RECOMMENDATION: use PostgreSQL" in summary
+        assert summary == short_synthesis
+
+    def test_calibration_prompt_notes_placeholder_not_echoable(self):
+        """The prompt's example notes must not be a copyable plain phrase —
+        the old 'brief, evidence-based explanation' example was echoed verbatim
+        into 9/19 unknown notes, making them useless for the growth loop."""
+        from forge_council.calibration import CALIBRATION_PROMPT_TEMPLATE
+        assert '"notes": "brief, evidence-based explanation"' not in CALIBRATION_PROMPT_TEMPLATE
+        assert "Never repeat the placeholder" in CALIBRATION_PROMPT_TEMPLATE
+        assert "your OWN evidence-based explanation" in CALIBRATION_PROMPT_TEMPLATE
+
+    # ── evolution ──────────────────────────────────────────────────────────
+
+    @pytest.mark.asyncio
+    async def test_evolution_large_max_tokens_and_disabled_thinking(self):
+        """evolve_role shares calibration's exact starvation failure class, so
+        it must use the same large max_tokens + disabled thinking."""
+        seen = {}
+
+        async def fake_create(**kwargs):
+            seen.update(kwargs)
+            block = MagicMock()
+            block.text = json.dumps({
+                "blinders": [],
+                "biases": [],
+                "suggested_perspective_additions": [],
+                "suggested_framework_changes": [],
+                "confidence": "medium",
+                "summary": "s",
+            })
+            response = MagicMock()
+            response.content = [block]
+            return response
+
+        ev_engine = EvolutionEngine(client=MagicMock())
+        ev_engine.client.messages.create = fake_create
+        memory = MagicMock()
+        memory.load_for_role.return_value = [
+            Experience(role=AgentRole.ARCHITECT, topic=f"t{i}", position="p",
+                       outcome="confirmed")
+            for i in range(5)
+        ]
+        report = await ev_engine.evolve_role(
+            AgentRole.ARCHITECT, memory, engine=MagicMock(), min_calibrations=5,
+        )
+        assert seen["max_tokens"] == 16384
+        assert seen["thinking"] == {"type": "disabled"}
+        assert report.confidence == "medium"
+
+    @pytest.mark.asyncio
+    async def test_evolution_parse_failure_preserves_raw_output(self):
+        """Evolution parse failures must surface EVOLUTION_ERROR plus raw
+        output rather than silently returning nothing (which made L3 look
+        permanently dead)."""
+        async def fake_create(**kwargs):
+            block = MagicMock()
+            block.text = "chain of thought, no JSON"
+            response = MagicMock()
+            response.content = [block]
+            return response
+
+        ev_engine = EvolutionEngine(client=MagicMock())
+        ev_engine.client.messages.create = fake_create
+        memory = MagicMock()
+        memory.load_for_role.return_value = [
+            Experience(role=AgentRole.ARCHITECT, topic=f"t{i}", position="p",
+                       outcome="confirmed")
+            for i in range(5)
+        ]
+        report = await ev_engine.evolve_role(
+            AgentRole.ARCHITECT, memory, engine=MagicMock(), min_calibrations=5,
+        )
+        assert "EVOLUTION_ERROR:" in report.summary
+        assert "chain of thought" in report.summary
+
+    # ── engine: meta-review & synthesis (via the reliability seam) ─────────
+
+    @pytest.mark.asyncio
+    async def test_meta_review_passes_large_max_tokens(self):
+        """_meta_review must pass max_tokens=16384 through the reliability
+        seam — 1024 let the proxy-forced thinking block starve the JSON text."""
+        engine = CouncilEngine()
+        seen = {}
+
+        async def fake_create(**kwargs):
+            seen["max_tokens"] = kwargs.get("max_tokens")
+            block = MagicMock()
+            block.text = json.dumps({
+                "covered_dimensions": [],
+                "skipped_dimensions": [],
+                "unintentional_gaps": [],
+                "next_review_suggestions": [],
+                "gut_feelings": [],
+            })
+            response = MagicMock()
+            response.content = [block]
+            return response
+
+        engine.client.messages.create = fake_create
+        session = engine.build_session("t", [AgentRole.ARCHITECT])
+        session.synthesis = "synthesis text"
+        mr = await engine._meta_review(session)
+        assert seen["max_tokens"] == 16384
+        assert mr.raw_response != ""
+
+    @pytest.mark.asyncio
+    async def test_synthesize_passes_large_max_tokens(self):
+        """_synthesize must pass max_tokens=16384 — same starvation class."""
+        engine = CouncilEngine()
+        seen = {}
+
+        async def fake_create(**kwargs):
+            seen["max_tokens"] = kwargs.get("max_tokens")
+            block = MagicMock()
+            block.text = "synthesis result"
+            response = MagicMock()
+            response.content = [block]
+            return response
+
+        engine.client.messages.create = fake_create
+        session = engine.build_session("t", [AgentRole.ARCHITECT])
+        member_id = session.members[0].id
+        from forge_council.models import DiscussionRound
+        session.rounds.append(
+            DiscussionRound(round_number=1, responses={member_id: "a response"}),
+        )
+        text = await engine._synthesize(session)
+        assert seen["max_tokens"] == 16384
+        assert text == "synthesis result"

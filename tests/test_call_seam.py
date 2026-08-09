@@ -104,6 +104,136 @@ class TestCallSeam:
             await engine._call_model(session.members[0], "prompt")
 
 
+class TestMetaReviewDiagnostics:
+    """P0: a failed meta-review must be diagnosable, not silently degraded.
+
+    The old fallback stored only the exception string and returned the
+    misleading "manual review recommended" note, which read like a normal
+    outcome. The diagnostic fallback now preserves the raw model output (or
+    call error) in raw_response and tags it with META_REVIEW_ERROR so the CLI
+    and any other consumer can distinguish a real failure from a clean no-op.
+    """
+
+    async def _meta_review_with(self, engine: CouncilEngine):
+        session = _session_with_response(engine)
+        return await engine._meta_review(session)
+
+    @pytest.mark.asyncio
+    async def test_parse_failure_preserves_raw_output(self) -> None:
+        """A non-JSON model response must be kept for diagnosis, not lost."""
+        engine = CouncilEngine()
+        engine.client = MagicMock()
+
+        async def _chain_of_thought_create(**kwargs):
+            block = MagicMock()
+            block.text = "We need answer as meta-reviewer. Need produce JSON. Let's parse..."  # no JSON
+            response = MagicMock()
+            response.content = [block]
+            return response
+
+        engine.client.messages.create = _chain_of_thought_create
+        engine.max_retries = 0
+        engine.retry_delay = 0.0
+
+        mr = await self._meta_review_with(engine)
+        assert mr.raw_response.startswith("META_REVIEW_ERROR:")
+        # The raw model output survives so the failure is diagnosable.
+        assert "We need answer as meta-reviewer" in mr.raw_response
+        assert "--- raw output ---" in mr.raw_response
+        # Fallback structure: empty coverage + an explicit failure note.
+        assert mr.covered_dimensions == []
+        assert any("self-check failed" in s for s in mr.next_review_suggestions)
+
+    @pytest.mark.asyncio
+    async def test_call_failure_is_distinct_from_parse_failure(self) -> None:
+        """A dead proxy must not look like a parse failure (and vice versa)."""
+        engine = _failing_engine()
+        mr = await self._meta_review_with(engine)
+        assert mr.raw_response.startswith("META_REVIEW_ERROR:")
+        assert "proxy down" in mr.raw_response
+        # No raw output exists on a call failure — must not fabricate a preview.
+        assert "--- raw output ---" not in mr.raw_response
+
+    @pytest.mark.asyncio
+    async def test_meta_review_uses_sonnet_tier(self) -> None:
+        """P0: meta-review must route through the sonnet tier (haiku returned
+        non-JSON on every production call), and stay overridable."""
+        engine = CouncilEngine()
+        engine.client = MagicMock()
+        seen_models: list[str] = []
+
+        async def _capture_create(**kwargs):
+            seen_models.append(kwargs.get("model"))
+            block = MagicMock()
+            block.text = '{"covered_dimensions": [], "skipped_dimensions": [], "unintentional_gaps": [], "next_review_suggestions": [], "gut_feelings": []}'
+            response = MagicMock()
+            response.content = [block]
+            return response
+
+        engine.client.messages.create = _capture_create
+        engine.max_retries = 0
+        await self._meta_review_with(engine)
+
+        assert seen_models == ["claude-sonnet-4-6"], (
+            f"meta-review must use sonnet by default, got {seen_models}"
+        )
+
+
+class TestMetaReviewCliWarning:
+    """P0: the CLI must surface a meta-review failure loudly instead of
+    printing only the misleading 'manual review recommended' note."""
+
+    def test_print_results_warns_on_meta_review_failure(self, capsys) -> None:
+        from forge_council.cli import _print_results
+        from forge_council.models import CouncilMember, DiscussionSession, MetaReview, ModelConfig
+
+        member = CouncilMember(
+            role=AgentRole.ARCHITECT,
+            model=ModelConfig(model_id="claude-sonnet-4-6"),
+            system_prompt="",
+        )
+        session = DiscussionSession(
+            topic="T",
+            members=[member],
+            rounds=[DiscussionRound(round_number=1, responses={member.id: "R"})],
+            synthesis="S",
+            meta_review=MetaReview(
+                raw_response="META_REVIEW_ERROR: Expecting value: line 1 column 1 (char 0)\n--- raw output ---\ngarbage"
+            ),
+        )
+        _print_results(session)
+        out = capsys.readouterr().out
+        assert "元评审失败" in out
+        assert "Expecting value" in out
+        # The root cause must be visible, not just a vague manual-review note.
+        assert "raw output preview" in out
+
+    def test_print_results_no_warning_on_success(self, capsys) -> None:
+        """A healthy meta-review must not show the failure warning."""
+        from forge_council.cli import _print_results
+        from forge_council.models import CouncilMember, DiscussionSession, MetaReview, ModelConfig
+
+        member = CouncilMember(
+            role=AgentRole.ARCHITECT,
+            model=ModelConfig(model_id="claude-sonnet-4-6"),
+            system_prompt="",
+        )
+        session = DiscussionSession(
+            topic="T",
+            members=[member],
+            rounds=[DiscussionRound(round_number=1, responses={member.id: "R"})],
+            synthesis="S",
+            meta_review=MetaReview(
+                covered_dimensions=[],
+                raw_response='{"covered_dimensions": []}',
+                next_review_suggestions=["Consider adding an execution-reliability role."],
+            ),
+        )
+        _print_results(session)
+        out = capsys.readouterr().out
+        assert "元评审失败" not in out
+
+
 class TestHealthCheck:
     """check_health fails fast on a dead proxy and feeds the circuit breaker."""
 

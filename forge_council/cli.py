@@ -19,7 +19,7 @@ from rich.text import Text
 
 from forge_council.calibration import calibrate_session
 from forge_council.config import get_default_roles, get_defaults, get_proxy_url
-from forge_council.data_dir import resolve_data_dir, resolve_db_path
+from forge_council.data_dir import resolve_data_dir, resolve_db_path, resolve_growth_overrides_path
 from forge_council.engine import CouncilEngine, ModelTier
 from forge_council.evolution import EvolutionReport, EvolutionWriter
 from forge_council.members import auto_select_roster
@@ -556,6 +556,20 @@ def _print_results(session: DiscussionSession):
         mr = session.meta_review
         console.print("[bold magenta]━━━ Meta-Review ━━━[/bold magenta]")
         console.print()
+        # Loud, explicit failure signal: a fallback meta-review must not be
+        # mistaken for a clean "suggest manual review" outcome. The
+        # META_REVIEW_ERROR prefix is set by engine._meta_review's diagnostic
+        # fallback and carries the root cause (parse error / call error) plus
+        # a raw-output preview for debugging.
+        if mr.raw_response.startswith("META_REVIEW_ERROR:"):
+            reason = mr.raw_response.split("\n", 1)[0].removeprefix("META_REVIEW_ERROR:")
+            console.print(f"[bold red]元评审失败（非阻塞）[/bold red] [dim]root cause: {reason}[/dim]")
+            if mr.raw_response.count("\n") >= 2:
+                preview = mr.raw_response.split("\n--- raw output ---\n", 1)[-1]
+                console.print(f"[dim]raw output preview: {preview[:200]}[/dim]")
+            console.print("[dim]This is an advisory self-check — the discussion result above is unaffected. "
+                          "Check FORGE_COUNCIL_DEBUG logs or `forge-council history` for diagnosis.[/dim]")
+            console.print()
         if mr.covered_dimensions:
             console.print("[cyan]Covered dimensions:[/cyan]")
             for d in mr.covered_dimensions:
@@ -1210,7 +1224,8 @@ def _run_auto_calibrate(data_dir: str | None, session_id: str, as_json: bool = F
 
 
 def _run_auto_evolve(data_dir: str | None, as_json: bool, dry_run: bool = True,
-                     min_sessions: int = 0, min_calibrations: int = 5) -> None:
+                     min_sessions: int = 0, min_calibrations: int = 5,
+                     scope: str = "global") -> None:
     """Check all roles for evolution eligibility and evolve those that qualify.
 
     dry_run=True (default): only reports suggestions, does not write to roles.py.
@@ -1282,9 +1297,13 @@ def _run_auto_evolve(data_dir: str | None, as_json: bool, dry_run: bool = True,
                 console.print(f"  [dim]{role.value}: no suggestions this round[/dim]")
             continue
 
-        # Apply or preview changes — target the data dir from --data-dir (F8),
-        # not the CWD-detected project name.
-        writer = EvolutionWriter(data_file=resolve_data_dir(data_dir) / "role_overrides.yaml")
+        # Apply or preview changes — evolution analyzes cross-project data, so
+        # write to the shared growth overrides by default (all projects pick it
+        # up); --scope project targets this project's data dir instead.
+        if scope == "project":
+            writer = EvolutionWriter(data_file=resolve_data_dir(data_dir) / "role_overrides.yaml")
+        else:
+            writer = EvolutionWriter(data_file=resolve_growth_overrides_path())
         try:
             result = writer.apply(report, dry_run=dry_run)
             applied = result.get("applied", [])
@@ -1294,7 +1313,7 @@ def _run_auto_evolve(data_dir: str | None, as_json: bool, dry_run: bool = True,
                     console.print(f"  [cyan]{role.value}: {len(applied)} suggestions (dry-run — not written)[/cyan]")
                     console.print(f"  [dim]Use 'forge-council evolve --role {role.value} --apply' to apply.[/dim]")
                 else:
-                    console.print(f"  [green]{role.value}: applied {len(applied)} changes to roles.py[/green]")
+                    console.print(f"  [green]{role.value}: applied {len(applied)} changes to role overrides[/green]")
                 for item in applied:
                     console.print(f"    {'+ ' if dry_run else '✓ '}{item}")
                 if skipped:
@@ -1337,8 +1356,31 @@ def _run_auto_evolve(data_dir: str | None, as_json: bool, dry_run: bool = True,
         console.print("\n[dim]No roles qualified for evolution this round.[/dim]")
 
 
+def _roles_eligible_for_evolution(memory: "RoleMemory", min_calibrations: int = 5) -> dict[str, int]:
+    """Count calibrated experiences per role and flag those at/above the L3
+    evolution threshold (mirrors _run_auto_evolve's qualification).
+
+    Used after batch calibration so the L2→L3 handoff is visible: the user
+    immediately sees which roles can now be evolved.
+    """
+    eligible: dict[str, int] = {}
+    for role in AgentRole:
+        experiences = memory.load_for_role(role, limit=100)
+        calibrated = sum(1 for e in experiences if e.outcome is not None)
+        if calibrated >= min_calibrations:
+            eligible[role.value] = calibrated
+    return eligible
+
+
 @cli.command(name="calibrate")
-@click.option("--session-id", "-s", required=True, help="Discussion session ID to calibrate.")
+@click.option("--session-id", "-s", required=False, help="Discussion session ID to calibrate.")
+@click.option("--all", "calibrate_all", is_flag=True,
+              help="Batch-calibrate every uncalibrated experience across all "
+                   "projects in the shared growth DB. The outcome (synthesis) is "
+                   "loaded from each experience's origin project store. "
+                   "Mutually exclusive with --session-id.")
+@click.option("--limit", "limit", default=200, show_default=True,
+              help="Max uncalibrated experiences to process per --all run.")
 @click.option("--min-sessions", default=0, show_default=True,
               help="L2 data gate: refuse to calibrate until the growth DB has "
                    "experiences from at least N distinct discussions. The growth "
@@ -1346,11 +1388,26 @@ def _run_auto_evolve(data_dir: str | None, as_json: bool, dry_run: bool = True,
 @click.option("--data-dir", "data_dir", type=click.Path(file_okay=False, dir_okay=True),
               help="Directory for ForgeCouncil data. Defaults to ~/.forge-council/projects/<project-name>/.")
 @click.option("--json", "as_json", is_flag=True, help="Output as JSON.")
-def calibrate(session_id: str, min_sessions: int, data_dir: str | None, as_json: bool):
-    """Calibrate experts' judgments from a past discussion (L2)."""
-    from forge_council.calibration import Calibrator, calibrate_session
+def calibrate(session_id: str | None, calibrate_all: bool, limit: int,
+              min_sessions: int, data_dir: str | None, as_json: bool):
+    """Calibrate experts' judgments from past discussions (L2).
 
-    store = _get_store(data_dir)
+    Two modes:
+      --session-id <id>  calibrate one session's experiences
+      --all              batch-calibrate every uncalibrated experience in the
+                         shared cross-project growth DB
+    """
+    from forge_council.calibration import (
+        Calibrator, calibrate_session, calibrate_all_uncalibrated,
+    )
+
+    if calibrate_all and session_id:
+        console.print("[red]--all and --session-id are mutually exclusive.[/red]")
+        sys.exit(1)
+    if not calibrate_all and not session_id:
+        console.print("[red]Specify --session-id <id> or --all.[/red]")
+        sys.exit(1)
+
     memory = RoleMemory()  # Shared cross-project growth DB
 
     # L2 data gate (review: "无数据门槛，拿噪声拟合噪声") — the growth DB is
@@ -1364,6 +1421,68 @@ def calibrate(session_id: str, min_sessions: int, data_dir: str | None, as_json:
         console.print("[dim]Calibrating from a handful of sessions feeds noise into "
                       "L3 evolution. Record more discussions first, or lower the gate.[/dim]")
         sys.exit(1)
+
+    # ── Batch mode: every uncalibrated experience across all projects ─────────
+    if calibrate_all:
+        uncalibrated_total = len(memory.load_uncalibrated(limit=limit))
+        if uncalibrated_total == 0:
+            console.print("[green]No uncalibrated experiences — nothing to calibrate.[/green]")
+            return
+        console.print(f"[cyan]Batch-calibrating up to {uncalibrated_total} uncalibrated "
+                      f"experiences across all projects "
+                      f"(growth DB spans {accumulated} discussions)...[/cyan]")
+
+        try:
+            result = asyncio.run(calibrate_all_uncalibrated(memory, limit=limit))
+        except Exception as e:
+            console.print(f"[red]Batch calibration failed: {e}[/red]")
+            print("FORGE_COUNCIL_AUTO=failed 1", file=sys.stderr, flush=True)
+            sys.exit(1)
+
+        if as_json:
+            console.print(json.dumps(result, indent=2, ensure_ascii=False))
+            return
+
+        calibrated = [c for c in result.get("calibrations", []) if "outcome" in c and "error" not in c]
+        failed = [c for c in result.get("calibrations", []) if "error" in c]
+
+        if calibrated:
+            table = Table(title="Batch Calibration Results")
+            table.add_column("Role", style="cyan")
+            table.add_column("Outcome", style="green")
+            table.add_column("Notes", style="dim")
+            for c in calibrated:
+                table.add_row(c["role"], c["outcome"], c.get("notes", "")[:60])
+            console.print(table)
+
+        for skip in result.get("skipped_sessions", []):
+            console.print(f"  [yellow]⏭️[/yellow] skipped session {skip['session_id'][:8]}: {skip['reason']}")
+
+        if failed:
+            console.print(f"\n[yellow]{len(failed)} calibrations failed:[/yellow]")
+            for c in failed:
+                console.print(f"  [red]![/red] {c['role']}: {c['error'][:80]}")
+
+        total_cal = len(result.get("calibrations", []))
+        console.print(f"\n[green]Calibrated {len(calibrated)}/{total_cal} experiences "
+                      f"across {result.get('sessions_processed', 0)} sessions "
+                      f"({result.get('sessions_skipped', 0)} skipped).[/green]")
+
+        # L2→L3 handoff: show which roles have crossed the evolution threshold
+        # so the growth loop isn't a dead end the user has to rediscover.
+        eligible = _roles_eligible_for_evolution(memory, min_calibrations=5)
+        if eligible:
+            console.print("\n[bold green]Roles ready for evolution (L3):[/bold green]")
+            for role_name, count in sorted(eligible.items(), key=lambda kv: -kv[1]):
+                console.print(f"  [cyan]{role_name}[/cyan]: {count} calibrations")
+            console.print("[dim]Run 'forge-council evolve --all --apply' to evolve these roles.[/dim]")
+        else:
+            console.print("[dim]No role has reached 5 calibrations yet — keep discussing, "
+                          "then re-run 'forge-council calibrate --all'.[/dim]")
+        return
+
+    # ── Single-session mode ────────────────────────────────────────────────────
+    store = _get_store(data_dir)
 
     session = store.load(session_id)
     if session is None:
@@ -1437,12 +1556,17 @@ def calibrate(session_id: str, min_sessions: int, data_dir: str | None, as_json:
               help="Directory for ForgeCouncil data. Defaults to ~/.forge-council/projects/<project-name>/.")
 @click.option("--json", "as_json", is_flag=True, help="Output as JSON.")
 @click.option("--apply", "apply_changes", is_flag=True,
-              help="Apply suggestions to the project's role overrides "
-                   "(<data-dir>/role_overrides.yaml).")
+              help="Apply suggestions to the role overrides file.")
 @click.option("--dry-run", "dry_run", is_flag=True,
               help="Preview changes without writing.")
+@click.option("--scope", type=click.Choice(["global", "project"]), default="global",
+              show_default=True,
+              help="Where to write evolution: 'global' writes to the shared "
+                   "~/.forge-council/growth/role_overrides.yaml so every project "
+                   "picks it up; 'project' writes to <data-dir>/role_overrides.yaml "
+                   "for project-specific tuning.")
 def evolve(role: str | None, evolve_all: bool, auto_mode: bool, min_calibrations: int, min_sessions: int,
-           data_dir: str | None, as_json: bool, apply_changes: bool, dry_run: bool):
+           data_dir: str | None, as_json: bool, apply_changes: bool, dry_run: bool, scope: str):
     """Analyze experts' calibration history and propose improvements (L3).
 
     Use --role to target a specific role, --all to evolve every role that has
@@ -1454,7 +1578,8 @@ def evolve(role: str | None, evolve_all: bool, auto_mode: bool, min_calibrations
             console.print("[red]--auto cannot be combined with --role or --all.[/red]")
             sys.exit(1)
         _run_auto_evolve(data_dir, as_json, dry_run=not apply_changes,
-                         min_sessions=min_sessions, min_calibrations=min_calibrations)
+                         min_sessions=min_sessions, min_calibrations=min_calibrations,
+                         scope=scope)
         return
 
     if not role and not evolve_all:
@@ -1563,14 +1688,20 @@ def evolve(role: str | None, evolve_all: bool, auto_mode: bool, min_calibrations
     # Apply / dry-run
     if not (apply_changes or dry_run):
         console.print("\n[green]Analysis complete.[/green]")
-        console.print("[dim]Use --apply to write suggestions into the project's "
-                      "role overrides (<data-dir>/role_overrides.yaml).[/dim]")
+        console.print("[dim]Use --apply to write suggestions into the role "
+                      "overrides (global growth file by default, --scope project "
+                      "for this project).[/dim]")
         return
 
     # Write into the data dir resolved from --data-dir (F8): the old
     # EvolutionWriter() default targeted the package's roles_data.yaml,
-    # ignoring --data-dir entirely.
-    evolution_file = resolve_data_dir(data_dir) / "role_overrides.yaml"
+    # ignoring --data-dir entirely. Evolution analyzes cross-project data, so
+    # it writes to the shared growth overrides by default; --scope project
+    # targets this project's own override file.
+    if scope == "project":
+        evolution_file = resolve_data_dir(data_dir) / "role_overrides.yaml"
+    else:
+        evolution_file = resolve_growth_overrides_path()
     writer = EvolutionWriter(data_file=evolution_file)
     all_applied: list[str] = []
     all_skipped: list[str] = []
@@ -1675,6 +1806,40 @@ def project_cmd():
                       "project; data is isolated under the hash-disambiguated path above.[/yellow]")
 
 
+def _collect_meta_reviews(data_dir: str | None, all_projects: bool = False,
+                          limit: int = 200) -> list[tuple[str, dict[str, Any]]]:
+    """Load meta_reviews from the current project (default) or all projects.
+
+    Returns a list of ``(project_name, mr_data)`` pairs. Cross-project
+    aggregation lets a blind spot seen in one project inform the shared role
+    registry - L2/L3 growth is cross-project, so blind-spot signals should be
+    too, otherwise the same gap keeps getting re-discovered per project.
+    """
+    from forge_council.data_dir import DEFAULT_DATA_ROOT, detect_project_name
+    from forge_council.store import DiscussionStore
+
+    results: list[tuple[str, dict[str, Any]]] = []
+    if all_projects:
+        if DEFAULT_DATA_ROOT.exists():
+            for proj_dir in sorted(DEFAULT_DATA_ROOT.iterdir()):
+                if not proj_dir.is_dir():
+                    continue
+                db = proj_dir / "forge_council.db"
+                if not db.exists():
+                    continue
+                try:
+                    store = DiscussionStore(db_path=db)
+                except Exception:
+                    continue
+                for mr in store.load_meta_reviews(limit=limit):
+                    results.append((proj_dir.name, mr))
+    else:
+        store = _get_store(data_dir)
+        for mr in store.load_meta_reviews(limit=limit):
+            results.append((detect_project_name(), mr))
+    return results
+
+
 @cli.command(name="dimensions")
 @click.option("--history", is_flag=True, help="Show dimension coverage history across recent sessions.")
 @click.option("--signals", is_flag=True, help="Show blind-spot signal history.")
@@ -1682,43 +1847,54 @@ def project_cmd():
               help="Show per-dimension hit-rate across all sessions; zero-hit "
                    "dimensions are marked deprecated-eligible (review: prune the "
                    "registry instead of letting it grow unchecked).")
+@click.option("--all-projects", is_flag=True,
+              help="Aggregate across every project's store, not just the "
+                   "current one. Blind-spot signals and dimension coverage are "
+                   "most meaningful cross-project (L2/L3 growth is shared).")
 @click.option("--data-dir", "data_dir", type=click.Path(file_okay=False, dir_okay=True),
               help="Data directory override.")
 @click.option("--json", "as_json", is_flag=True, help="Output as JSON.")
-def dimensions(history: bool, signals: bool, activity: bool, data_dir: str | None, as_json: bool):
+def dimensions(history: bool, signals: bool, activity: bool, all_projects: bool,
+               data_dir: str | None, as_json: bool):
     """List known review dimensions and their coverage status."""
     from forge_council.roles import REVIEW_DIMENSIONS
 
     if signals:
-        store = _get_store(data_dir)
-        meta_reviews = store.load_meta_reviews(limit=20)
-        if not meta_reviews:
+        mr_pairs = _collect_meta_reviews(data_dir, all_projects, limit=20)
+        if not mr_pairs:
             console.print("[dim]No meta-review data available yet.[/dim]")
             return
         # Aggregate signals across sessions
         all_signals: list[dict] = []
-        for mr_data in meta_reviews:
-            signals_list = json.loads(mr_data.get("blind_spot_signals", "[]"))
-            all_signals.extend(signals_list)
+        for proj, mr_data in mr_pairs:
+            for s in json.loads(mr_data.get("blind_spot_signals", "[]")):
+                s.setdefault("_project", proj)
+                all_signals.append(s)
         if as_json:
             console.print(json.dumps(all_signals, indent=2, ensure_ascii=False))
             return
         if all_signals:
-            table = Table(title="Blind-Spot Signal History")
+            scope = " (all projects)" if all_projects else ""
+            table = Table(title=f"Blind-Spot Signal History{scope}")
             table.add_column("Signal Type", style="cyan")
+            if all_projects:
+                table.add_column("Project", style="magenta")
             table.add_column("Severity", style="yellow")
             table.add_column("Description", style="white")
             for s in all_signals:
-                table.add_row(s.get("signal_type", ""), s.get("severity", ""), s.get("description", "")[:80])
+                row = [s.get("signal_type", "")]
+                if all_projects:
+                    row.append(s.get("_project", ""))
+                row.extend([s.get("severity", ""), s.get("description", "")[:80]])
+                table.add_row(*row)
             console.print(table)
         else:
             console.print("[dim]No blind-spot signals detected yet.[/dim]")
         return
 
     if activity:
-        store = _get_store(data_dir)
-        meta_reviews = store.load_meta_reviews(limit=200)
-        total = len(meta_reviews)
+        mr_pairs = _collect_meta_reviews(data_dir, all_projects, limit=200)
+        total = len(mr_pairs)
 
         # Seed stats with the full registry so zero-hit dimensions are visible
         # (history mode only shows dimensions that actually appeared).
@@ -1731,7 +1907,7 @@ def dimensions(history: bool, signals: bool, activity: bool, data_dir: str | Non
                 "unknown": 0,
             }
 
-        for mr_data in meta_reviews:
+        for _proj, mr_data in mr_pairs:
             for d in json.loads(mr_data.get("covered_dimensions", "[]")):
                 name = d.get("name")
                 if name in stats:
@@ -1749,7 +1925,8 @@ def dimensions(history: bool, signals: bool, activity: bool, data_dir: str | Non
             console.print("[dim]No meta-review data yet — activity will appear once discussions run.[/dim]")
             return
 
-        table = Table(title=f"Dimension Activity ({total} sessions)")
+        scope = f"{total} sessions" + (" across all projects" if all_projects else "")
+        table = Table(title=f"Dimension Activity ({scope})")
         table.add_column("Dimension", style="cyan")
         table.add_column("Covered", style="green", justify="right")
         table.add_column("Skipped", style="yellow", justify="right")
@@ -1768,14 +1945,13 @@ def dimensions(history: bool, signals: bool, activity: bool, data_dir: str | Non
         return
 
     if history:
-        store = _get_store(data_dir)
-        meta_reviews = store.load_meta_reviews(limit=20)
-        if not meta_reviews:
+        mr_pairs = _collect_meta_reviews(data_dir, all_projects, limit=20)
+        if not mr_pairs:
             console.print("[dim]No meta-review data available yet.[/dim]")
             return
         # Aggregate dimension coverage across sessions
         dim_stats: dict[str, dict[str, int]] = {}
-        for mr_data in meta_reviews:
+        for _proj, mr_data in mr_pairs:
             for d in json.loads(mr_data.get("covered_dimensions", "[]")):
                 name = d.get("name", "unknown")
                 if name not in dim_stats:
@@ -1792,7 +1968,8 @@ def dimensions(history: bool, signals: bool, activity: bool, data_dir: str | Non
             console.print(json.dumps(dim_stats, indent=2, ensure_ascii=False))
             return
         if dim_stats:
-            table = Table(title="Dimension Coverage History")
+            scope = " (all projects)" if all_projects else ""
+            table = Table(title=f"Dimension Coverage History{scope}")
             table.add_column("Dimension", style="cyan")
             table.add_column("Covered", style="green", justify="right")
             table.add_column("Skipped", style="yellow", justify="right")

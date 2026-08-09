@@ -44,6 +44,7 @@ __all__ = [
     "resolve_data_dir",
     "resolve_db_path",
     "resolve_growth_db_path",
+    "resolve_growth_overrides_path",
     "detect_project_name",
     "project_identity",
 ]
@@ -369,3 +370,20 @@ def resolve_growth_db_path(
     """
     GROWTH_DATA_ROOT.mkdir(parents=True, exist_ok=True)
     return GROWTH_DATA_ROOT / db_filename
+
+
+def resolve_growth_overrides_path() -> Path:
+    """Resolve the shared cross-project role-overrides file.
+
+    Evolution (L3) analyzes calibration history that spans all projects (the
+    growth DB is shared), so its output — the evolved role prompts — belongs
+    in the shared growth root too, not in one project's data dir.  Every
+    project invocation then picks up the same evolution, while a project can
+    still layer its own ``role_overrides.yaml`` on top.
+
+    Returns:
+        Absolute path to ``~/.forge-council/growth/role_overrides.yaml``.
+        The directory is created if it does not exist.
+    """
+    GROWTH_DATA_ROOT.mkdir(parents=True, exist_ok=True)
+    return GROWTH_DATA_ROOT / "role_overrides.yaml"

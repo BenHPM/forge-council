@@ -639,7 +639,9 @@ Respond with ONLY a JSON object:
             synthesizer_model_id,
             messages=[{"role": "user", "content": synthesis_prompt}],
             system=self.SYNTHESIZER_PROMPT,
-            max_tokens=8192,
+            # Same extended-thinking rationale as _meta_review: give the
+            # synthesizer thinking room it cannot starve the JSON output.
+            max_tokens=16384,
         )
 
     # ─── Meta-Review (Layer 1: self-check) ──────────────────────────────────────
@@ -647,8 +649,13 @@ Respond with ONLY a JSON object:
     async def _meta_review(self, session: DiscussionSession) -> MetaReview:
         """Run meta-review self-check after synthesis.
 
-        Uses haiku tier to minimize cost. Falls back to a minimal MetaReview
-        on failure (non-blocking — meta-review is advisory, not critical).
+        Uses sonnet tier: haiku proved unusable for structured meta-review —
+        it returned non-JSON (empty/chain-of-thought/truncated) on every
+        production call, so the whole self-check silently fell back. Sonnet
+        is a single low-token call per discussion and reliably emits JSON.
+        The tier stays overridable via ``model_overrides``. Falls back to a
+        minimal MetaReview on failure (non-blocking — meta-review is
+        advisory, not critical).
         """
         # Build dimensions list for prompt
         dim_lines: list[str] = []
@@ -668,14 +675,21 @@ Respond with ONLY a JSON object:
             synthesis=session.synthesis[:2000],
         )
 
-        haiku_model_id = resolve_model_id(ModelTier.HAIKU, self.model_overrides)
+        meta_review_model_id = resolve_model_id(ModelTier.SONNET, self.model_overrides)
 
+        raw_text = ""
         try:
             text = await self._call_with_reliability(
-                haiku_model_id,
+                meta_review_model_id,
                 messages=[{"role": "user", "content": prompt}],
-                max_tokens=1024,
+                # 1024 was too small: sonnet emits a long thinking block
+                # (cc-switch proxy ignores thinking=disabled) that eats the
+                # whole budget, so the JSON text block is never produced and
+                # every meta-review collapsed with "Expecting value at char 0".
+                # max_tokens is only a ceiling — billing is actual usage.
+                max_tokens=16384,
             )
+            raw_text = text
             data = extract_json(text)
 
             # Parse covered dimensions
@@ -723,10 +737,22 @@ Respond with ONLY a JSON object:
             )
 
         except Exception as exc:
-            logger.warning("Meta-review failed (non-blocking): %s", exc)
+            # Diagnostic fallback: preserve the raw model output (or the call
+            # error) so a failed meta-review can be diagnosed instead of
+            # silently degrading into a "manual review recommended" placeholder.
+            # CLI detects the META_REVIEW_ERROR prefix to surface a loud warning.
+            logger.warning(
+                "Meta-review failed (non-blocking): %s%s",
+                exc,
+                f" | raw output preview: {raw_text[:200]!r}" if raw_text else "",
+            )
+            preview = raw_text[:500] + ("..." if len(raw_text) > 500 else "")
+            raw_response = f"META_REVIEW_ERROR: {exc}"
+            if preview:
+                raw_response += f"\n--- raw output ---\n{preview}"
             return MetaReview(
-                next_review_suggestions=["Meta-review self-check failed — manual review recommended"],
-                raw_response=str(exc),
+                next_review_suggestions=["Meta-review self-check failed — see raw_response for diagnosis"],
+                raw_response=raw_response,
             )
 
     # ─── Blind-Spot Signal Detection (Layer 2: intra-session) ───────────────────

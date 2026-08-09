@@ -154,10 +154,18 @@ class EvolutionEngine:
             recent_notes=recent_notes,
         )
 
+        text = ""
         try:
             response = await self.client.messages.create(
                 model=self.model,
-                max_tokens=1024,
+                # Same failure class as the calibration P0: sonnet (via the
+                # cc-switch proxy) emits a long thinking block that can eat the
+                # whole budget at small max_tokens, so the JSON text block is
+                # never produced and extract_json fails with "Expecting value
+                # at char 0". max_tokens is only a ceiling (billing is actual
+                # usage), so give thinking room it cannot starve the output.
+                max_tokens=16384,
+                thinking={"type": "disabled"},
                 messages=[{"role": "user", "content": prompt}],
             )
             text = extract_response_text(response)
@@ -172,9 +180,15 @@ class EvolutionEngine:
             report.summary = data.get("summary", "")
             report.raw = data
 
-        except (json.JSONDecodeError, Exception) as exc:
-            logger.warning("Evolution analysis failed for %s: %s", role.value, exc)
-            report.summary = f"Analysis failed: {exc}"
+        except Exception as exc:
+            logger.warning("Evolution analysis failed for %s: %s%s", role.value, exc,
+                f" | raw output preview: {text[:200]!r}" if text else "")
+            # Keep raw output for diagnosis instead of silently collapsing —
+            # a silent collapse here is what made L3 look perpetually dead.
+            report.summary = f"EVOLUTION_ERROR: {exc}"
+            preview = text[:500] + ("..." if len(text) > 500 else "")
+            if preview:
+                report.summary += f"\n--- raw output ---\n{preview}"
 
         return report
 
@@ -261,6 +275,17 @@ class EvolutionWriter:
 
         role_key = report.role.value  # e.g. "SystemArchitect"
 
+        # The override file only ever holds evolved entries, so a role may have
+        # no baseline prompt/perspective there yet. Evolutions are edits to the
+        # FULL template (framework changes are inserted before the
+        # ``{perspective}`` placeholder), so seed the entry from the package
+        # roles_data.yaml before applying — otherwise a fresh override file
+        # would end up storing a prompt with no template/placeholder and clobber
+        # the real template at load time.
+        baseline = self._load_baseline()
+        data.setdefault("ROLE_PROMPTS", {}).setdefault(role_key, baseline["ROLE_PROMPTS"].get(role_key, ""))
+        data.setdefault("ROLE_PERSPECTIVES", {}).setdefault(role_key, baseline["ROLE_PERSPECTIVES"].get(role_key, ""))
+
         # ── 1. Apply perspective additions ─────────────────────────────────────
         if additions:
             applied_a, skipped_a = self._apply_perspective_additions(
@@ -303,6 +328,31 @@ class EvolutionWriter:
         raw.setdefault("ROLE_PERSPECTIVES", {})
         raw.setdefault("ROLE_PROMPTS", {})
         return raw
+
+    def _load_baseline(self) -> dict[str, dict[str, str]]:
+        """Load the package roles_data.yaml as the evolution baseline.
+
+        The override file only stores evolved entries, so roles that were never
+        evolved have no template there.  Applying framework changes to an empty
+        string would write back a prompt with no ``{perspective}`` placeholder,
+        clobbering the real template.  Seed from the package file instead.
+        """
+        prompts: dict[str, str] = {}
+        perspectives: dict[str, str] = {}
+        baseline_file = self.DEFAULT_DATA_FILE
+        if baseline_file.exists():
+            try:
+                raw = yaml.safe_load(baseline_file.read_text(encoding="utf-8"))
+            except Exception:
+                raw = None
+            if isinstance(raw, dict):
+                p = raw.get("ROLE_PROMPTS")
+                if isinstance(p, dict):
+                    prompts = {k: v for k, v in p.items() if isinstance(v, str)}
+                v = raw.get("ROLE_PERSPECTIVES")
+                if isinstance(v, dict):
+                    perspectives = {k: v for k, v in v.items() if isinstance(v, str)}
+        return {"ROLE_PROMPTS": prompts, "ROLE_PERSPECTIVES": perspectives}
 
     def _save_yaml(self, data: dict[str, Any]) -> None:
         """Write the data dict back to the YAML file."""

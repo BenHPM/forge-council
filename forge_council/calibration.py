@@ -16,7 +16,7 @@ from forge_council.models import AgentRole, DiscussionSession, Experience
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["Calibrator", "calibrate_session"]
+__all__ = ["Calibrator", "calibrate_session", "calibrate_all_uncalibrated"]
 
 # Prompt for external assessment of the role's position.
 # Deliberately neutral — does NOT prime toward charitable self-assessment.
@@ -47,8 +47,9 @@ Apply these criteria strictly:
 
 Be skeptical. Default to "rejected" or "partial" when the position merely agrees with the synthesis without independent correctness — agreement is not expertise. Do not give credit for good reasoning if the conclusion was wrong.
 
-Respond with ONLY a JSON object:
-{{"outcome": "confirmed|rejected|partial|superseded|unknown", "notes": "brief, evidence-based explanation"}}"""
+Output ONLY the JSON object below. No preamble, no chain-of-thought, no reasoning, no closing prose. The object must be the first thing in your reply. Choose exactly one value for "outcome" - do not copy the list verbatim.
+For "notes", write 2-4 sentences of your OWN evidence-based explanation that cites specifics from the position and the outcome. Never repeat the placeholder text verbatim.
+{{"outcome": "<exactly one of: confirmed, rejected, partial, superseded, unknown>", "notes": "<your evidence-based explanation, citing the position and the outcome>"}}"""
 
 
 class Calibrator:
@@ -128,10 +129,20 @@ class Calibrator:
             outcome=outcome_summary,
         )
 
+        text = ""
         try:
             response = await self.client.messages.create(
                 model=self.model,
-                max_tokens=256,
+                # The cc-switch proxy ignores `thinking={"type": "disabled"}`
+                # and sonnet still emits a long `thinking` block on complex
+                # prompts (measured up to ~5000+ tokens). With a small
+                # max_tokens that thinking eats the whole budget and the JSON
+                # text block is never produced → silently collapses to unknown
+                # (same failure class as the meta-review P0). max_tokens is
+                # only a ceiling — billing is by actual usage — so set it high
+                # enough that thinking cannot starve the text block.
+                max_tokens=16384,
+                thinking={"type": "disabled"},
                 messages=[{"role": "user", "content": prompt}],
             )
             text = extract_response_text(response)
@@ -147,18 +158,42 @@ class Calibrator:
                 outcome = "unknown"
 
             return {"outcome": outcome, "notes": notes}
-        except (json.JSONDecodeError, Exception) as exc:
-            logger.warning("Calibration parse error: %s", exc)
-            return {"outcome": "unknown", "notes": f"Parse error: {exc}"}
+        except Exception as exc:
+            logger.warning("Calibration parse error: %s%s", exc,
+                f" | raw output preview: {text[:200]!r}" if text else "")
+            # Keep the raw model output for diagnosis instead of silently
+            # collapsing to "unknown" — a silent fallback here is exactly
+            # what produced the zero-calibration deadlock (see meta-review P0).
+            note = f"CALIBRATION_ERROR: {exc}"
+            preview = text[:500] + ("..." if len(text) > 500 else "")
+            if preview:
+                note += f"\n--- raw output ---\n{preview}"
+            return {"outcome": "unknown", "notes": note}
 
     @staticmethod
     def _build_outcome_summary(session: DiscussionSession) -> str:
-        """Build a brief summary of the session's outcome from synthesis."""
+        """Build a summary of the session's outcome evidence for calibration.
+
+        Windows BOTH ends of the synthesis.  A head-only window misses the
+        verdict: the council's final recommendation almost always lands at the
+        END of the synthesis, while the start is topic framing — or, in low-
+        quality sessions, the model's own meta-commentary about producing a
+        synthesis ("We need produce the Council Lead synthesis...").  A
+        2000-char head-only window showed the evaluator only instructions and
+        forced a false "unknown" (P3-6 assessment).  The tail carries the
+        recommendation, so include it verbatim.
+        """
         if not session.synthesis:
             return "No synthesis available."
 
-        # Extract first 500 chars of synthesis as outcome summary
-        return session.synthesis[:500] + ("..." if len(session.synthesis) > 500 else "")
+        if len(session.synthesis) <= 4000:
+            return session.synthesis
+
+        return (
+            session.synthesis[:2000]
+            + "\n[... middle omitted — head for context, tail for the verdict ...]\n"
+            + session.synthesis[-2000:]
+        )
 
 
 async def calibrate_session(
@@ -189,3 +224,108 @@ async def calibrate_session(
 
     calibrator = Calibrator()
     return await calibrator.calibrate_session(session, memory)
+
+
+async def calibrate_all_uncalibrated(
+    memory: RoleMemory,
+    limit: int = 200,
+) -> dict[str, Any]:
+    """Batch-calibrate every uncalibrated experience across all projects.
+
+    Experiences live in the shared growth DB (cross-project), but the outcome
+    evidence — the discussion synthesis — lives in each project's own store.
+    Experiences are therefore grouped by ``session_id`` and each session is
+    calibrated against its origin project's ``DiscussionStore``, using the
+    ``project_name`` recorded at L1 time.
+
+    Sessions whose discussion never produced a synthesis (or whose origin
+    store can't be located) are skipped and reported — an experience with no
+    outcome evidence can't be calibrated honestly, and a silent skip would
+    just recreate the original zero-calibration deadlock.
+
+    Args:
+        memory: RoleMemory on the shared growth DB.
+        limit: Max uncalibrated experiences to process in one pass.
+
+    Returns:
+        A summary dict with ``calibrations``, ``skipped_sessions``, and counts.
+    """
+    from forge_council.data_dir import resolve_data_dir
+    from forge_council.store import DiscussionStore
+
+    uncalibrated = memory.load_uncalibrated(limit=limit)
+    if not uncalibrated:
+        return {
+            "total_uncalibrated": 0,
+            "sessions_processed": 0,
+            "sessions_skipped": 0,
+            "calibrations": [],
+            "skipped_sessions": [],
+            "note": "No uncalibrated experiences — nothing to calibrate.",
+        }
+
+    # Group by session_id so each session is calibrated once against its
+    # origin project's store (synthesis lives per-project).
+    by_session: dict[str, dict[str, Any]] = {}
+    for exp in uncalibrated:
+        group = by_session.setdefault(
+            exp.session_id,
+            {"project_name": exp.project_name, "experiences": []},
+        )
+        group["experiences"].append(exp)
+
+    calibrator = Calibrator()
+    calibrations: list[dict[str, Any]] = []
+    skipped_sessions: list[dict[str, str]] = []
+
+    for session_id, group in by_session.items():
+        project_name = group["project_name"]
+        # Resolve the origin project's store.
+        try:
+            data_dir = resolve_data_dir(project_name=project_name or None)
+            store = DiscussionStore(db_path=data_dir / "forge_council.db")
+            session = store.load(session_id)
+        except Exception as exc:
+            skipped_sessions.append({
+                "session_id": session_id,
+                "reason": f"origin store unavailable: {exc}",
+            })
+            continue
+
+        if session is None or not session.synthesis:
+            skipped_sessions.append({
+                "session_id": session_id,
+                "reason": "no synthesis in origin project store — can't calibrate without an outcome",
+            })
+            continue
+
+        # Window both ends of the synthesis (same head+tail logic as
+        # Calibrator._build_outcome_summary) so the final recommendation —
+        # which lands at the tail — reaches the evaluator.
+        outcome_summary = Calibrator._build_outcome_summary(session)
+
+        for exp in group["experiences"]:
+            try:
+                calibration = await calibrator._calibrate_experience(exp, outcome_summary)
+                memory.calibrate(exp.id, calibration["outcome"], calibration["notes"])
+                calibrations.append({
+                    "session_id": session_id,
+                    "role": exp.role.value,
+                    "topic": exp.topic[:50],
+                    "outcome": calibration["outcome"],
+                    "notes": calibration["notes"][:100],
+                })
+            except Exception as exc:
+                calibrations.append({
+                    "session_id": session_id,
+                    "role": exp.role.value,
+                    "error": str(exc),
+                })
+
+    return {
+        "total_uncalibrated": len(uncalibrated),
+        "sessions_processed": len(by_session) - len(skipped_sessions),
+        "sessions_skipped": len(skipped_sessions),
+        "calibrations": calibrations,
+        "skipped_sessions": skipped_sessions,
+    }

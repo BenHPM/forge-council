@@ -195,6 +195,7 @@ class Experience(BaseModel):
     outcome: OutcomeType | None = None  # Filled during calibration
     outcome_notes: str = ""  # What actually happened / why
     session_id: str = ""
+    project_name: str = ""  # Origin project (synthesis lives in its store)
     created_at: datetime = Field(default_factory=datetime.now)
     calibrated_at: datetime | None = None
 
