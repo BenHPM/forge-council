@@ -1,0 +1,95 @@
+# 模型调用约定（JSON 提取路径）
+
+本文档记录本仓库所有"要求模型输出结构化 JSON"的调用必须遵守的约定。
+违反这些约定曾导致整个自我迭代闭环（L1 经验 → L2 校准 → L3 进化）静默失效，
+修复过程与根因详见下文"背景"。
+
+## 核心约束：cc-switch 代理会强制 extended thinking
+
+项目通过本地代理调用 Claude：
+
+```
+http://127.0.0.1:15721   (cc-switch)
+```
+
+**该代理会忽略 `thinking={"type": "disabled"}`，并对 sonnet 强制开启
+extended thinking。** 复杂 prompt 会触发超长思考（实测最高 26K 字符 ≈ 5500 token）。
+
+### 失败模式
+
+当 `max_tokens` 设置过小时：
+
+1. 超长 `thinking` block 先消耗完整个预算；
+2. 真正的 JSON `text` block 从未产生；
+3. `extract_json()` 报 `Expecting value: line 1 column 1 (char 0)`；
+4. 旧的实现会静默 fallback（如校准静默归为 `unknown`），错误被掩盖。
+
+结果是：**所有 JSON 提取路径都表现"永远失败但看起来正常"**——元评审全 fallback、
+校准全是 `unknown`、进化永远返回 None，L2/L3 看起来"死了"但没有报错。
+
+## 规则
+
+### R1：JSON 提取路径必须用大 `max_tokens`
+
+所有需要模型输出 JSON 的调用（无论走 `_call_with_reliability` 还是直接
+`client.messages.create`）必须设置 `max_tokens=16384`。
+
+- `max_tokens` 只是**上限**——计费按实际 usage，调大不增加成本；
+- 调大是为了让 extended thinking 无法饿死 JSON text block。
+
+受影响调用点（截至 2026-08）：
+
+| 调用点 | 文件 | 历史值 → 现值 |
+|--------|------|--------------|
+| 校准 `_calibrate_experience` | `calibration.py` | 2048 → 16384 |
+| 进化 `evolve_role` | `evolution.py` | 1024 → 16384 |
+| 元评审 `_meta_review` | `engine.py` | 1024 → 16384 |
+| 综合裁决 `_synthesize` | `engine.py` | 8192 → 16384 |
+
+**新增任何 JSON 提取调用时，默认 `max_tokens=16384`。** 若确有理由调小，
+必须用 `thinking` block 的长上限验证（见"验证"）。
+
+### R2：解析失败必须保留原始输出
+
+任何 `extract_json` 失败都不能静默降级。必须在返回中保留：
+
+- 错误前缀：`CALIBRATION_ERROR:` / `EVOLUTION_ERROR:` / `META_REVIEW_ERROR:`；
+- 原始模型输出预览（前 500 字符），便于诊断。
+
+静默 fallback 是让闭环"看起来死了"的元凶。CLI 检测这些前缀并显式警告。
+
+### R3：校准的 outcome 证据要窗口化"两端"
+
+`Calibrator._build_outcome_summary()` 只取 synthesis 的**头部**时，会漏掉裁决：
+
+- 综合裁决的最终推荐几乎总是落在 synthesis **末尾**；
+- 低质量 session 的 synthesis 开头是模型的元评论（"We need produce the Council
+  Lead synthesis..."），根本不含裁决；
+- 500 字符窗口曾让评估器看到"截断/只有指令"而被迫答 `unknown`（false unknown）。
+
+规则：`_build_outcome_summary()` 对超过 4000 字符的 synthesis 取
+**头 2000 + 尾 2000**（头部给上下文，尾部给裁决），中间标注省略。
+`calibrate_all_uncalibrated` 复用同一逻辑。
+
+### R4：校准 prompt 的示例值必须不可回显
+
+prompt 里的 JSON 示例 `"notes": "brief, evidence-based explanation"` 会被模型
+逐字回显（实测 19 条 unknown 中 9 条 notes 就是这句占位符）。示例值必须用
+尖括号占位（`"<your evidence-based explanation, ...>"`）并显式指示
+"Never repeat the placeholder text verbatim"。
+
+## 背景
+
+- 元评审层（L1）haiku→sonnet 修复、校准 `--all` 批量命令、进化产出落地、
+  跨项目盲区聚合：见 `CHANGELOG.md`。
+- 完整根因链（含真实生产数据实证：109 经验 → 清理 24 孤儿 → 70 条校准 0 失败
+  → 5 角色进化）：本会话的记忆 `forgecouncil-growth-loop-deadlock-2026-08`。
+
+## 验证
+
+- `tests/test_automation.py::TestRegressionModelCallFixes` 锁定 R1/R2/R3/R4：
+  - 各调用点 `max_tokens == 16384`、`thinking == {"type": "disabled"}`；
+  - 解析失败保留 `CALIBRATION_ERROR`/`EVOLUTION_ERROR` + 原始输出；
+  - `_build_outcome_summary` 头尾窗口包含末尾推荐；
+  - 校准 prompt 不再含可回显的示例 notes。
+- 回归：`python -m pytest tests/`（全绿）。

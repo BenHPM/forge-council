@@ -59,6 +59,15 @@
 - `install-teams-config`、`install-agents`、`install-skills`、`verify-skills`、`verify-agents`、`lint`、`check`、`init`、`test` 等 Makefile 目标 — `forge install` 和 `forge validate` 覆盖了相同的功能范围。
 - `agents.*.scope` 和 `defaults.yaml` 中的顶层 `teams:` 字段 — forge-cli 不使用它们。
 
+### 修复
+
+- **自我迭代闭环静默失效**：cc-switch 代理忽略 `thinking={"type":"disabled"}` 并对 sonnet 强制 extended thinking；过小的 `max_tokens`（1024/2048/8192）让思考 block 饿死 JSON text block，所有 JSON 提取路径（校准/进化/元评审/综合裁决）静默 collapse 为 `Expecting value at char 0`，L2/L3 看起来"死了"却不报错。统一改为 `max_tokens=16384`（仅上限，按实际用量计费）。约定见 `docs/model-call-conventions.md`。
+- **解析失败保留原始输出**：校准/进化/元评审的 JSON 解析失败不再静默 fallback（校准静默归 `unknown` 是闭环断裂元凶），改为保留 `CALIBRATION_ERROR:` / `EVOLUTION_ERROR:` / `META_REVIEW_ERROR:` 前缀 + 原始模型输出预览，CLI 据此显式警告。
+- **校准 outcome 证据改用头尾窗口**：`_build_outcome_summary` 只取 synthesis 头部会漏掉末尾的最终推荐（低质量 session 开头是模型元评论"Need produce the Council Lead synthesis..."），迫使评估器答 `unknown`（false unknown）。改为超 4000 字符时取头 2000 + 尾 2000。`calibrate_all_uncalibrated` 复用同一逻辑。
+- **校准 prompt 示例 notes 不可回显**：模板中 `"notes": "brief, evidence-based explanation"` 被模型逐字回显（19 条 unknown 中 9 条 notes 就是这句），改为尖括号占位 + "Never repeat the placeholder" 指示。
+- **进化产出跨项目落地**：`evolve --apply` 默认写入全局 `~/.forge-council/growth/role_overrides.yaml`（`--scope project` 回退到项目级）；`roles.py` 三层加载新增全局层（built-in -> 包内 roles_data.yaml -> 全局 role_overrides.yaml -> 项目 role_overrides.yaml）。修复 `EvolutionWriter` 对全新 override 文件覆写 `{perspective}` 占位符的 bug（新增 `_load_baseline()` 基线播种）。
+- **闭环在真实生产数据上激活**：清理 24 条孤儿 L1 经验（F4 persist 失败遗留，会毒化 `count_sessions`）；批量校准 70 条真实经验 0 失败（confirmed 23 / partial 25 / superseded 3 / unknown 19）；进化 5 个角色并产出首份 role_overrides.yaml。
+
 ## [0.4.0]
 
 ### 新增

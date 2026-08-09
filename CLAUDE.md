@@ -15,11 +15,14 @@ forge-council discuss "话题" -r auto                                  # 手动
 forge-council discuss "话题" --no-meta-review                         # 跳过元评审自检
 forge-council config
 forge-council calibrate --session-id <id>                             # L2: 校准专家判断
+forge-council calibrate --all                                         # L2: 批量校准跨项目未校准经验（含可进化角色提示）
 forge-council evolve --role <name>                                    # L3: 进化专家角色
 forge-council history                                                 # 查看讨论历史
 forge-council dimensions                                             # 列出已知评审维度
 forge-council dimensions --history                                   # 维度覆盖历史
 forge-council dimensions --signals                                   # 盲区信号历史
+forge-council dimensions --signals --all-projects                    # 跨项目盲区信号聚合（L2/L3 共享，信号也应跨项目）
+forge-council dimensions --activity --all-projects                   # 跨项目维度命中率
 forge-council dimension-add <name> --display-name "名称" --description "描述"  # 添加自定义维度
 ```
 
