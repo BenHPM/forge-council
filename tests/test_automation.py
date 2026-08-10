@@ -846,6 +846,54 @@ class TestEvolveCLI:
         assert "evolved_dim" in proj_dims
 
 
+# ─── Config: model mapping & alias mode ──────────────────────────────────────
+
+class TestConfigModelMapping:
+    """forge-council config --model / --alias-mode: let users configure model
+    IDs per tier and the naming mode, so ForgeCouncil doesn't hardcode Claude
+    version IDs that the user's cc-switch subscription may reject."""
+
+    def test_config_sets_model_per_tier(self, tmp_path, monkeypatch):
+        """--model haiku=custom-id writes to config.yaml providers.claude.models."""
+        monkeypatch.setattr("forge_council.config.CONFIG_PATH", tmp_path / "config.yaml")
+        result = CliRunner().invoke(cli, ["config", "--model", "haiku=my-custom-haiku"])
+        assert result.exit_code == 0, result.output
+        from forge_council.config import load_config
+        cfg = load_config()
+        assert cfg["providers"]["claude"]["models"]["haiku"] == "my-custom-haiku"
+
+    def test_config_rejects_unknown_tier(self, tmp_path, monkeypatch):
+        """--model with an invalid tier name exits 1 with a helpful message."""
+        monkeypatch.setattr("forge_council.config.CONFIG_PATH", tmp_path / "config.yaml")
+        result = CliRunner().invoke(cli, ["config", "--model", "bogus=x"])
+        assert result.exit_code == 1
+        assert "Unknown tier" in result.output
+
+    def test_config_rejects_malformed_spec(self, tmp_path, monkeypatch):
+        """--model without '=' exits 1."""
+        monkeypatch.setattr("forge_council.config.CONFIG_PATH", tmp_path / "config.yaml")
+        result = CliRunner().invoke(cli, ["config", "--model", "haiku"])
+        assert result.exit_code == 1
+        assert "--model expects" in result.output
+
+    def test_config_sets_alias_mode(self, tmp_path, monkeypatch):
+        """--alias-mode tier writes model_alias_mode to config.yaml."""
+        monkeypatch.setattr("forge_council.config.CONFIG_PATH", tmp_path / "config.yaml")
+        result = CliRunner().invoke(cli, ["config", "--alias-mode", "tier"])
+        assert result.exit_code == 0, result.output
+        from forge_council.config import load_config
+        cfg = load_config()
+        assert cfg["model_alias_mode"] == "tier"
+
+    def test_config_shows_model_mapping(self, tmp_path, monkeypatch):
+        """Running `config` with no args displays the current model mapping."""
+        monkeypatch.setattr("forge_council.config.CONFIG_PATH", tmp_path / "config.yaml")
+        result = CliRunner().invoke(cli, ["config"])
+        assert result.exit_code == 0, result.output
+        assert "Model mapping mode" in result.output
+        assert "Tier -> Model ID" in result.output
+
+
 # ─── Discuss Automation Tests ─────────────────────────────────────────────────
 
 class TestDiscussAutomation:

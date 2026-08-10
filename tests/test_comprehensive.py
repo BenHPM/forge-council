@@ -371,10 +371,24 @@ class TestModels:
 
     def test_tier_model_mapping(self):
         from forge_council.model_allocation import resolve_model_id
-        assert resolve_model_id(ModelTier.SONNET) == "claude-sonnet-4-6"
-        assert resolve_model_id(ModelTier.OPUS) == "claude-opus-4-8"
-        assert resolve_model_id(ModelTier.HAIKU) == "claude-haiku-4-5"
-        assert resolve_model_id(ModelTier.FABLE) == "claude-fable-5"
+        # In full_id mode (no cc-switch auto-alias), resolve to full Claude IDs.
+        with patch("forge_council.config.use_tier_aliases", return_value=False):
+            assert resolve_model_id(ModelTier.SONNET) == "claude-sonnet-4-6"
+            assert resolve_model_id(ModelTier.OPUS) == "claude-opus-4-8"
+            assert resolve_model_id(ModelTier.HAIKU) == "claude-haiku-4-5"
+            assert resolve_model_id(ModelTier.FABLE) == "claude-fable-5"
+
+    def test_tier_model_mapping_alias_mode(self):
+        """In tier-alias mode (cc-switch default), resolve to bare tier names
+        so cc-switch maps them per the user's subscription - not hardcoded
+        Claude version IDs that the provider may reject (Volcengine CodingPlan
+        404s on claude-fable-5)."""
+        from forge_council.model_allocation import resolve_model_id
+        with patch("forge_council.config.use_tier_aliases", return_value=True):
+            assert resolve_model_id(ModelTier.SONNET) == "sonnet"
+            assert resolve_model_id(ModelTier.OPUS) == "opus"
+            assert resolve_model_id(ModelTier.HAIKU) == "haiku"
+            assert resolve_model_id(ModelTier.FABLE) == "fable"
 
     def test_create_member_custom_perspective(self):
         engine = CouncilEngine()
@@ -382,9 +396,10 @@ class TestModels:
         assert "Custom" in member.system_prompt
 
     def test_strong_tier_uses_opus(self):
-        engine = CouncilEngine()
-        member = engine.create_member(AgentRole.DEVELOPER, ModelTier.STRONG)
-        assert member.model.model_id == "claude-opus-4-8"
+        with patch("forge_council.config.use_tier_aliases", return_value=False):
+            engine = CouncilEngine()
+            member = engine.create_member(AgentRole.DEVELOPER, ModelTier.STRONG)
+            assert member.model.model_id == "claude-opus-4-8"
 
     def testextract_response_text_from_text_block(self):
         """extract_response_text should extract text from response blocks."""

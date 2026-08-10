@@ -204,3 +204,29 @@ def get_tier_models(config: dict[str, Any] | None = None) -> dict[str, str]:
             result[tier_name] = env_val
 
     return result
+
+
+def use_tier_aliases(config: dict[str, Any] | None = None) -> bool:
+    """Whether to send bare tier names (``haiku``/``fable``/``sonnet``/``opus``)
+    instead of full Claude model IDs to the proxy.
+
+    cc-switch maps bare tier names to whatever the user's current subscription
+    supports (via ``ANTHROPIC_DEFAULT_*_MODEL`` env vars).  This lets the user
+    reconfigure models in one place (cc-switch) without ForgeCouncil hardcoding
+    specific Claude version IDs that may not be supported by every provider -
+    e.g. the Volcengine CodingPlan 404s on ``claude-fable-5`` -> ``deepseek-v4-flash``
+    with ``UnsupportedModel: The requested model does not support the coding
+    plan feature``.
+
+    Resolution order:
+      1. ``model_alias_mode`` in config.yaml (``"tier"`` or ``"full_id"``)
+      2. Auto-detect: if the proxy URL is the cc-switch default
+         (``127.0.0.1:15721``), use tier aliases.
+      3. Otherwise (direct Anthropic API or unknown proxy), use full model IDs.
+    """
+    config = config or load_config()
+    mode = config.get("model_alias_mode")
+    if mode in ("tier", "full_id"):
+        return mode == "tier"
+    proxy = get_proxy_url(config)
+    return "127.0.0.1:15721" in proxy

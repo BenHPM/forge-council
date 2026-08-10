@@ -7,6 +7,8 @@ from forge_council.model_allocation import (
 )
 from forge_council.models import AgentRole, ModelTier
 
+from unittest.mock import patch
+
 
 class TestModelAllocation:
     """T1–T15 from the original verification script, now as proper pytest."""
@@ -59,17 +61,19 @@ class TestModelAllocation:
         assert ModelTier("strong") == ModelTier.OPUS
 
     def test_model_id_resolution(self):
-        """T8: Each tier resolves to the correct model ID."""
-        assert resolve_model_id(ModelTier.HAIKU) == "claude-haiku-4-5"
-        assert resolve_model_id(ModelTier.FABLE) == "claude-fable-5"
-        assert resolve_model_id(ModelTier.SONNET) == "claude-sonnet-4-6"
-        assert resolve_model_id(ModelTier.OPUS) == "claude-opus-4-8"
+        """T8: Each tier resolves to the correct model ID (full_id mode)."""
+        with patch("forge_council.config.use_tier_aliases", return_value=False):
+            assert resolve_model_id(ModelTier.HAIKU) == "claude-haiku-4-5"
+            assert resolve_model_id(ModelTier.FABLE) == "claude-fable-5"
+            assert resolve_model_id(ModelTier.SONNET) == "claude-sonnet-4-6"
+            assert resolve_model_id(ModelTier.OPUS) == "claude-opus-4-8"
 
     def test_model_overrides(self):
         """T9: Explicit overrides take precedence over defaults."""
         overrides = {ModelTier.OPUS: "custom-model"}
         assert resolve_model_id(ModelTier.OPUS, overrides) == "custom-model"
-        assert resolve_model_id(ModelTier.SONNET, overrides) == "claude-sonnet-4-6"
+        with patch("forge_council.config.use_tier_aliases", return_value=False):
+            assert resolve_model_id(ModelTier.SONNET, overrides) == "claude-sonnet-4-6"
 
     def test_format_allocation(self):
         """T10: Format output contains expected sections."""

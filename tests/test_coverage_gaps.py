@@ -12,6 +12,7 @@ from forge_council.config import (
     DEFAULT_TIER_MODELS,
     _normalize_api_key,
     get_tier_models,
+    use_tier_aliases,
 )
 from forge_council.engine import CouncilEngine, ModelTier
 from forge_council.json_utils import _extract_balanced_object, extract_json
@@ -252,6 +253,36 @@ class TestGetTierModels:
         config = {"providers": {"claude": {"models": {"sonnet": ["custom-sonnet"]}}}}
         models = get_tier_models(config)
         assert models["sonnet"] == "custom-sonnet"
+
+
+# ─── use_tier_aliases ────────────────────────────────────────────────────────
+
+class TestUseTierAliases:
+    """Tier-alias mode: send bare tier names (haiku/fable/sonnet/opus) to
+    cc-switch instead of hardcoded Claude version IDs.  This lets the user
+    reconfigure models in cc-switch per their subscription without
+    ForgeCouncil rejecting on a model the provider doesn't support
+    (e.g. Volcengine CodingPlan 404s on claude-fable-5)."""
+
+    def test_auto_detect_cc_switch_proxy(self):
+        """The cc-switch default proxy (127.0.0.1:15721) auto-enables alias mode."""
+        config = {"proxy_url": "http://127.0.0.1:15721"}
+        assert use_tier_aliases(config) is True
+
+    def test_auto_detect_off_for_direct_api(self):
+        """A non-cc-switch proxy (e.g. direct api.anthropic.com) uses full IDs."""
+        config = {"proxy_url": "https://api.anthropic.com"}
+        assert use_tier_aliases(config) is False
+
+    def test_explicit_tier_mode_overrides_auto_detect(self):
+        """model_alias_mode: tier forces alias mode even for a non-cc-switch proxy."""
+        config = {"proxy_url": "https://api.anthropic.com", "model_alias_mode": "tier"}
+        assert use_tier_aliases(config) is True
+
+    def test_explicit_full_id_mode_overrides_cc_switch(self):
+        """model_alias_mode: full_id forces full IDs even for the cc-switch proxy."""
+        config = {"proxy_url": "http://127.0.0.1:15721", "model_alias_mode": "full_id"}
+        assert use_tier_aliases(config) is False
 
 
 # ─── engine._record_experiences ──────────────────────────────────────────────

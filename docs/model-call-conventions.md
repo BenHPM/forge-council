@@ -4,7 +4,7 @@
 违反这些约定曾导致整个自我迭代闭环（L1 经验 → L2 校准 → L3 进化）静默失效，
 修复过程与根因详见下文"背景"。
 
-## 核心约束：cc-switch 代理会强制 extended thinking
+## 核心约束 1：cc-switch 代理会强制 extended thinking
 
 项目通过本地代理调用 Claude：
 
@@ -77,6 +77,38 @@ prompt 里的 JSON 示例 `"notes": "brief, evidence-based explanation"` 会被�
 逐字回显（实测 19 条 unknown 中 9 条 notes 就是这句占位符）。示例值必须用
 尖括号占位（`"<your evidence-based explanation, ...>"`）并显式指示
 "Never repeat the placeholder text verbatim"。
+
+## 核心约束 2：通过 cc-switch 时发送裸 tier 名，不硬编码 Claude 版本 ID
+
+### 失败模式
+
+ForgeCouncil 原来硬编码 4 个 Claude 模型 ID：`claude-haiku-4-5`、
+`claude-fable-5`、`claude-sonnet-4-6`、`claude-opus-4-8`。通过 cc-switch
+路由到非 Anthropic provider（如火山 CodingPlan）时：
+
+- `claude-fable-5` **不是**真实的 Anthropic 模型名（没有 Claude Fable），
+  cc-switch 不认识它属于 "fable" tier，**直接透传**给火山 API ->
+  404 `UnsupportedModel: The requested model does not support the coding plan feature`
+- `claude-fable-5` 在部分 provider 上还触发 401（76 次）
+- 实测：裸 tier 名 `fable` 100% 被 cc-switch 正确映射到 `deepseek-v4-flash`（status=200），
+  而 `claude-fable-5` 只有在不被拒绝时才偶尔映射成功
+
+### 规则 R5：tier-alias 模式
+
+`config.use_tier_aliases()` 为 True 时（cc-switch 代理自动启用），
+`resolve_model_id()` 返回裸 tier 名（`"haiku"`/`"fable"`/`"sonnet"`/`"opus"`），
+由 cc-switch 按 `ANTHROPIC_DEFAULT_*_MODEL` 映射到当前订阅的模型。
+
+- **默认**：proxy 是 `127.0.0.1:15721`（cc-switch）-> 自动 tier-alias 模式
+- **显式覆盖**：`config.yaml: model_alias_mode: tier|full_id`，或
+  `forge-council config --alias-mode tier|full_id`
+- **直接调 Anthropic API**（非 cc-switch）-> 自动 full_id 模式
+
+### 规则 R6：不硬编码模型版本 ID 作为唯一选项
+
+`DEFAULT_TIER_MODELS` 保留完整 Claude 模型 ID 作为 **full_id 模式的 fallback**
+（直连 Anthropic API 时需要），但不能是唯一途径。用户通过 cc-switch 配置模型时，
+ForgeCouncil 必须发裸 tier 名让 cc-switch 按订阅映射。
 
 ## 背景
 

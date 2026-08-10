@@ -1,6 +1,7 @@
 """Tests for ForgeCouncil core modules."""
 
 import pytest
+from unittest.mock import patch
 
 from forge_council.config import DEFAULT_TIER_MODELS, DEFAULT_PROXY_URL, get_model, get_proxy_url
 from forge_council.engine import CouncilEngine, ModelTier
@@ -22,11 +23,12 @@ class TestModels:
         assert config.base_url == "http://127.0.0.1:15721"
 
     def test_council_member_creation(self):
-        engine = CouncilEngine()
-        member = engine.create_member(AgentRole.ARCHITECT, ModelTier.FAST)
-        assert member.role == AgentRole.ARCHITECT
-        assert member.model.model_id == "claude-sonnet-4-6"
-        assert len(member.system_prompt) > 0
+        with patch("forge_council.config.use_tier_aliases", return_value=False):
+            engine = CouncilEngine()
+            member = engine.create_member(AgentRole.ARCHITECT, ModelTier.FAST)
+            assert member.role == AgentRole.ARCHITECT
+            assert member.model.model_id == "claude-sonnet-4-6"
+            assert len(member.system_prompt) > 0
 
     def test_discussion_session_defaults(self):
         engine = CouncilEngine()
@@ -55,12 +57,13 @@ class TestEngine:
 
     def test_create_member_different_tiers(self):
         """Fast and strong tiers should map to different models."""
-        engine = CouncilEngine()
-        fast = engine.create_member(AgentRole.DEVELOPER, ModelTier.FAST)
-        strong = engine.create_member(AgentRole.DEVELOPER, ModelTier.STRONG)
-        assert fast.model.model_id != strong.model.model_id
-        assert fast.model.model_id == "claude-sonnet-4-6"
-        assert strong.model.model_id == "claude-opus-4-8"
+        with patch("forge_council.config.use_tier_aliases", return_value=False):
+            engine = CouncilEngine()
+            fast = engine.create_member(AgentRole.DEVELOPER, ModelTier.FAST)
+            strong = engine.create_member(AgentRole.DEVELOPER, ModelTier.STRONG)
+            assert fast.model.model_id != strong.model.model_id
+            assert fast.model.model_id == "claude-sonnet-4-6"
+            assert strong.model.model_id == "claude-opus-4-8"
 
 
 class TestConfig:

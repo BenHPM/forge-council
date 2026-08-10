@@ -4,15 +4,42 @@
 # API proxy endpoint (cc-switch local proxy)
 proxy_url: "http://127.0.0.1:15721"
 
-# Model mapping (fast = cheap/fast, strong = capable/expensive)
-models:
-  fast: "claude-sonnet-4-6"
-  strong: "claude-opus-4-8"
+# ── Model mapping ────────────────────────────────────────────────────────────
+#
+# ForgeCouncil uses a 4-tier model system: haiku (fastest) / fable (balanced) /
+# sonnet (strong) / opus (deepest).  Roles are assigned tiers by model_allocation.py.
+#
+# There are two naming modes, controlled by `model_alias_mode`:
+#
+#   model_alias_mode: "tier"      <- send bare tier names (haiku/fable/sonnet/opus)
+#   model_alias_mode: "full_id"   <- send full Claude model IDs
+#
+# When using cc-switch (the default proxy at 127.0.0.1:15721), ForgeCouncil
+# auto-selects "tier" mode: it sends bare tier names and cc-switch maps each
+# to whatever your current subscription supports (via ANTHROPIC_DEFAULT_*_MODEL
+# env vars).  This means you reconfigure models in ONE place (cc-switch) and
+# ForgeCouncil adapts automatically - no hardcoded Claude version IDs that
+# your provider may reject (e.g. Volcengine CodingPlan 404s on claude-fable-5).
+#
+# Set explicitly if you want to override the auto-detection:
+# model_alias_mode: "tier"
 
-# Optional: override specific roles with different models
+# Per-tier model ID overrides (only used in "full_id" mode, or when you want
+# to pin a specific model regardless of cc-switch's mapping).  Set via
+# `forge-council config --model <tier>=<id>` or edit here directly.
+#
+# providers:
+#   claude:
+#     models:
+#       haiku: "claude-haiku-4-5"
+#       fable: "claude-fable-5"
+#       sonnet: "claude-sonnet-4-6"
+#       opus: "claude-opus-4-8"
+
+# Optional: override specific roles with different model tiers
 # role_overrides:
-#   SystemArchitect: "claude-opus-4-8"
-#   TheOpponent: "claude-fable-5"
+#   SystemArchitect: "opus"
+#   TheOpponent: "fable"
 
 # Discussion defaults
 default_rounds: 3

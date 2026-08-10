@@ -184,15 +184,29 @@ _TIER_MODEL_MAP: dict[ModelTier, str] = {
 
 
 def resolve_model_id(tier: ModelTier, overrides: dict[ModelTier, str] | None = None) -> str:
-    """Resolve a tier to a concrete CC Switch model ID.
+    """Resolve a tier to a concrete model ID to send to the proxy / API.
 
     Resolution order:
-      1. Explicit ``overrides`` dict (from engine constructor)
-      2. Config file / env vars via :func:`config.get_tier_models`
-      3. Built-in ``_TIER_MODEL_MAP`` fallback
+      1. Explicit ``overrides`` dict (from engine constructor / ``--model-override``)
+      2. Tier-alias mode: when :func:`config.use_tier_aliases` is true (auto-on
+         for the cc-switch proxy), return the bare tier name (``"haiku"``,
+         ``"fable"``, ``"sonnet"``, ``"opus"``).  cc-switch maps these to
+         whatever the user's subscription supports, so ForgeCouncil doesn't
+         hardcode a specific Claude version ID that the provider may reject
+         (e.g. Volcengine CodingPlan 404s on ``claude-fable-5``).
+      3. Config file / env vars via :func:`config.get_tier_models`
+      4. Built-in ``_TIER_MODEL_MAP`` fallback (full Claude model IDs)
     """
     if overrides and tier in overrides:
         return overrides[tier]
+
+    # Tier-alias mode: send bare tier names for cc-switch to map per subscription.
+    try:
+        from forge_council.config import use_tier_aliases
+        if use_tier_aliases():
+            return tier.value  # "haiku", "fable", "sonnet", "opus"
+    except Exception:
+        pass  # Config unavailable - fall through to full model IDs
 
     # Try config layer (reads defaults.yaml / config.yaml / env vars)
     try:

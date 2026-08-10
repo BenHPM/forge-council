@@ -10,7 +10,7 @@ breaker apply uniformly.  These tests verify the previously-bypassed paths
 from __future__ import annotations
 
 import pytest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from forge_council.engine import CouncilEngine
 from forge_council.models import AgentRole, DiscussionRound
@@ -172,7 +172,8 @@ class TestMetaReviewDiagnostics:
 
         engine.client.messages.create = _capture_create
         engine.max_retries = 0
-        await self._meta_review_with(engine)
+        with patch("forge_council.config.use_tier_aliases", return_value=False):
+            await self._meta_review_with(engine)
 
         assert seen_models == ["claude-sonnet-4-6"], (
             f"meta-review must use sonnet by default, got {seen_models}"

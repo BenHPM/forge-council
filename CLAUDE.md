@@ -14,6 +14,8 @@ forge-council discuss "话题" --project . -r auto                     # 自动�
 forge-council discuss "话题" -r auto                                  # 手动注入上下文
 forge-council discuss "话题" --no-meta-review                         # 跳过元评审自检
 forge-council config
+forge-council config --model haiku=claude-haiku-4-5                    # 覆盖某 tier 的模型 ID
+forge-council config --alias-mode tier                                  # tier=发裸名让cc-switch映射, full_id=发完整Claude ID
 forge-council calibrate --session-id <id>                             # L2: 校准专家判断
 forge-council calibrate --all                                         # L2: 批量校准跨项目未校准经验（含可进化角色提示）
 forge-council evolve --role <name>                                    # L3: 进化专家角色
@@ -50,7 +52,9 @@ defaults.yaml    标准成员名单 + 工具/模型分配
 Python 3.10+, Anthropic SDK (async), Pydantic v2, Click, Rich, SQLite, PyYAML
 
 ## API 代理
-通过 cc-switch 本地代理 http://127.0.0.1:15721 调用 Claude 模型
+通过 cc-switch 本地代理 http://127.0.0.1:15721 调用 Claude 模型。
+
+**模型映射**：通过 cc-switch 时，ForgeCouncil 自动发送裸 tier 名（`haiku`/`fable`/`sonnet`/`opus`），由 cc-switch 按用户订阅的 `ANTHROPIC_DEFAULT_*_MODEL` 映射到实际模型。不硬编码 Claude 版本 ID（`claude-fable-5` 不是真实模型名，cc-switch 不认识它属于 fable tier，会直接透传给 provider 导致 404）。用 `forge-council config --alias-mode full_id` 可切回完整 ID 模式。约定见 `docs/model-call-conventions.md`。
 
 ## 跨项目集成
 

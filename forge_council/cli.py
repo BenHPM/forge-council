@@ -1732,15 +1732,64 @@ def evolve(role: str | None, evolve_all: bool, auto_mode: bool, min_calibrations
                    "(comma-separated, e.g. --roles SystemArchitect,SecurityArchitect).")
 @click.option("--add", "add_role", type=click.Choice([r.value for r in AgentRole]),
               help="Append a role to the default discuss roster.")
-def config(roles: tuple[str, ...], add_role: str | None):
-    """Manage council configuration (default member roster).
+@click.option("--model", "model_specs", multiple=True,
+              help="Set the model ID for a tier: --model haiku=claude-haiku-4-5 "
+                   "(repeatable; tier is one of: haiku, fable, sonnet, opus). "
+                   "Set to 'auto' (--model fable=auto) to let cc-switch map the bare tier name.")
+@click.option("--alias-mode", "alias_mode",
+              type=click.Choice(["tier", "full_id"]),
+              help="Model naming mode: 'tier' sends bare tier names (haiku/fable/sonnet/opus) "
+                   "so cc-switch maps them per your subscription; 'full_id' sends full Claude "
+                   "model IDs. Auto-detected: 'tier' when proxy is cc-switch (127.0.0.1:15721).")
+def config(roles: tuple[str, ...], add_role: str | None,
+           model_specs: tuple[str, ...], alias_mode: str | None):
+    """Manage council configuration (default roster and model mapping).
 
-    The default roster is used by `discuss` when no -r is given.  Changes
-    persist to config.yaml (gitignored, per-user).  Run without options to
-    view the current roster.
+    The default roster is used by `discuss` when no -r is given.  Model
+    mapping controls which model ID each tier (haiku/fable/sonnet/opus) sends
+    to the proxy.  Changes persist to config.yaml (gitignored, per-user).
+    Run without options to view the current configuration.
     """
-    from forge_council.config import load_config, save_config
+    from forge_council.config import (
+        load_config, save_config, get_tier_models, use_tier_aliases, get_proxy_url,
+    )
     from forge_council.engine import CouncilEngine
+
+    valid_tiers = {"haiku", "fable", "sonnet", "opus"}
+
+    # ── Model mapping (--model / --alias-mode) ─────────────────────────────
+    if model_specs or alias_mode:
+        data = load_config()
+        if alias_mode:
+            data["model_alias_mode"] = alias_mode
+            console.print(f"[green]Model alias mode set: {alias_mode}[/green]")
+            if alias_mode == "tier":
+                console.print("[dim]ForgeCouncil will send bare tier names "
+                              "(haiku/fable/sonnet/opus); cc-switch maps them "
+                              "per your subscription.[/dim]")
+            else:
+                console.print("[dim]ForgeCouncil will send full Claude model IDs "
+                              "(e.g. claude-sonnet-4-6).[/dim]")
+        for spec in model_specs:
+            if "=" not in spec:
+                console.print(f"[red]--model expects <tier>=<id>, got '{spec}'. "
+                              f"Example: --model haiku=claude-haiku-4-5[/red]")
+                sys.exit(1)
+            tier_name, model_id = spec.split("=", 1)
+            tier_name = tier_name.strip()
+            model_id = model_id.strip()
+            if tier_name not in valid_tiers:
+                console.print(f"[red]Unknown tier '{tier_name}'. Valid tiers: "
+                              f"{', '.join(sorted(valid_tiers))}[/red]")
+                sys.exit(1)
+            providers = data.setdefault("providers", {}).setdefault("claude", {})
+            models = providers.setdefault("models", {})
+            models[tier_name] = model_id
+            console.print(f"[green]Model for {tier_name} set: {model_id}[/green]")
+        save_config(data)
+        console.print("[dim]Changes written to config.yaml. "
+                      "Run 'forge-council config' to view.[/dim]")
+        return
 
     if roles or add_role:
         data = load_config()
@@ -1773,6 +1822,7 @@ def config(roles: tuple[str, ...], add_role: str | None):
                       "Run 'forge-council config' to view.[/dim]")
         return
 
+    # ── View current configuration ─────────────────────────────────────────
     table = Table(title="Available Council Roles")
     table.add_column("Role", style="cyan")
     table.add_column("Perspective", style="dim")
@@ -1782,8 +1832,27 @@ def config(roles: tuple[str, ...], add_role: str | None):
     console.print(table)
     current = get_default_roles()
     console.print(f"\n[cyan]Current default roster:[/cyan] {', '.join(current)}")
-    console.print("[dim]Use --roles <A,B,C> to replace it or --add <Role> to "
-                  "extend it; changes write to config.yaml.[/dim]")
+
+    # Model mapping display
+    tier_models = get_tier_models()
+    alias = use_tier_aliases()
+    proxy = get_proxy_url()
+    mode_label = "tier (bare names)" if alias else "full_id (Claude model IDs)"
+    console.print(f"\n[cyan]Model mapping mode:[/cyan] {mode_label}")
+    console.print(f"[dim]Proxy: {proxy}[/dim]")
+    model_table = Table(title="Tier -> Model ID")
+    model_table.add_column("Tier", style="cyan")
+    model_table.add_column("Model ID sent", style="green")
+    for tier_name in ("haiku", "fable", "sonnet", "opus"):
+        sent = tier_name if alias else tier_models.get(tier_name, "?")
+        model_table.add_row(tier_name, sent)
+    console.print(model_table)
+    if alias:
+        console.print("[dim]cc-switch maps each tier name to your subscription's model. "
+                      "Use --alias-mode full_id to send full Claude model IDs instead.[/dim]")
+    else:
+        console.print("[dim]Use --model <tier>=<id> to override a tier, or "
+                      "--alias-mode tier to send bare tier names for cc-switch.[/dim]")
 
 
 @cli.command(name="project")
