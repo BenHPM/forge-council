@@ -3,7 +3,7 @@
 import pytest
 from unittest.mock import patch
 
-from forge_council.config import DEFAULT_TIER_MODELS, DEFAULT_PROXY_URL, get_model, get_proxy_url
+from forge_council.config import DEFAULT_TIER_MODELS, DEFAULT_PROXY_URL, get_proxy_url
 from forge_council.engine import CouncilEngine, ModelTier
 from forge_council.models import (
     AgentRole,
@@ -75,14 +75,6 @@ class TestConfig:
 
     def test_default_proxy_url(self):
         assert DEFAULT_PROXY_URL == "http://127.0.0.1:15721"
-
-    def test_get_model_fast(self):
-        model = get_model("fast")
-        assert model == "claude-sonnet-4-6"
-
-    def test_get_model_strong(self):
-        model = get_model("strong")
-        assert model == "claude-opus-4-8"
 
     def test_get_proxy_url(self):
         url = get_proxy_url()

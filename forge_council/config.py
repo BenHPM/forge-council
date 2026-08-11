@@ -78,25 +78,6 @@ def _env_or(key: str, default: str) -> str:
     return os.environ.get(env_key, default)
 
 
-def get_model(tier: str, config: dict[str, Any] | None = None) -> str:
-    """Get model ID for a given tier.
-
-    .. deprecated::
-        Use :func:`get_tier_models` instead.  This function supports
-        the legacy 2-tier names (fast/strong) for backward compatibility
-        but new code should use the 4-tier system.
-    """
-    # Map legacy 2-tier names to 4-tier equivalents
-    tier_map = {"fast": "sonnet", "strong": "opus"}
-    tier = tier_map.get(tier, tier)
-
-    env_model = os.environ.get(f"FORGE_COUNCIL_MODEL_{tier.upper()}")
-    if env_model:
-        return env_model
-    tier_models = get_tier_models(config)
-    return tier_models.get(tier, DEFAULT_TIER_MODELS.get(tier, "claude-fable-5"))
-
-
 def get_proxy_url(config: dict[str, Any] | None = None) -> str:
     """Get the API proxy URL (env var > config file > default)."""
     env_url = os.environ.get("FORGE_COUNCIL_PROXY_URL")
@@ -135,7 +116,6 @@ def get_defaults(config: dict[str, Any] | None = None) -> dict[str, Any]:
         "default_max_members": config.get("default_max_members", 8),
         "checkpoint_after_round_1": config.get("checkpoint_after_round_1", False),
         "save_reports": config.get("save_reports", True),
-        "report_dir": config.get("report_dir", "output/discussions"),
         "memory_limit": config.get("memory_limit", 3),
     }
 

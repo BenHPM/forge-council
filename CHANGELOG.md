@@ -69,6 +69,18 @@
 - **校准 prompt 示例 notes 不可回显**：模板中 `"notes": "brief, evidence-based explanation"` 被模型逐字回显（19 条 unknown 中 9 条 notes 就是这句），改为尖括号占位 + "Never repeat the placeholder" 指示。
 - **进化产出跨项目落地**：`evolve --apply` 默认写入全局 `~/.forge-council/growth/role_overrides.yaml`（`--scope project` 回退到项目级）；`roles.py` 三层加载新增全局层（built-in -> 包内 roles_data.yaml -> 全局 role_overrides.yaml -> 项目 role_overrides.yaml）。修复 `EvolutionWriter` 对全新 override 文件覆写 `{perspective}` 占位符的 bug（新增 `_load_baseline()` 基线播种）。
 - **闭环在真实生产数据上激活**：清理 24 条孤儿 L1 经验（F4 persist 失败遗留，会毒化 `count_sessions`）；批量校准 70 条真实经验 0 失败（confirmed 23 / partial 25 / superseded 3 / unknown 19）；进化 5 个角色并产出首份 role_overrides.yaml。
+- **相对 `--data-dir` 弃用警告**：`resolve_data_dir()` 遇到相对路径的 `--data-dir`（如 `--data-dir .forge-council`）时，会在消费项目的 CWD 下创建独立文件夹（HOS-Ralph 实测产生 `D:\...\HOS-Ralph\.forge-council`），破坏集中式 `~/.forge-council/projects/<name>/` 布局。现在保留向后兼容但仍正常工作，同时打印弃用警告并引导改用 `FORGE_COUNCIL_PROJECT=<name>` 或绝对路径。CLI `main()` 配置 logging 使警告对用户可见。
+
+### 移除
+
+- **遗留手动脚本 `tests/test_e2e.py`**：无 pytest 测试收集（0 collected），写入已废弃的 `output/discussions/` 目录，功能被 `test_smoke_cli.py` 覆盖。
+- **弃用的 `get_model()` 公开 API**：2-tier（fast/strong）遗留包装器，生产代码零引用、仅测试使用；4-tier 解析与 legacy 名映射已由 `get_tier_models()` / `resolve_model_id()` 完整覆盖。`tests/test_core.py`、`tests/test_comprehensive.py` 中相关 5 个测试同步移除。
+- **`.githooks/jj-push`**：Jujutsu（jj）推送钩子，仓库为 git 工作流，无 jj 使用；`pre-commit`/`pre-push` 保留。
+- **死配置键 `report_dir`**：`get_defaults()` 返回的 `report_dir`（默认 `output/discussions`）没有任何消费方，CLI 已改用 `<data_dir>/reports/`。
+- **未使用的依赖 `aiofiles`**：代码中无引用，仅存在于 `requirements.txt`；`pyproject.toml` 为依赖权威来源。
+- **本地残留 `output/`**：1057 个 2026-07 旧测试产物（3.3MB），gitignored + 未跟踪，由已废弃的 `report_dir` 默认值遗留。
+- **空目录 `integrations/`、`templates/`**：未跟踪、无内容。
+- **`.gitignore` 重复项**：`config.yaml` 出现两次；遗留的 `discussions/`、`MagicMock/` 条目已清理。
 
 ## [0.4.0]
 

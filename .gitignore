@@ -39,7 +39,4 @@ build/
 *.swo
 
 # ForgeCouncil output
-config.yaml
 output/
-discussions/
-MagicMock/

@@ -112,12 +112,31 @@ class TestResolveDataDir:
                 assert result == DEFAULT_DATA_ROOT / "test-project"
                 assert result.exists()
 
-    def test_relative_data_dir_resolved_against_cwd(self, tmp_path):
-        """Relative --data-dir is resolved against CWD."""
-        with patch("forge_council.data_dir.Path.cwd", return_value=tmp_path):
-            result = resolve_data_dir(data_dir="relative-dir")
-            assert result == tmp_path / "relative-dir"
-            assert result.exists()
+    def test_relative_data_dir_resolved_against_cwd(self, tmp_path, caplog):
+        """Relative --data-dir is resolved against CWD, with a deprecation warning.
+
+        A relative --data-dir is the legacy anti-pattern: it creates a folder
+        inside the consuming project (e.g. ``--data-dir .forge-council`` →
+        ``<project>/.forge-council``), defeating the centralized layout.  It
+        must keep working for backward compat, but warn loudly so callers
+        migrate to ``--project <name>``.
+        """
+        import logging
+        with caplog.at_level(logging.WARNING, logger="forge_council.data_dir"):
+            with patch("forge_council.data_dir.Path.cwd", return_value=tmp_path):
+                result = resolve_data_dir(data_dir="relative-dir")
+        assert result == tmp_path / "relative-dir"
+        assert result.exists()
+        assert any("Relative --data-dir" in r.message for r in caplog.records)
+        assert any("FORGE_COUNCIL_PROJECT" in r.message for r in caplog.records)
+
+    def test_absolute_data_dir_does_not_warn(self, tmp_path, caplog):
+        """Absolute --data-dir (custom location / test tmp dir) stays quiet."""
+        import logging
+        with caplog.at_level(logging.WARNING, logger="forge_council.data_dir"):
+            result = resolve_data_dir(data_dir=str(tmp_path / "custom"))
+        assert result == tmp_path / "custom"
+        assert caplog.records == []
 
     def test_explicit_project_name(self):
         """Explicit project_name parameter overrides auto-detection."""

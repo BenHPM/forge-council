@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import sys
 from pathlib import Path
 from typing import Any, Callable, Sequence
@@ -2251,6 +2252,9 @@ def migrate(source_dir: str, project_name: str | None, dry_run: bool):
 
 
 def main():
+    # Surface library warnings (e.g. the relative --data-dir deprecation in
+    # data_dir.resolve_data_dir) on stderr so CLI users see them.
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s: %(message)s")
     cli()
 
 

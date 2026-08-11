@@ -158,20 +158,38 @@ def resolve_data_dir(
         Absolute path to the data directory.  The directory is created
         if it does not exist.
     """
-    # 1. Explicit --data-dir takes absolute precedence (backward compat)
+    # 1. Explicit --data-dir takes absolute precedence (backward compat).
+    #    A RELATIVE path is the legacy anti-pattern: it creates a folder inside
+    #    the consuming project's working directory (e.g. HOS-Ralph passed
+    #    ``--data-dir .forge-council`` → ``<project>/.forge-council``), which
+    #    defeats the centralized layout.  It still works, but we warn so the
+    #    caller migrates to ``--project <name>`` or an absolute path.
     if data_dir is not None:
         path = Path(data_dir)
         if not path.is_absolute():
             path = Path.cwd() / path
+            logger.warning(
+                "Relative --data-dir %r resolves to %s - ForgeCouncil data is "
+                "centralized under %s. Set FORGE_COUNCIL_PROJECT=<name> to "
+                "store there, or pass an absolute --data-dir to keep a custom "
+                "location.",
+                data_dir, path, DEFAULT_DATA_ROOT,
+            )
         path.mkdir(parents=True, exist_ok=True)
         return path
 
-    # 2. Environment variable
+    # 2. Environment variable (same relative-path caveat)
     env_dir = os.environ.get("FORGE_COUNCIL_DATA_DIR", "").strip()
     if env_dir:
         path = Path(env_dir)
         if not path.is_absolute():
             path = Path.cwd() / path
+            logger.warning(
+                "Relative FORGE_COUNCIL_DATA_DIR=%r resolves to %s - data is "
+                "centralized under %s. Use FORGE_COUNCIL_PROJECT=<name> to "
+                "store there, or set an absolute path.",
+                env_dir, path, DEFAULT_DATA_ROOT,
+            )
         path.mkdir(parents=True, exist_ok=True)
         return path
 

@@ -349,28 +349,28 @@ To explicitly specify a project name:
 FORGE_COUNCIL_PROJECT=my-project forge-council discuss "topic"
 ```
 
-To use a completely custom data directory (legacy mode):
-```bash
-forge-council discuss "topic" --data-dir /path/to/custom/dir
-```
+The legacy `--data-dir` flag is deprecated for the relative form — passing a
+relative path (e.g. `--data-dir .forge-council`) creates a stray folder inside
+the consuming project instead of the centralized layout. Prefer the env var
+above; if you need a custom location, pass an absolute path.
 
 ### Applying evolution suggestions
 
 After `evolve` produces suggestions, use `--apply` to write them back.
-Suggestions are written as role overrides into your project's data dir
+Suggestions are written as role overrides into the shared growth root
+(`~/.forge-council/growth/role_overrides.yaml`) or the project's data dir
 (`<data-dir>/role_overrides.yaml`) — never into ForgeCouncil's source
 `roles_data.yaml`:
 
 ```bash
 # Preview changes
-forge-council evolve --role SystemArchitect --dry-run --data-dir /path/to/my-project/.forge-council
+forge-council evolve --role SystemArchitect --dry-run
 
-# Apply changes to the project's own role overrides
-forge-council evolve --role SystemArchitect --apply --data-dir /path/to/my-project/.forge-council
+# Apply changes (cross-project by default; --scope project layers on top)
+forge-council evolve --role SystemArchitect --apply
 ```
 
-The `--data-dir` flag (default: `~/.forge-council/projects/<project-name>/`)
-controls where suggestions are written. Apply the suggestions when ready.
+Apply the suggestions when ready.
 
 ## After the Discussion
 

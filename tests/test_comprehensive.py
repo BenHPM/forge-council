@@ -19,7 +19,6 @@ from forge_council.config import (
     DEFAULT_TIER_MODELS,
     DEFAULT_PROXY_URL,
     get_defaults,
-    get_model,
     get_proxy_url,
     get_role_overrides,
     load_config,
@@ -834,16 +833,6 @@ class TestConfig:
     def test_default_proxy_url(self):
         assert DEFAULT_PROXY_URL == "http://127.0.0.1:15721"
 
-    def test_get_model_fast(self):
-        assert get_model("fast") == "claude-sonnet-4-6"
-
-    def test_get_model_strong(self):
-        assert get_model("strong") == "claude-opus-4-8"
-
-    def test_get_model_unknown_fallback(self):
-        """Unknown tier falls back to fable (the safe middle tier)."""
-        assert get_model("unknown") == "claude-fable-5"
-
     def test_get_proxy_url(self):
         assert get_proxy_url() == "http://127.0.0.1:15721"
 
@@ -858,17 +847,6 @@ class TestConfig:
         with patch("forge_council.config.CONFIG_PATH", config_file):
             result = load_config()
             assert result["proxy_url"] == "http://custom:8080"
-
-    def test_get_model_from_config(self, tmp_path):
-        """Config overrides via providers.claude.models.sonnet are picked up."""
-        config_file = tmp_path / "config.yaml"
-        config_file.write_text(
-            "providers:\n  claude:\n    models:\n      sonnet: custom-model\n",
-            encoding="utf-8",
-        )
-        with patch("forge_council.config.CONFIG_PATH", config_file):
-            # get_model("fast") maps fast→sonnet, then reads sonnet from config
-            assert get_model("fast") == "custom-model"
 
 
 # ─── Config Defaults Tests ────────────────────────────────────────────────────
