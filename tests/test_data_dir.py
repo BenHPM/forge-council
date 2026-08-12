@@ -289,12 +289,12 @@ class TestCollisionDetection:
         assert fp_a != fp_b
 
         # First project claims the bare name.
-        monkeypatch.setattr(data_dir_module, "_canonical_origin_path", lambda: origin_a)
+        monkeypatch.setattr(data_dir_module, "_canonical_origin", lambda: origin_a)
         pa = resolve_data_dir()
         assert pa == data_dir_module.DEFAULT_DATA_ROOT / "backend"
 
         # Second project with the same inferred name collides → hash dir.
-        monkeypatch.setattr(data_dir_module, "_canonical_origin_path", lambda: origin_b)
+        monkeypatch.setattr(data_dir_module, "_canonical_origin", lambda: origin_b)
         pb = resolve_data_dir()
         assert pb == data_dir_module.DEFAULT_DATA_ROOT / f"backend-{fp_b}"
         assert pb.exists()
@@ -302,7 +302,7 @@ class TestCollisionDetection:
         assert "redirected_from=backend" in marker_text
 
         # Deterministic: resolving project A again returns its original dir.
-        monkeypatch.setattr(data_dir_module, "_canonical_origin_path", lambda: origin_a)
+        monkeypatch.setattr(data_dir_module, "_canonical_origin", lambda: origin_a)
         assert resolve_data_dir() == pa
 
     def test_marker_fingerprint_backfilled_without_redirect(self, tmp_path, monkeypatch):
@@ -317,12 +317,46 @@ class TestCollisionDetection:
             "project=myproj\ncreated=2026-01-01\nhost=h\n", encoding="utf-8",
         )
         monkeypatch.setattr(data_dir_module, "detect_project_name", lambda: "myproj")
-        monkeypatch.setattr(data_dir_module, "_canonical_origin_path", lambda: origin)
+        monkeypatch.setattr(data_dir_module, "_canonical_origin", lambda: origin)
 
         path = resolve_data_dir()
         assert path == proj_dir  # same origin, no redirect
         fp = data_dir_module._compute_fingerprint(origin)
         assert f"fingerprint={fp}" in (proj_dir / ".project-marker").read_text(encoding="utf-8")
+
+    def test_legacy_fingerprint_no_origin_rekeys_without_redirect(self, tmp_path, monkeypatch):
+        """A marker with an OLD path-scheme fingerprint but no origin line must be
+        re-keyed to the stable-origin fingerprint WITHOUT redirecting.
+
+        This is the BalloonStamp scenario: ``balloonstamp/`` carried the legacy
+        path-based fingerprint (72868b1f); the new remote-based fingerprint differs
+        (ca7734f9). With no origin recorded, we cannot prove a collision, so the
+        data must stay in the bare directory — otherwise a scheme change fragments
+        every existing project into ``<name>-<hash>`` dirs.
+        """
+        root = tmp_path / "data-root"
+        monkeypatch.setattr(data_dir_module, "DEFAULT_DATA_ROOT", root)
+        origin = tmp_path / "repo"
+        origin.mkdir(parents=True)
+        proj_dir = root / "balloonstamp"
+        proj_dir.mkdir(parents=True)
+        # Legacy marker: fingerprint present (old path scheme), NO origin line.
+        legacy_fp = "72868b1f"
+        (proj_dir / ".project-marker").write_text(
+            f"project=balloonstamp\ncreated=2026-07-30\nhost=h\nfingerprint={legacy_fp}\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(data_dir_module, "detect_project_name", lambda: "balloonstamp")
+        monkeypatch.setattr(data_dir_module, "_canonical_origin", lambda: origin)
+
+        path = resolve_data_dir()
+        # Must stay in the bare dir — no redirect despite differing fingerprints.
+        assert path == proj_dir
+        marker = (proj_dir / ".project-marker").read_text(encoding="utf-8")
+        new_fp = data_dir_module._compute_fingerprint(origin)
+        assert new_fp != legacy_fp  # sanity: the two schemes genuinely differ
+        assert f"fingerprint={new_fp}" in marker  # re-keyed in place
+        assert f"origin={origin}" in marker  # stable origin backfilled
 
     def test_explicit_project_name_never_redirects(self, tmp_path, monkeypatch):
         """Deliberate naming (project_name / env var) wins over collision checks."""
@@ -333,9 +367,9 @@ class TestCollisionDetection:
         origin_a.mkdir(parents=True)
         origin_b.mkdir(parents=True)
 
-        monkeypatch.setattr(data_dir_module, "_canonical_origin_path", lambda: origin_a)
+        monkeypatch.setattr(data_dir_module, "_canonical_origin", lambda: origin_a)
         p1 = resolve_data_dir(project_name="shared")
-        monkeypatch.setattr(data_dir_module, "_canonical_origin_path", lambda: origin_b)
+        monkeypatch.setattr(data_dir_module, "_canonical_origin", lambda: origin_b)
         p2 = resolve_data_dir(project_name="shared")
         assert p1 == p2 == root / "shared"
 
@@ -343,10 +377,10 @@ class TestCollisionDetection:
         root = tmp_path / "data-root"
         monkeypatch.setattr(data_dir_module, "DEFAULT_DATA_ROOT", root)
         monkeypatch.setattr(data_dir_module, "detect_project_name", lambda: "envproj")
-        monkeypatch.setattr(data_dir_module, "_canonical_origin_path", lambda: tmp_path / "a")
+        monkeypatch.setattr(data_dir_module, "_canonical_origin", lambda: tmp_path / "a")
         with patch.dict(os.environ, {"FORGE_COUNCIL_PROJECT": "envproj", "FORGE_COUNCIL_DATA_DIR": ""}):
             p1 = resolve_data_dir()
-        monkeypatch.setattr(data_dir_module, "_canonical_origin_path", lambda: tmp_path / "b")
+        monkeypatch.setattr(data_dir_module, "_canonical_origin", lambda: tmp_path / "b")
         with patch.dict(os.environ, {"FORGE_COUNCIL_PROJECT": "envproj", "FORGE_COUNCIL_DATA_DIR": ""}):
             p2 = resolve_data_dir()
         assert p1 == p2 == root / "envproj"
@@ -359,7 +393,7 @@ class TestProjectIdentity:
         origin = tmp_path / "repo"
         origin.mkdir(parents=True)
         monkeypatch.setattr(data_dir_module, "detect_project_name", lambda: "ident")
-        monkeypatch.setattr(data_dir_module, "_canonical_origin_path", lambda: origin)
+        monkeypatch.setattr(data_dir_module, "_canonical_origin", lambda: origin)
 
         info = data_dir_module.project_identity()
         assert info["name"] == "ident"

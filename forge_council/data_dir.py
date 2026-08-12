@@ -71,26 +71,17 @@ def detect_project_name() -> str:
         return _sanitize_name(env_project)
 
     # 2. Git remote origin
-    try:
-        result = subprocess.run(
-            ["git", "remote", "get-url", "origin"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        if result.returncode == 0:
-            remote = result.stdout.strip()
-            # Extract repo name from various URL formats:
-            #   https://github.com/user/repo.git → repo
-            #   git@github.com:user/repo.git     → repo
-            #   /path/to/repo                    → repo
-            name = remote.rstrip("/").split("/")[-1]
-            if name.endswith(".git"):
-                name = name[:-4]
-            if name:
-                return _sanitize_name(name)
-    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
-        pass
+    remote = _git_remote_url()
+    if remote:
+        # Extract repo name from various URL formats:
+        #   https://github.com/user/repo.git → repo
+        #   git@github.com:user/repo.git     → repo
+        #   /path/to/repo                    → repo
+        name = remote.rstrip("/").split("/")[-1]
+        if name.endswith(".git"):
+            name = name[:-4]
+        if name:
+            return _sanitize_name(name)
 
     # 3. CWD basename — prefer the enclosing git repository's root directory
     #    name so a deep subdirectory (e.g. ``repo/src/module``) does not
@@ -99,6 +90,31 @@ def detect_project_name() -> str:
     if root is not None:
         return _sanitize_name(root.name)
     return _sanitize_name(Path.cwd().name)
+
+
+def _git_remote_url() -> str | None:
+    """Return the git ``origin`` remote URL, or None when unavailable.
+
+    The remote URL is the *stable* identity of a project: it survives repo
+    renames, moves between directories, clones into a different path, and
+    Windows path-casing differences — all of which would change a
+    filesystem-path fingerprint (the root cause of BalloonStamp's data being
+    mis-isolated into ``balloonstamp-<hash>``).
+    """
+    try:
+        result = subprocess.run(
+            ["git", "remote", "get-url", "origin"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if result.returncode == 0:
+            url = result.stdout.strip()
+            if url:
+                return url
+    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+        pass
+    return None
 
 
 def _git_repo_root() -> Path | None:
@@ -205,7 +221,8 @@ def resolve_data_dir(
         name = project_name or _sanitize_name(os.environ.get("FORGE_COUNCIL_PROJECT", ""))
         path = DEFAULT_DATA_ROOT / name
         path.mkdir(parents=True, exist_ok=True)
-        _write_marker(path, name, _compute_fingerprint(_canonical_origin_path()))
+        origin = _canonical_origin()
+        _write_marker(path, name, _compute_fingerprint(origin), origin=origin)
         return path
 
     return _resolve_auto_project_dir()
@@ -215,23 +232,26 @@ def _resolve_auto_project_dir() -> Path:
     """Resolve the data dir for an auto-detected project, with collision checks.
 
     The inferred project name is a *display* name — the authoritative identity
-    is the origin path (git repo root, else CWD).  Two different projects whose
-    names sanitize to the same directory (e.g. two repos both called "backend")
-    would silently share one data dir; the fingerprint stored in the
-    ``.project-marker`` detects this and routes the second project to a
-    deterministic ``<name>-<hash8>`` directory instead.
+    is the stable origin (git remote URL, else canonicalized path).  Two
+    different projects whose names sanitize to the same directory (e.g. two
+    repos both called "backend") would silently share one data dir; the
+    fingerprint stored in the ``.project-marker`` detects this and routes the
+    second project to a deterministic ``<name>-<hash8>`` directory instead.
     """
     name = detect_project_name()
     original_name = name
-    fingerprint = _compute_fingerprint(_canonical_origin_path())
+    origin = _canonical_origin()
+    fingerprint = _compute_fingerprint(origin)
     path = DEFAULT_DATA_ROOT / name
 
     marker = path / ".project-marker"
-    stored = _read_marker_fingerprint(marker) if marker.exists() else None
-    if stored is not None and stored != fingerprint:
-        # Same sanitized name, different origin → the name alone collided.
-        # Redirect to a deterministic hash-disambiguated directory and keep a
-        # pointer to the original so the user can find the other dataset.
+    stored_fp = _read_marker_fingerprint(marker) if marker.exists() else None
+    stored_origin = _read_marker_origin(marker) if marker.exists() else None
+
+    # The origin is the ground truth of project identity.  A recorded origin
+    # that differs from the current one proves the same sanitized name was
+    # reused by a different project (rename/clone) → deterministic hash dir.
+    if stored_origin is not None and str(stored_origin) != str(origin):
         logger.warning(
             "Project name '%s' already used by a different origin — isolating to '%s-%s' "
             "(collision detection). If this is unexpected, check for a rename/clone.",
@@ -240,32 +260,55 @@ def _resolve_auto_project_dir() -> Path:
         name = f"{original_name}-{fingerprint}"
         path = DEFAULT_DATA_ROOT / name
         path.mkdir(parents=True, exist_ok=True)
-        _write_marker(path, name, fingerprint, redirected_from=original_name)
+        _write_marker(path, name, fingerprint, origin=origin, redirected_from=original_name)
         return path
 
+    # Same project (origin matches, or the marker is legacy with no origin).
+    # A mismatched fingerprint here means the marker predates the
+    # stable-origin scheme — `_write_marker` re-keys it in place so data stays
+    # in the bare directory instead of being fragmented into `<name>-<hash>`
+    # (the BalloonStamp mis-isolation).  We cannot prove a collision from a
+    # fingerprint mismatch alone, so trust the name.
+    if stored_fp is not None and str(stored_fp) != str(fingerprint):
+        if stored_origin is None:
+            logger.warning(
+                "Project '%s' marker uses the legacy path-based fingerprint — "
+                "re-keying to stable origin (git remote) so data stays put.",
+                original_name,
+            )
+
     path.mkdir(parents=True, exist_ok=True)
-    _write_marker(path, name, fingerprint)
+    _write_marker(path, name, fingerprint, origin=origin)
     return path
 
 
-def _canonical_origin_path() -> Path:
-    """Path that identifies the current project origin (git repo root, else CWD).
+def _canonical_origin() -> str:
+    """Stable project identity string used for fingerprinting.
 
-    Stable per checkout — two same-named projects on this machine produce
-    different fingerprints; one project resolved from any of its subdirectories
-    produces the same fingerprint (deep-directory stability).
+    Prefers the git ``origin`` remote URL — the same project keeps the same
+    fingerprint across directory moves, clones, worktrees, and Windows
+    path-casing/slash differences (a filesystem path is NOT stable, which is
+    how BalloonStamp's data got mis-isolated).  Falls back to a normalized
+    local path (case-normalized on Windows, forward slashes) when the
+    directory is not a git repo with an origin remote.
     """
-    root = _git_repo_root()
-    return root or Path.cwd()
+    remote = _git_remote_url()
+    if remote:
+        return remote
+    root = _git_repo_root() or Path.cwd()
+    # ``os.path.normcase`` lowercases on Windows (case-insensitive FS) and is a
+    # no-op on Linux (case-sensitive FS) — so the same physical directory hashes
+    # identically regardless of how the shell spelled the path.
+    return os.path.normcase(str(root.resolve())).replace("\\", "/")
 
 
-def _compute_fingerprint(origin: Path) -> str:
-    """Short stable hash of a project origin path (8 hex chars)."""
-    resolved = str(origin.resolve())
-    return hashlib.sha256(resolved.encode("utf-8")).hexdigest()[:8]
+def _compute_fingerprint(origin: str | Path) -> str:
+    """Short stable hash of a project origin (8 hex chars)."""
+    return hashlib.sha256(str(origin).encode("utf-8")).hexdigest()[:8]
 
 
 _MARKER_FINGERPRINT_PREFIX = "fingerprint="
+_MARKER_ORIGIN_PREFIX = "origin="
 
 
 def _read_marker_fingerprint(marker: Path) -> str | None:
@@ -280,19 +323,33 @@ def _read_marker_fingerprint(marker: Path) -> str | None:
     return None
 
 
+def _read_marker_origin(marker: Path) -> str | None:
+    """Return the origin stored in a .project-marker file, or None."""
+    try:
+        text = marker.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        if line.startswith(_MARKER_ORIGIN_PREFIX):
+            return line[len(_MARKER_ORIGIN_PREFIX):].strip()
+    return None
+
+
 def _write_marker(
     path: Path,
     name: str,
     fingerprint: str,
+    origin: str | None = None,
     redirected_from: str | None = None,
 ) -> None:
     """Write (or backfill) the ownership marker for a data directory.
 
-    The marker records which project owns the directory and the fingerprint of
-    that project's origin, so later invocations can detect when the same name
-    was reused by a different project.  Pre-fingerprint markers are backfilled
-    in place — they were created by the same resolver, so the current origin is
-    authoritative.
+    The marker records which project owns the directory, the stable origin it
+    fingerprints against (git remote URL, else canonicalized path), and that
+    origin's fingerprint, so later invocations can detect when the same name
+    was reused by a different project.  Pre-origin (legacy path-scheme)
+    markers are backfilled in place — they were created by the same resolver,
+    so the current origin is authoritative.
     """
     marker = path / ".project-marker"
     if not marker.exists():
@@ -302,8 +359,10 @@ def _write_marker(
                 f"project={name}",
                 f"created={_now_utc()}",
                 f"host={socket.gethostname()}",
-                f"fingerprint={fingerprint}",
             ]
+            if origin:
+                lines.append(f"origin={origin}")
+            lines.append(f"fingerprint={fingerprint}")
             if redirected_from:
                 lines.append(f"redirected_from={redirected_from}")
             marker.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -318,17 +377,40 @@ def _write_marker(
                 f.write(f"{_MARKER_FINGERPRINT_PREFIX}{fingerprint}\n")
         except OSError:
             pass
+    elif _read_marker_fingerprint(marker) != fingerprint:
+        # The marker carries a fingerprint from the OLD path-based scheme (a
+        # legacy marker may or may not have an origin line).  Re-key it to the
+        # stable-origin fingerprint so the directory keeps resolving to itself
+        # instead of being fragmented into `<name>-<hash>` (BalloonStamp).
+        try:
+            lines = marker.read_text(encoding="utf-8").splitlines()
+            lines = [
+                line
+                if not line.startswith(_MARKER_FINGERPRINT_PREFIX)
+                else f"{_MARKER_FINGERPRINT_PREFIX}{fingerprint}"
+                for line in lines
+            ]
+            marker.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        except OSError:
+            pass
+    # Backfill a missing origin on an existing marker (legacy scheme → stable).
+    if origin and _read_marker_origin(marker) is None:
+        try:
+            with marker.open("a", encoding="utf-8") as f:
+                f.write(f"{_MARKER_ORIGIN_PREFIX}{origin}\n")
+        except OSError:
+            pass
 
 
 def project_identity() -> dict[str, str]:
     """Describe the current project's resolved identity (for diagnostics).
 
-    Returns the detected name, the origin path it fingerprints against, the
+    Returns the detected name, the stable origin it fingerprints against, the
     fingerprint hash, the resolved data directory, and whether the name
     collided with a different project's data directory.
     """
     name = detect_project_name()
-    origin = _canonical_origin_path()
+    origin = _canonical_origin()
     fingerprint = _compute_fingerprint(origin)
     data_dir = resolve_data_dir()
     marker = data_dir / ".project-marker"
@@ -337,7 +419,7 @@ def project_identity() -> dict[str, str]:
         collided = True
     return {
         "name": name,
-        "origin": str(origin),
+        "origin": origin,
         "fingerprint": fingerprint,
         "data_dir": str(data_dir),
         "collision_detected": str(collided).lower(),

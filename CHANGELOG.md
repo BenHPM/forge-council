@@ -70,6 +70,8 @@
 - **进化产出跨项目落地**：`evolve --apply` 默认写入全局 `~/.forge-council/growth/role_overrides.yaml`（`--scope project` 回退到项目级）；`roles.py` 三层加载新增全局层（built-in -> 包内 roles_data.yaml -> 全局 role_overrides.yaml -> 项目 role_overrides.yaml）。修复 `EvolutionWriter` 对全新 override 文件覆写 `{perspective}` 占位符的 bug（新增 `_load_baseline()` 基线播种）。
 - **闭环在真实生产数据上激活**：清理 24 条孤儿 L1 经验（F4 persist 失败遗留，会毒化 `count_sessions`）；批量校准 70 条真实经验 0 失败（confirmed 23 / partial 25 / superseded 3 / unknown 19）；进化 5 个角色并产出首份 role_overrides.yaml。
 - **相对 `--data-dir` 弃用警告**：`resolve_data_dir()` 遇到相对路径的 `--data-dir`（如 `--data-dir .forge-council`）时，会在消费项目的 CWD 下创建独立文件夹（HOS-Ralph 实测产生 `D:\...\HOS-Ralph\.forge-council`），破坏集中式 `~/.forge-council/projects/<name>/` 布局。现在保留向后兼容但仍正常工作，同时打印弃用警告并引导改用 `FORGE_COUNCIL_PROJECT=<name>` 或绝对路径。CLI `main()` 配置 logging 使警告对用户可见。
+- **数据被误隔离到 `<name>-<hash>`（BalloonStamp）**：项目指纹原基于本地文件路径，同一项目更换目录/大小写/斜杠即产生不同指纹，被误判为"同名不同项目"而重定向到 `balloonstamp-ca7734f9/`，与 `balloonstamp/` 历史数据分裂。现在指纹改为基于 git remote origin URL（稳定：跨目录移动/克隆/worktree/Windows 大小写不变），无 remote 时回退规范化路径；`.project-marker` 新增 `origin=` 记录真值。碰撞判定以 origin 为准：origin 不同才是真碰撞；仅指纹不同（legacy 路径式 marker）时原地重打指纹而非重定向，防止 scheme 切换把存量项目全部碎片化。历史已分裂数据已手工合并（`517f74e70f4e` 迁入 `balloonstamp/`，孤儿目录删除）。
+- **元评审自检散文输出**：cc-switch 对 sonnet 强制 extended thinking，元评审偶尔返回散文而非 JSON，导致自检结果丢失。现在 prompt 增加显式 "Output Rules"（整个响应必须是一个 JSON 对象，禁止 prose/代码围栏）；首次非 JSON 时把模型自己的回复回灌 + 纠正提示重试一次（repair-retry），仍失败才走诊断 fallback 保留原始输出。
 
 ### 移除
 

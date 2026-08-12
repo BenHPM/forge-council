@@ -179,6 +179,66 @@ class TestMetaReviewDiagnostics:
             f"meta-review must use sonnet by default, got {seen_models}"
         )
 
+    @pytest.mark.asyncio
+    async def test_prose_then_json_repairs_with_correction(self) -> None:
+        """When the model answers in prose, the corrective retry must recover
+        the JSON (feeding the prose back so the model repairs its output)."""
+        engine = CouncilEngine()
+        engine.client = MagicMock()
+        calls: list[dict] = []
+
+        async def _prose_then_json(**kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1:
+                block = MagicMock()
+                block.text = "Let me analyze this discussion carefully. The synthesis covers architecture well, but I think there are gaps in execution reliability and security considerations that were not fully addressed. We should recommend adding an execution-reliability role and a security architect to the roster."  # no JSON at all
+            else:
+                block = MagicMock()
+                block.text = '{"covered_dimensions": [{"name": "security", "status": "covered", "covered_by": ["SecurityArchitect"]}], "skipped_dimensions": [], "unintentional_gaps": [], "next_review_suggestions": ["Add an execution-reliability role."], "gut_feelings": []}'
+            response = MagicMock()
+            response.content = [block]
+            return response
+
+        engine.client.messages.create = _prose_then_json
+        engine.max_retries = 0
+        engine.retry_delay = 0.0
+
+        mr = await self._meta_review_with(engine)
+
+        # Two model calls happened; the retry replayed the prose + correction.
+        assert len(calls) == 2, f"expected a corrective retry, got {len(calls)} calls"
+        assert mr.next_review_suggestions == ["Add an execution-reliability role."]
+        # The correction turn must be present in the second call's messages.
+        assert any("was not valid JSON" in m["content"] for m in calls[1]["messages"])
+        # No META_REVIEW_ERROR prefix — the repair succeeded.
+        assert not mr.raw_response.startswith("META_REVIEW_ERROR:")
+
+    @pytest.mark.asyncio
+    async def test_prose_twice_still_preserves_raw_output(self) -> None:
+        """Two consecutive prose answers still fall back diagnostically (the
+        retry is not infinite) — raw output must be preserved, not lost."""
+        engine = CouncilEngine()
+        engine.client = MagicMock()
+        call_count = {"n": 0}
+
+        async def _always_prose(**kwargs):
+            call_count["n"] += 1
+            block = MagicMock()
+            block.text = "This discussion seems balanced. I might suggest considering more security coverage next time."
+            response = MagicMock()
+            response.content = [block]
+            return response
+
+        engine.client.messages.create = _always_prose
+        engine.max_retries = 0
+        engine.retry_delay = 0.0
+
+        mr = await self._meta_review_with(engine)
+        assert mr.raw_response.startswith("META_REVIEW_ERROR:")
+        assert "This discussion seems balanced" in mr.raw_response
+        # Exactly two attempts (initial + one correction), then diagnostic fallback.
+        assert call_count["n"] == 2
+
 
 class TestMetaReviewCliWarning:
     """P0: the CLI must surface a meta-review failure loudly instead of

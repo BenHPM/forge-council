@@ -175,7 +175,21 @@ Respond with ONLY a JSON object:
   "blind_spot_signals": [{{"signal_type": "...", "description": "...", "severity": "high|medium|low", "related_dimension": "..."}}],
   "gut_feelings": ["..."],
   "next_review_suggestions": ["..."]
-}}"""
+}}
+
+## Output Rules
+- Your ENTIRE response must be ONE valid JSON object and nothing else.
+- Do NOT output any prose, analysis, commentary, markdown code fences, or
+  text before or after the JSON.  Never wrap the JSON in ``` or ```json.
+- If a field has nothing to report, use an empty list ("[]") — never
+  explain why in prose."""
+
+    META_REVIEW_CORRECTION = """Your previous response was not valid JSON.
+
+Output ONLY one valid JSON object — nothing else.  No prose, no markdown
+code fences, no explanations before or after, no text outside the JSON.
+Your entire response must be exactly one JSON object using the schema from
+the original task.  If a field has nothing to report, use an empty list ("[]")."""
 
     def __init__(
         self,
@@ -690,50 +704,34 @@ Respond with ONLY a JSON object:
                 max_tokens=16384,
             )
             raw_text = text
-            data = extract_json(text)
-
-            # Parse covered dimensions
-            covered: list[DimensionCoverage] = []
-            for item in data.get("covered_dimensions", []):
-                covered.append(DimensionCoverage(
-                    name=item.get("name", "unknown"),
-                    display_name=item.get("display_name", item.get("name", "unknown")),
-                    status="covered",
-                    covered_by=item.get("covered_by", []),
-                ))
-
-            # Parse skipped dimensions
-            skipped: list[DimensionCoverage] = []
-            for item in data.get("skipped_dimensions", []):
-                skipped.append(DimensionCoverage(
-                    name=item.get("name", "unknown"),
-                    display_name=item.get("display_name", item.get("name", "unknown")),
-                    status="skipped",
-                    skip_reason=item.get("skip_reason", ""),
-                ))
-
-            # Add unintentionally omitted as "unknown" status
-            for gap in data.get("unintentional_gaps", []):
-                if isinstance(gap, str):
-                    skipped.append(DimensionCoverage(
-                        name=gap,
-                        display_name=gap,
-                        status="unknown",
-                    ))
-
-            # Build next suggestions
-            suggestions: list[str] = data.get("next_review_suggestions", [])
-
-            # Build gut feelings
-            gut_feelings: list[str] = data.get("gut_feelings", [])
-
-            return MetaReview(
-                covered_dimensions=covered,
-                skipped_dimensions=skipped,
-                unintentional_gaps=[g for g in data.get("unintentional_gaps", []) if isinstance(g, str)],
-                next_review_suggestions=suggestions,
-                gut_feelings=gut_feelings,
-                raw_response=text,
+            mr = self._parse_meta_review_response(text)
+            if mr is None:
+                # The model returned prose instead of JSON.  Repair once by
+                # feeding its own non-JSON reply back into the conversation so
+                # it sees exactly what it did wrong (cc-switch forces extended
+                # thinking on sonnet, which makes it drift into prose).  Only
+                # fall through to the diagnostic fallback if the retry also
+                # fails to parse.
+                logger.warning(
+                    "Meta-review returned non-JSON on first attempt — retrying with "
+                    "a corrective prompt (raw preview: %r)",
+                    text[:200],
+                )
+                text = await self._call_with_reliability(
+                    meta_review_model_id,
+                    messages=[
+                        {"role": "user", "content": prompt},
+                        {"role": "assistant", "content": raw_text},
+                        {"role": "user", "content": self.META_REVIEW_CORRECTION},
+                    ],
+                    max_tokens=16384,
+                )
+                raw_text = text
+                mr = self._parse_meta_review_response(text)
+            if mr is not None:
+                return mr
+            raise ValueError(
+                f"meta-review returned non-JSON on both attempts: {raw_text[:200]!r}"
             )
 
         except Exception as exc:
@@ -754,6 +752,59 @@ Respond with ONLY a JSON object:
                 next_review_suggestions=["Meta-review self-check failed — see raw_response for diagnosis"],
                 raw_response=raw_response,
             )
+
+    def _parse_meta_review_response(self, text: str) -> MetaReview | None:
+        """Parse a meta-review JSON response into a ``MetaReview``.
+
+        Returns ``None`` when the text contains no parseable JSON object
+        (e.g. the model answered in prose), so the caller can repair-retry.
+        """
+        try:
+            data = extract_json(text)
+        except Exception:
+            return None
+
+        # Parse covered dimensions
+        covered: list[DimensionCoverage] = []
+        for item in data.get("covered_dimensions", []):
+            covered.append(DimensionCoverage(
+                name=item.get("name", "unknown"),
+                display_name=item.get("display_name", item.get("name", "unknown")),
+                status="covered",
+                covered_by=item.get("covered_by", []),
+            ))
+
+        # Parse skipped dimensions
+        skipped: list[DimensionCoverage] = []
+        for item in data.get("skipped_dimensions", []):
+            skipped.append(DimensionCoverage(
+                name=item.get("name", "unknown"),
+                display_name=item.get("display_name", item.get("name", "unknown")),
+                status="skipped",
+                skip_reason=item.get("skip_reason", ""),
+            ))
+
+        # Add unintentionally omitted as "unknown" status
+        for gap in data.get("unintentional_gaps", []):
+            if isinstance(gap, str):
+                skipped.append(DimensionCoverage(
+                    name=gap,
+                    display_name=gap,
+                    status="unknown",
+                ))
+
+        # Build next suggestions and gut feelings
+        suggestions: list[str] = data.get("next_review_suggestions", [])
+        gut_feelings: list[str] = data.get("gut_feelings", [])
+
+        return MetaReview(
+            covered_dimensions=covered,
+            skipped_dimensions=skipped,
+            unintentional_gaps=[g for g in data.get("unintentional_gaps", []) if isinstance(g, str)],
+            next_review_suggestions=suggestions,
+            gut_feelings=gut_feelings,
+            raw_response=text,
+        )
 
     # ─── Blind-Spot Signal Detection (Layer 2: intra-session) ───────────────────
 

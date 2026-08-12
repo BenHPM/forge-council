@@ -1860,9 +1860,9 @@ def config(roles: tuple[str, ...], add_role: str | None,
 def project_cmd():
     """Show the current project's resolved identity and data isolation.
 
-    Reveals which project name was detected, the origin path it fingerprints
-    against (git repo root, else CWD), and whether the name collided with a
-    different project's data directory (collision detection).
+    Reveals which project name was detected, the stable origin it fingerprints
+    against (git remote URL, else the repo root/CWD), and whether the name
+    collided with a different project's data directory (collision detection).
     """
     from forge_council.data_dir import project_identity
 
