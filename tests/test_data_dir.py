@@ -109,7 +109,7 @@ class TestResolveDataDir:
         with patch.dict(os.environ, {"FORGE_COUNCIL_DATA_DIR": ""}, clear=False):
             with patch("forge_council.data_dir.detect_project_name", return_value="test-project"):
                 result = resolve_data_dir(data_dir=None)
-                assert result == DEFAULT_DATA_ROOT / "test-project"
+                assert result == data_dir_module.DEFAULT_DATA_ROOT / "test-project"
                 assert result.exists()
 
     def test_relative_data_dir_resolved_against_cwd(self, tmp_path, caplog):
@@ -142,7 +142,7 @@ class TestResolveDataDir:
         """Explicit project_name parameter overrides auto-detection."""
         with patch.dict(os.environ, {"FORGE_COUNCIL_DATA_DIR": ""}, clear=False):
             result = resolve_data_dir(data_dir=None, project_name="explicit-name")
-            assert result == DEFAULT_DATA_ROOT / "explicit-name"
+            assert result == data_dir_module.DEFAULT_DATA_ROOT / "explicit-name"
 
 
 class TestResolveDbPath:
@@ -152,7 +152,7 @@ class TestResolveDbPath:
             with patch("forge_council.data_dir.detect_project_name", return_value="test-proj"):
                 db_path = resolve_db_path(data_dir=None)
                 assert db_path.name == "forge_council.db"
-                assert db_path.parent == DEFAULT_DATA_ROOT / "test-proj"
+                assert db_path.parent == data_dir_module.DEFAULT_DATA_ROOT / "test-proj"
 
     def test_custom_db_filename(self, tmp_path):
         """Custom db_filename parameter."""

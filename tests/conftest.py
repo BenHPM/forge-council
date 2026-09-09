@@ -20,6 +20,23 @@ from forge_council.models import (
 from forge_council.store import DiscussionStore
 
 
+@pytest.fixture(autouse=True)
+def _isolate_data_roots(tmp_path, monkeypatch):
+    """No test may touch the real ``~/.forge-council`` tree.
+
+    Tests that construct stores/engines without an explicit ``db_path``
+    fall through to the default data root — by 2026-09-09 this had
+    polluted forge-council's own production store with 374 'test'
+    sessions.  Redirect both roots (projects + growth) for every test;
+    all constants are referenced at call time, so patching the module
+    attributes is sufficient.
+    """
+    from forge_council import data_dir
+
+    monkeypatch.setattr(data_dir, "DEFAULT_DATA_ROOT", tmp_path / "projects")
+    monkeypatch.setattr(data_dir, "GROWTH_DATA_ROOT", tmp_path / "growth")
+
+
 @pytest.fixture
 def tmp_db(tmp_path):
     """Provide a temporary SQLite database path."""
