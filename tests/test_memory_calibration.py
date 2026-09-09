@@ -260,6 +260,21 @@ class TestL1ProjectTagging:
             cli._make_engine()
         assert MockEngine.call_args[1]["project_name"] == "hos-ralph"
 
+    def test_explicit_data_dir_tag_matches_store_end_to_end(self, tmp_path):
+        """The invariant that failed for HOS-Ralph 2026-09-08: the L1 tag must
+        equal the project dir the session actually lands in.  Uses the REAL
+        resolve_data_dir (no mock) — the production failure happened precisely
+        because the store resolved via explicit --data-dir while experience
+        tagging auto-detected from a different CWD ('documents')."""
+        from forge_council import cli
+        store_dir = tmp_path / "projects" / "hos-ralph"
+        store_dir.mkdir(parents=True)
+        with patch("forge_council.cli.RoleMemory"), \
+             patch("forge_council.cli.get_defaults", return_value={"memory_limit": 3}), \
+             patch("forge_council.cli.get_proxy_url", return_value="http://x"):
+            engine, _ = cli._make_engine(data_dir=str(store_dir))
+        assert engine.project_name == "hos-ralph"
+
 
 # ─── Calibration Tests ────────────────────────────────────────────────────────
 

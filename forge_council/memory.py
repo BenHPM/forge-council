@@ -153,7 +153,20 @@ class RoleMemory:
                 ``None``, auto-detected from the environment.
         """
         if project_name is None:
+            # Ambient fallback (env var / git origin of CWD).  This tag may
+            # NOT match where the session was actually stored — e.g. a
+            # workflow passing an explicit --data-dir while CWD sits in
+            # another repo (hos-ralph 2026-09-08: session in hos-ralph,
+            # experiences tagged 'documents', L2 could never find them).
+            # The mismatch surfaces only weeks later at L2 time, so it must
+            # be loud NOW, not silent.
             project_name = detect_project_name()
+            logger.warning(
+                "L1 experience tagged via CWD auto-detection as %r — pass "
+                "project_name explicitly (engine project_name) so the tag "
+                "matches the session's actual store",
+                project_name,
+            )
 
         def _do_insert():
             with sqlite3.connect(self.db_path) as conn:
