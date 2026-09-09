@@ -321,3 +321,39 @@ class TestHealthCheck:
         assert engine._circuit_breaker.state == "open"
         # Breaker open → no probe; must not raise, just returns False.
         assert await engine.check_health() is False
+
+
+class TestTruncationMarker:
+    """A max_tokens stop means the response was cut mid-stream. HOS-Ralph
+    2026-09-08: a synthesis was silently truncated mid-sentence and nothing
+    flagged it — truncation must be visible downstream."""
+
+    @pytest.mark.asyncio
+    async def test_max_tokens_stop_appends_marker(self) -> None:
+        engine = CouncilEngine()
+        engine.client = MagicMock()
+
+        async def _truncated_create(**kwargs):
+            block = MagicMock()
+            block.text = "half a sentenc"
+            response = MagicMock()
+            response.content = [block]
+            response.stop_reason = "max_tokens"
+            return response
+
+        engine.client.messages.create = _truncated_create  # type: ignore[assignment]
+        text = await engine._call_with_reliability(
+            "some-model", messages=[{"role": "user", "content": "hi"}]
+        )
+        assert "truncated" in text
+        assert "half a sentenc" in text
+
+    @pytest.mark.asyncio
+    async def test_normal_stop_has_no_marker(self) -> None:
+        engine = CouncilEngine()
+        engine.client = MagicMock()
+        engine.client.messages.create = _ok_create  # type: ignore[assignment]
+        text = await engine._call_with_reliability(
+            "some-model", messages=[{"role": "user", "content": "hi"}]
+        )
+        assert "truncated" not in text

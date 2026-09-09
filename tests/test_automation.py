@@ -1342,14 +1342,23 @@ class TestRegressionModelCallFixes:
     ``max_tokens`` to 16384 on every JSON-extraction path (a ceiling only —
     billing is actual usage) and preserved raw output on parse failure instead
     of silently degrading.  These tests lock that contract in.
+
+    2026-09-09 update: the thinking param itself must NOT be sent — the proxy
+    ignored it, but strict Anthropic-compat upstreams (Zhipu / Volcano Ark)
+    reject ``thinking.type=disabled`` with a 400 InvalidParameter.  And a
+    failed calibration call must RAISE (leaving the experience uncalibrated
+    and retryable) rather than return a fake ``unknown`` that poisons the
+    growth DB.
     """
 
     # ── calibration ────────────────────────────────────────────────────────
 
     @pytest.mark.asyncio
-    async def test_calibrate_experience_large_max_tokens_and_disabled_thinking(self):
+    async def test_calibrate_experience_large_max_tokens_no_thinking_param(self):
         """_calibrate_experience must call the client with max_tokens=16384
-        and thinking disabled."""
+        and must NOT send the thinking param at all — strict Anthropic-compat
+        upstreams (Zhipu / Volcano Ark) 400 on ``thinking.type=disabled``
+        (2026-09-09 run: all 47 calibrations failed with InvalidParameter)."""
         seen = {}
 
         async def fake_create(**kwargs):
@@ -1365,13 +1374,16 @@ class TestRegressionModelCallFixes:
         exp = Experience(role=AgentRole.ARCHITECT, topic="t", position="p")
         result = await calibrator._calibrate_experience(exp, "outcome summary")
         assert seen["max_tokens"] == 16384
-        assert seen["thinking"] == {"type": "disabled"}
+        assert "thinking" not in seen
         assert result == {"outcome": "confirmed", "notes": "n"}
 
     @pytest.mark.asyncio
-    async def test_calibrate_parse_failure_preserves_raw_output(self):
-        """A parse failure must carry a CALIBRATION_ERROR prefix plus the raw
-        model output — NOT a silent 'unknown' that hides the failure."""
+    async def test_calibrate_model_call_failure_raises(self):
+        """An API/parse failure must RAISE — a failed call is not an
+        assessment.  The 2026-09-09 run poisoned 47 experiences by returning
+        a fake ``unknown`` calibration on a provider 400, permanently marking
+        them calibrated.  Callers (batch/session) skip + report instead of
+        calibrating."""
         async def fake_create(**kwargs):
             block = MagicMock()
             block.text = "Sure, here's my chain of thought... but no JSON"
@@ -1382,10 +1394,10 @@ class TestRegressionModelCallFixes:
         calibrator = Calibrator(client=MagicMock())
         calibrator.client.messages.create = fake_create
         exp = Experience(role=AgentRole.ARCHITECT, topic="t", position="p")
-        result = await calibrator._calibrate_experience(exp, "outcome summary")
-        assert result["outcome"] == "unknown"
-        assert "CALIBRATION_ERROR:" in result["notes"]
-        assert "chain of thought" in result["notes"]
+        with pytest.raises(RuntimeError) as exc_info:
+            await calibrator._calibrate_experience(exp, "outcome summary")
+        # Raw output still preserved for diagnosis
+        assert "chain of thought" in str(exc_info.value)
 
     def test_outcome_summary_includes_tail_recommendation(self):
         """_build_outcome_summary must window BOTH ends of the synthesis: the
@@ -1455,7 +1467,8 @@ class TestRegressionModelCallFixes:
             AgentRole.ARCHITECT, memory, engine=MagicMock(), min_calibrations=5,
         )
         assert seen["max_tokens"] == 16384
-        assert seen["thinking"] == {"type": "disabled"}
+        # No thinking param: strict upstreams 400 on thinking.type=disabled
+        assert "thinking" not in seen
         assert report.confidence == "medium"
 
     @pytest.mark.asyncio

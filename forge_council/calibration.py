@@ -12,7 +12,8 @@ from forge_council.config import _normalize_api_key
 from forge_council.engine import CouncilEngine
 from forge_council.json_utils import extract_json, extract_response_text
 from forge_council.memory import RoleMemory
-from forge_council.models import AgentRole, DiscussionSession, Experience
+from forge_council.models import AgentRole, DiscussionSession, Experience, ModelTier
+from forge_council.model_allocation import resolve_model_id
 
 logger = logging.getLogger(__name__)
 
@@ -55,8 +56,6 @@ For "notes", write 2-4 sentences of your OWN evidence-based explanation that cit
 class Calibrator:
     """Performs post-discussion calibration of expert judgments."""
 
-    DEFAULT_MODEL = "claude-sonnet-4-6"
-
     def __init__(
         self,
         proxy_url: str = "http://127.0.0.1:15721",
@@ -64,7 +63,11 @@ class Calibrator:
         model: str | None = None,
         client: Any | None = None,
     ):
-        self.model = model or self.DEFAULT_MODEL
+        # Follow the tier-alias convention (docs/model-call-conventions.md):
+        # resolve through resolve_model_id so alias mode sends bare tier
+        # names to cc-switch instead of a hardcoded full Claude ID that
+        # pass-through providers 404 on.
+        self.model = model or resolve_model_id(ModelTier.SONNET)
         if client is not None:
             self.client = client
         else:
@@ -141,8 +144,11 @@ class Calibrator:
                 # (same failure class as the meta-review P0). max_tokens is
                 # only a ceiling — billing is by actual usage — so set it high
                 # enough that thinking cannot starve the text block.
+                # 2026-09-09: do NOT send the thinking param itself — the
+                # proxy ignored it, but strict Anthropic-compat upstreams
+                # (e.g. Zhipu, Volcano Ark) reject `thinking.type=disabled`
+                # with a 400 InvalidParameter. Omission is the no-op default.
                 max_tokens=16384,
-                thinking={"type": "disabled"},
                 messages=[{"role": "user", "content": prompt}],
             )
             text = extract_response_text(response)
@@ -159,16 +165,18 @@ class Calibrator:
 
             return {"outcome": outcome, "notes": notes}
         except Exception as exc:
-            logger.warning("Calibration parse error: %s%s", exc,
+            logger.warning("Calibration call failed: %s%s", exc,
                 f" | raw output preview: {text[:200]!r}" if text else "")
-            # Keep the raw model output for diagnosis instead of silently
-            # collapsing to "unknown" — a silent fallback here is exactly
-            # what produced the zero-calibration deadlock (see meta-review P0).
-            note = f"CALIBRATION_ERROR: {exc}"
+            # Re-raise instead of returning a fake `unknown` calibration: an
+            # API/parse failure is NOT an assessment.  The 2026-09-09 run
+            # poisoned 47 experiences by marking them calibrated('unknown')
+            # on a provider 400 — uncalibrated experiences retry on the next
+            # --all pass; calibrated ones are gone for good.
             preview = text[:500] + ("..." if len(text) > 500 else "")
-            if preview:
-                note += f"\n--- raw output ---\n{preview}"
-            return {"outcome": "unknown", "notes": note}
+            raise RuntimeError(
+                f"Calibration model call failed: {exc}"
+                + (f"\n--- raw output ---\n{preview}" if preview else "")
+            ) from exc
 
     @staticmethod
     def _build_outcome_summary(session: DiscussionSession) -> str:

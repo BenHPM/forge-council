@@ -31,6 +31,7 @@ from forge_council.models import (
     CouncilMember,
     DiscussionRound,
     DiscussionSession,
+    MetaReview,
     ModelConfig,
     Provider,
 )
@@ -985,4 +986,47 @@ class TestEdgeCases:
             assert "Previous discussion" not in prompts[0]
 
         asyncio.run(run())
+
+
+class TestContradictionSignalPrecision:
+    """2026-09-09: the contradiction signal fired on nearly every session —
+    TheOpponent opposes by design and the synthesizer must always make a call,
+    so 'recommend'×'reject' keyword pairs matched constantly (12+ cross-project
+    occurrences) and became noise. It must only fire when the synthesis never
+    acknowledges the dissent."""
+
+    def _session_with_dissent(self, synthesis: str) -> DiscussionSession:
+        engine = CouncilEngine()
+        session = engine.build_session("topic", [AgentRole.REVIEWER])
+        member = session.members[0]
+        session.rounds.append(DiscussionRound(
+            round_number=1,
+            responses={member.id: "I reject this approach and oppose the rollout."},
+        ))
+        session.synthesis = synthesis
+        # Production attaches the meta-review before signal detection
+        session.meta_review = MetaReview()
+        self._engine = engine
+        return session
+
+    def test_acknowledged_dissent_not_flagged(self):
+        session = self._session_with_dissent(
+            "## Recommendation\nProceed despite TheOpponent's opposition. We recommend rollout."
+        )
+        types = [s.signal_type for s in self._engine._detect_signals_intra_session(session)]
+        assert "contradiction" not in types
+
+    def test_unacknowledged_dissent_still_flagged(self):
+        session = self._session_with_dissent(
+            "## Recommendation\nWe recommend immediate adoption with no reservations."
+        )
+        types = [s.signal_type for s in self._engine._detect_signals_intra_session(session)]
+        assert "contradiction" in types
+
+    def test_chinese_acknowledgment_not_flagged(self):
+        session = self._session_with_dissent(
+            "## 建议\n综合各方意见，已驳回反方关于成本失控的反对意见，建议分阶段推进。"
+        )
+        types = [s.signal_type for s in self._engine._detect_signals_intra_session(session)]
+        assert "contradiction" not in types
 

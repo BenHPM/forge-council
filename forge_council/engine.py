@@ -410,7 +410,22 @@ the original task.  If a field has nothing to report, use an empty list ("[]")."
                     timeout=self.timeout,
                 )
                 self._circuit_breaker.record_success()
-                return extract_response_text(response)
+                text = extract_response_text(response)
+                # Truncation honesty: a max_tokens stop means the response was
+                # cut mid-stream.  HOS-Ralph 2026-09-08 flagged a synthesis
+                # that was silently truncated mid-sentence ("综合在句中静默
+                # 截断") with nothing marking the cut.  Make truncation
+                # visible downstream instead of shipping half a verdict.
+                if getattr(response, "stop_reason", None) == "max_tokens":
+                    logger.warning(
+                        "[%s] response stopped at max_tokens=%d — appending truncation marker",
+                        model_id, max_tokens,
+                    )
+                    text += (
+                        "\n\n[FORGE_COUNCIL: response truncated — "
+                        "output budget exhausted mid-sentence]"
+                    )
+                return text
 
             except asyncio.TimeoutError:
                 last_error = TimeoutError(
@@ -879,13 +894,30 @@ the original task.  If a field has nothing to report, use an empty list ("[]")."
                     severity="medium",
                 ))
 
-        # Signal: synthesis contradicts a specific role's rejection
+        # Signal: synthesis contradicts a specific role's rejection.
+        # 2026-09-09 precision fix: this fired whenever the synthesis contained
+        # ANY recommendation word — but TheOpponent's job is to oppose and the
+        # synthesizer's job is to make a call, so the pair matched in nearly
+        # every session (12+ cross-project occurrences) and became noise no
+        # one acted on.  Only fire when the synthesis never acknowledges the
+        # dissent (neither the role nor its objection is mentioned anywhere).
         if session.synthesis and session.rounds:
             last_round = session.rounds[-1]
+            synthesis_lower = session.synthesis.lower()
+            dissent_acknowledged = any(
+                w in synthesis_lower
+                for w in (
+                    "opposition", "opponent", "objection", "dissent",
+                    "rejected by", "pushback", "异议", "反对意见", "驳回",
+                    "反对",
+                )
+            )
             for member in session.members:
                 response = last_round.responses.get(member.id, "")
                 if response and any(w in response.lower() for w in ["reject", "do not", "should not", "oppose"]):
-                    if any(w in session.synthesis.lower() for w in ["recommend", "proceed", "approve", "adopt"]):
+                    if member.role.value.lower() in synthesis_lower or dissent_acknowledged:
+                        continue  # dissent is addressed in the synthesis — not a blind spot
+                    if any(w in synthesis_lower for w in ["recommend", "proceed", "approve", "adopt"]):
                         signals.append(BlindSpotSignal(
                             signal_type="contradiction",
                             description=f"Synthesis recommends proceeding despite {member.role.value}'s rejection",

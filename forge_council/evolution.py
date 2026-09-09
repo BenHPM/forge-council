@@ -15,7 +15,8 @@ from forge_council.config import _normalize_api_key
 from forge_council.engine import CouncilEngine
 from forge_council.json_utils import extract_json, extract_response_text
 from forge_council.memory import RoleMemory
-from forge_council.models import AgentRole, Experience
+from forge_council.models import AgentRole, Experience, ModelTier
+from forge_council.model_allocation import resolve_model_id
 from forge_council.roles import ROLE_PERSPECTIVES, ROLE_PROMPTS
 
 logger = logging.getLogger(__name__)
@@ -82,8 +83,6 @@ class EvolutionReport:
 class EvolutionEngine:
     """Analyzes calibration history to propose expert prompt improvements."""
 
-    DEFAULT_MODEL = "claude-sonnet-4-6"
-
     def __init__(
         self,
         proxy_url: str = "http://127.0.0.1:15721",
@@ -91,7 +90,9 @@ class EvolutionEngine:
         model: str | None = None,
         client: Any | None = None,
     ):
-        self.model = model or self.DEFAULT_MODEL
+        # Tier-alias convention (docs/model-call-conventions.md): resolve via
+        # resolve_model_id so alias mode sends bare tier names to cc-switch.
+        self.model = model or resolve_model_id(ModelTier.SONNET)
         if client is not None:
             self.client = client
         else:
@@ -164,8 +165,9 @@ class EvolutionEngine:
                 # never produced and extract_json fails with "Expecting value
                 # at char 0". max_tokens is only a ceiling (billing is actual
                 # usage), so give thinking room it cannot starve the output.
+                # Do NOT send thinking={"type": "disabled"} — strict
+                # Anthropic-compat upstreams reject it with a 400.
                 max_tokens=16384,
-                thinking={"type": "disabled"},
                 messages=[{"role": "user", "content": prompt}],
             )
             text = extract_response_text(response)
