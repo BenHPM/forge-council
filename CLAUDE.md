@@ -111,3 +111,5 @@ ForgeCouncil 自动按项目隔离数据，存储在 `~/.forge-council/projects/
 ```bash
 forge-council discuss "话题" --data-dir /path/to/custom/dir
 ```
+
+会话层与成长层（`~/.forge-council/growth/experiences.db`）的审计、去重、清理守则见 `docs/data-hygiene.md`。
