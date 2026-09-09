@@ -4,7 +4,7 @@
 违反这些约定曾导致整个自我迭代闭环（L1 经验 → L2 校准 → L3 进化）静默失效，
 修复过程与根因详见下文"背景"。
 
-## 核心约束 1：cc-switch 代理会强制 extended thinking
+## 核心约束 1：不要发送 thinking 参数；cc-switch 上游可能强制 extended thinking
 
 项目通过本地代理调用 Claude：
 
@@ -12,8 +12,14 @@
 http://127.0.0.1:15721   (cc-switch)
 ```
 
-**该代理会忽略 `thinking={"type": "disabled"}`，并对 sonnet 强制开启
-extended thinking。** 复杂 prompt 会触发超长思考（实测最高 26K 字符 ≈ 5500 token）。
+**不要在任何调用里发送 `thinking={"type": "disabled"}`。** cc-switch 代理会
+忽略它，但严格遵循 Anthropic 兼容协议的上游（实测：智谱 / 火山方舟 request-id
+风格的服务）会直接 400 `InvalidParameter: thinking.type disabled is not
+supported by this model`——2026-09-09 的 L2 批量校准因此 47/47 全灭。
+省略该参数即是无害默认（对支持 thinking 的模型也不请求思考）。
+
+同时，部分上游会对 sonnet 强制开启 extended thinking，复杂 prompt 会触发
+超长思考（实测最高 26K 字符 ≈ 5500 token）。
 
 ### 失败模式
 
@@ -49,12 +55,16 @@ extended thinking。** 复杂 prompt 会触发超长思考（实测最高 26K �
 **新增任何 JSON 提取调用时，默认 `max_tokens=16384`。** 若确有理由调小，
 必须用 `thinking` block 的长上限验证（见"验证"）。
 
-### R2：解析失败必须保留原始输出
+### R2：解析/调用失败必须显性化，且校准失败不得写入 DB
 
-任何 `extract_json` 失败都不能静默降级。必须在返回中保留：
+任何 `extract_json` 失败都不能静默降级：
 
-- 错误前缀：`CALIBRATION_ERROR:` / `EVOLUTION_ERROR:` / `META_REVIEW_ERROR:`；
-- 原始模型输出预览（前 500 字符），便于诊断。
+- **校准（L2）**：`_calibrate_experience` 调用/解析失败必须 **raise**，
+  绝不能返回假的 `{"outcome": "unknown"}`——2026-09-09 一次 provider 400
+  曾把 47 条经验永久标成 calibrated('unknown')，无法重试。批量/单会话
+  调用方捕获后跳过并报告，经验保持未校准状态等下一轮重跑。
+- **进化（L3）/元评审**：错误前缀 `EVOLUTION_ERROR:` / `META_REVIEW_ERROR:`
+  + 原始模型输出预览（前 500 字符）保留在报告/诊断里。
 
 静默 fallback 是让闭环"看起来死了"的元凶。CLI 检测这些前缀并显式警告。
 
@@ -110,6 +120,10 @@ ForgeCouncil 原来硬编码 4 个 Claude 模型 ID：`claude-haiku-4-5`、
 （直连 Anthropic API 时需要），但不能是唯一途径。用户通过 cc-switch 配置模型时，
 ForgeCouncil 必须发裸 tier 名让 cc-switch 按订阅映射。
 
+**所有独立建 client 的模块（校准 `Calibrator`、进化 `EvolutionEngine`）同样
+必须经 `resolve_model_id()` 解析默认模型**——它们曾各自硬编码
+`claude-sonnet-4-6`，绕过 tier-alias 约定（2026-09-09 修复）。
+
 ## 背景
 
 - 元评审层（L1）haiku→sonnet 修复、校准 `--all` 批量命令、进化产出落地、
@@ -120,8 +134,9 @@ ForgeCouncil 必须发裸 tier 名让 cc-switch 按订阅映射。
 ## 验证
 
 - `tests/test_automation.py::TestRegressionModelCallFixes` 锁定 R1/R2/R3/R4：
-  - 各调用点 `max_tokens == 16384`、`thinking == {"type": "disabled"}`；
-  - 解析失败保留 `CALIBRATION_ERROR`/`EVOLUTION_ERROR` + 原始输出；
+  - 各调用点 `max_tokens == 16384`、**不发送 `thinking` 参数**；
+  - 校准调用/解析失败 **raise**（原始输出在异常信息里），进化解析失败保留
+    `EVOLUTION_ERROR` + 原始输出；
   - `_build_outcome_summary` 头尾窗口包含末尾推荐；
   - 校准 prompt 不再含可回显的示例 notes。
 - 回归：`python -m pytest tests/`（全绿）。
