@@ -40,3 +40,5 @@ build/
 
 # ForgeCouncil output
 output/
+# Third-party agent-skill discovery dirs — skills/ is the single source (see AGENTS.md)
+.agents/

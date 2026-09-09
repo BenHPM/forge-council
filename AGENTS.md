@@ -41,6 +41,15 @@ module.yaml          模块元数据
 .github/workflows/   quality.yaml (prek-action CI)
 ```
 
+## 技能单一来源（Claude Code 架构为主）
+
+`skills/*/SKILL.md` 是所有委员会技能的**唯一维护源**，其他平台不维护副本：
+
+- Codex / Gemini CLI / OpenCode：由 `forge install` 部署到 `.codex/`、`.gemini/`、
+  `.opencode/`（均 gitignore，视为构建产物，不手改）。
+- 不要把技能复制进 `.agents/` 等第三方发现目录——副本会漂移。需要时让工具
+  直接读 `skills/`，或在工具侧建立指向 `skills/` 的链接/重定向。
+
 ## 智能体 Markdown 文件 (`agents/*.md`)
 
 ### 前置元数据
