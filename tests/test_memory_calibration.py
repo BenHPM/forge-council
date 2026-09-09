@@ -16,7 +16,7 @@ from forge_council.calibration import Calibrator, calibrate_session
 from forge_council.engine import CouncilEngine, ModelTier
 from forge_council.evolution import EvolutionEngine, EvolutionReport
 from forge_council.memory import RoleMemory
-from forge_council.models import AgentRole, Experience, ModelConfig
+from forge_council.models import AgentRole, DiscussionRound, Experience, ModelConfig
 from forge_council.store import DiscussionStore
 
 
@@ -207,6 +207,58 @@ class TestRoleMemory:
         engine = CouncilEngine(memory=None)
         member = engine.create_member(AgentRole.DEVELOPER)
         assert "Past Evaluations" not in member.system_prompt
+
+
+class TestL1ProjectTagging:
+    """L1 experiences must be tagged with the project whose store holds the
+    session — not the CWD's auto-detected name (documents/hos-ralph split)."""
+
+    def test_record_experiences_uses_engine_project_name(self, tmp_path):
+        memory = RoleMemory(db_path=tmp_path / "growth.db")
+        engine = CouncilEngine(memory=memory, project_name="hos-ralph")
+        session = engine.build_session("tier topic", [AgentRole.DEVELOPER, AgentRole.ARCHITECT])
+        round_ = DiscussionRound(
+            round_number=1,
+            responses={m.id: "Approve\nReasoning follows here." for m in session.members},
+        )
+        session.rounds.append(round_)
+
+        engine._record_experiences(session)
+
+        rows = memory.load_uncalibrated()
+        assert len(rows) == 2
+        # The tag round-trips: resolve_data_dir(project_name=tag) is the store dir
+        from forge_council.data_dir import resolve_data_dir
+        for exp in rows:
+            assert exp.project_name == "hos-ralph"
+
+    def test_record_experiences_falls_back_to_detection(self, tmp_path):
+        """Legacy/library callers without project_name keep auto-detection."""
+        memory = RoleMemory(db_path=tmp_path / "growth.db")
+        engine = CouncilEngine(memory=memory, project_name=None)
+        session = engine.build_session("tier topic", [AgentRole.DEVELOPER])
+        round_ = DiscussionRound(round_number=1, responses={session.members[0].id: "Ok\nwhy"})
+        session.rounds.append(round_)
+
+        engine._record_experiences(session)
+
+        rows = memory.load_uncalibrated()
+        assert len(rows) == 1
+        from forge_council.data_dir import detect_project_name
+        assert rows[0].project_name == detect_project_name()
+
+    def test_cli_engine_gets_resolved_project_name(self, tmp_path):
+        """_make_engine passes the resolved data dir's name — the same place
+        the session will be persisted."""
+        from forge_council import cli
+        with patch("forge_council.cli.resolve_data_dir") as mock_resolve, \
+             patch("forge_council.cli.RoleMemory") as MockMemory, \
+             patch("forge_council.cli.CouncilEngine") as MockEngine, \
+             patch("forge_council.cli.get_defaults", return_value={"memory_limit": 3}), \
+             patch("forge_council.cli.get_proxy_url", return_value="http://x"):
+            mock_resolve.return_value = Path("C:/fake/projects/hos-ralph")
+            cli._make_engine()
+        assert MockEngine.call_args[1]["project_name"] == "hos-ralph"
 
 
 # ─── Calibration Tests ────────────────────────────────────────────────────────

@@ -203,6 +203,7 @@ the original task.  If a field has nothing to report, use an empty list ("[]")."
         model_overrides: dict[ModelTier, str] | None = None,
         discussion_timeout: int | None = None,
         response_budget_words: int | None = None,
+        project_name: str | None = None,
     ):
         self.proxy_url = proxy_url
         self.timeout = timeout
@@ -222,6 +223,13 @@ the original task.  If a field has nothing to report, use an empty list ("[]")."
         # Both default to None = unbounded, preserving legacy behavior.
         self.discussion_timeout = discussion_timeout
         self.response_budget_words = response_budget_words
+        # Project identity for L1 experience tagging.  Must match where the
+        # session is actually persisted (the resolved data dir), NOT the
+        # CWD-based auto-detection — a workflow that runs with an explicit
+        # --data-dir would otherwise tag experiences with the invoking
+        # repo's name, and L2 batch calibration would then look for the
+        # session's synthesis in the wrong project store.
+        self.project_name = project_name
         # Meta-review: enabled by default, can be disabled via CLI --no-meta-review
         self._meta_review_enabled: bool = True
         # Circuit breaker: protects against cascading failures when proxy is down
@@ -295,15 +303,20 @@ the original task.  If a field has nothing to report, use an empty list ("[]")."
         topic: str,
         roles: list[AgentRole],
         mode: str = "standard",
-        default_tier: ModelTier = ModelTier.SONNET,
+        default_tier: ModelTier | None = None,
         auto_roster: bool = False,
         n_rounds: int = 3,
     ) -> DiscussionSession:
         """Create a discussion session with per-role, per-round model allocation.
 
-        Uses smart allocation: each role gets its default tier in R1,
-        upgrades in R2, and at least SONNET in R3. The synthesizer always
-        gets OPUS.
+        With ``default_tier=None`` (no ``-t``), uses smart allocation: each
+        role gets its default tier in R1, upgrades one tier in R2, and at
+        least SONNET in R3. The synthesizer always gets OPUS.
+
+        With an explicit ``default_tier`` (``-t``), forces that tier for
+        every role in every round — design principle 4: ``--tier opus``
+        forces all-Opus. The synthesizer picks the strongest tier from the
+        R3 plan, which is then ``default_tier`` itself.
 
         If auto_roster=True, ignores the roles parameter and selects
         specialists based on topic keywords.
@@ -311,18 +324,36 @@ the original task.  If a field has nothing to report, use an empty list ("[]")."
         if auto_roster:
             roles, _, _ = auto_select_roster(topic)
 
-        # Compute allocation plan (used for display + metadata)
-        allocation = allocate_models(roles, n_rounds=n_rounds)
-        logger.info("Model allocation:\n%s", format_allocation(allocation))
+        if default_tier is None:
+            # Smart allocation: role defaults + round escalation.  Members
+            # are created at their R1 tier; _round reads the per-round plan.
+            allocation = allocate_models(roles, n_rounds=n_rounds)
+            logger.info("Model allocation:\n%s", format_allocation(allocation))
+            session = DiscussionSession(
+                topic=topic,
+                mode=mode,
+                members=[
+                    self.create_member(role, tier=allocation[1][role])
+                    for role in roles
+                ],
+            )
+            # Convert {int: {AgentRole: ModelTier}} → {str: {str: str}} for JSON compat
+            session.model_allocation = {
+                str(rnd): {role.value: tier.value for role, tier in tiers.items()}
+                for rnd, tiers in allocation.items()
+            }
+            return session
 
-        # R1 tier = each role's default — this is what build_session creates
+        # 2026-08-13 fix: honor the caller-specified default_tier (-t) for
+        # every role in every round.  Previously _round read the role-default
+        # plan from allocate_models(), silently ignoring -t and routing all
+        # discussions to the same role-default tiers — cross-tier model
+        # comparisons never ran.
         members = [self.create_member(role, tier=default_tier) for role in roles]
         session = DiscussionSession(topic=topic, members=members, mode=mode)
-        # Store allocation plan as a proper serializable field
-        # Convert {int: {AgentRole: ModelTier}} → {str: {str: str}} for JSON compat
         session.model_allocation = {
-            str(rnd): {role.value: tier.value for role, tier in tiers.items()}
-            for rnd, tiers in allocation.items()
+            str(rnd): {role.value: default_tier.value for role in roles}
+            for rnd in range(1, n_rounds + 1)
         }
         return session
 
@@ -1143,7 +1174,9 @@ the original task.  If a field has nothing to report, use an empty list ("[]")."
                 reasoning_summary=reasoning,
                 session_id=session.id,
             )
-            self.memory.record(experience)
+            # Tag with the session's actual store project (falls back to
+            # env/CWD detection only when the caller gave no identity).
+            self.memory.record(experience, project_name=self.project_name)
             recorded += 1
 
         if recorded < len(session.members):

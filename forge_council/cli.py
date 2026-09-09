@@ -63,9 +63,17 @@ def _make_engine(data_dir: str | None = None) -> tuple[CouncilEngine, RoleMemory
     """
     defaults = get_defaults()
     proxy_url = get_proxy_url()
-    store = _get_store(data_dir)
+    resolved = resolve_data_dir(data_dir)
     memory = RoleMemory()  # Shared cross-project growth DB
-    engine = CouncilEngine(proxy_url=proxy_url, memory=memory, memory_limit=defaults.get("memory_limit", 3))
+    engine = CouncilEngine(
+        proxy_url=proxy_url,
+        memory=memory,
+        memory_limit=defaults.get("memory_limit", 3),
+        # L1 experiences must be tagged with the project whose store the
+        # session lands in — the resolved dir's name round-trips through
+        # resolve_data_dir(project_name=...) for L2 batch calibration.
+        project_name=resolved.name,
+    )
     return engine, memory
 
 
@@ -772,7 +780,7 @@ def cli(ctx: click.Context):
                    "configured roster (config --roles/--add) or the built-in trio.")
 @click.option("--rounds", "-n", default=None, type=int, help="Number of discussion rounds (default from config).")
 @click.option("--tier", "-t", type=click.Choice(["haiku", "fable", "sonnet", "opus", "fast", "strong"]), default=None,
-              help="Model tier: haiku/fable/sonnet/opus (CC Switch models). Legacy: fast=sonnet, strong=opus. Default: fable (role defaults apply).")
+              help="Model tier: haiku/fable/sonnet/opus (CC Switch models). Legacy: fast=sonnet, strong=opus. Default: smart allocation (role tier defaults + round escalation).")
 @click.option("--output", "-o", type=click.Path(), help="Save discussion to markdown file.")
 @click.option("--json", "as_json", is_flag=True, help="Output as JSON.")
 @click.option("--quiet", "-q", is_flag=True, help="Minimal output.")
@@ -877,7 +885,7 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
             parsed_roles = _parse_roles(raw_role_strs)
 
         effective_mode = session_mode or "standard"
-        session = engine.build_session(topic, parsed_roles, default_tier=ModelTier(tier or "fable"), auto_roster=auto_roster)
+        session = engine.build_session(topic, parsed_roles, default_tier=ModelTier(tier) if tier else None, auto_roster=auto_roster)
         session.mode = effective_mode
         session.synthesis = synthesis_text
 
@@ -1048,7 +1056,7 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
                           "briefly flaky.[/yellow]")
             sys.exit(1)
 
-    session = engine.build_session(topic, parsed_roles, default_tier=ModelTier(tier), auto_roster=auto_roster)
+    session = engine.build_session(topic, parsed_roles, default_tier=ModelTier(tier) if tier else None, auto_roster=auto_roster)
     session.mode = effective_mode
     # effective_roles is always list[AgentRole] — when parsed_roles is empty
     # (e.g. auto_roster mode), extract roles from the session members that

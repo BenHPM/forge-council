@@ -112,3 +112,50 @@ class TestModelAllocation:
         """T15: String ceiling value (e.g. 'sonnet') is accepted."""
         plan = allocate_models([AgentRole.ARCHITECT], n_rounds=3, user_ceiling="sonnet")
         assert plan  # Should not raise
+
+
+class TestBuildSessionTierSemantics:
+    """build_session must honor -t as a flat override, and fall back to the
+    smart escalation plan when no -t is given (2026-08-13 -t fix, refined)."""
+
+    def _engine(self):
+        from forge_council.engine import CouncilEngine
+        return CouncilEngine()
+
+    def test_explicit_tier_overrides_all_rounds(self):
+        """-t strong: every role in every round gets that tier — cross-tier
+        comparisons must actually run at the requested tier."""
+        session = self._engine().build_session(
+            "topic", [AgentRole.ARCHITECT, AgentRole.DEVELOPER],
+            default_tier=ModelTier.STRONG,
+        )
+        for rnd in ("1", "2", "3"):
+            tiers = set(session.model_allocation[rnd].values())
+            assert tiers == {"opus"}, f"round {rnd} tiers: {tiers}"
+
+    def test_no_tier_uses_smart_escalation(self):
+        """default_tier=None: R1 role defaults, R2 upgrade, R3 >= SONNET —
+        the documented smart allocation must survive the -t fix."""
+        session = self._engine().build_session(
+            "topic", [AgentRole.ARCHITECT, AgentRole.DEVELOPER],
+            default_tier=None,
+        )
+        arch, dev = AgentRole.ARCHITECT.value, AgentRole.DEVELOPER.value
+        assert session.model_allocation["1"][arch] == "sonnet"
+        assert session.model_allocation["1"][dev] == "fable"
+        # R2: one-tier upgrade
+        assert session.model_allocation["2"][dev] == "sonnet"
+        assert TIER_LADDER.index(ModelTier(session.model_allocation["2"][arch])) \
+            > TIER_LADDER.index(ModelTier(session.model_allocation["1"][arch]))
+        # R3: everyone at least SONNET
+        for role_tier in session.model_allocation["3"].values():
+            assert TIER_LADDER.index(ModelTier(role_tier)) >= TIER_LADDER.index(ModelTier.SONNET)
+
+    def test_no_tier_members_created_at_r1_tier(self):
+        """With smart allocation, member models match their R1 plan tier."""
+        engine = self._engine()
+        session = engine.build_session(
+            "topic", [AgentRole.DEVELOPER], default_tier=None,
+        )
+        expected = resolve_model_id(ModelTier.FABLE, engine.model_overrides)
+        assert session.members[0].model.model_id == expected
