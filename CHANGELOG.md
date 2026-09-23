@@ -38,6 +38,15 @@
 - **撤销 v0.5.0 的脱敏**：仓库为私有，占位符 `[替换为你的 GitHub 用户名]` 全部还原为真实值——
   本仓库归属与 CODEOWNERS 用 `BenHPM`，`.githooks` 中的上游来源用 `N4M3Z/forge-cli`
   （forge 生态上游作者 Martin Zeman）。详见 `docs/deployment.md`。
+- **版本号对齐**：`.claude-plugin/plugin.json` 从 `0.4.0` 补到 `0.5.0`，与
+  `module.yaml`、`pyproject.toml`、`forge_council/__init__.py` 一致（此前插件清单落后一个版本）。
+  新增测试 `test_version_consistent_across_manifests` 断言四处版本号一致，取代原先硬编码
+  `assert __version__ == "0.5.0"` 的断言——后者每次发版都会假失败。
+- **`docs/deployment.md` 补第 8 节**：forge-cli / forge-core 与上游 `N4M3Z/forge-council` 的关系、
+  是否需要删除（结论：无可删之物，仅存文本引用，建议保留）、与上游互不可见的实测依据，
+  以及"上游领先 2 个提交（HarnessCouncil）"的查法与 cherry-pick 方式。
+- **`docs/deployment.md` 第 7 节新增环境坑**：Windows 应用商店的 `python3` 执行别名存根会让
+  上游 `validate.sh` 静默误报 `2 errors found`；若启用 git hooks，该幽灵错误会拒绝每次提交。
 - **RoleMemory 默认路径改为共享 growth DB**：`RoleMemory()` 不再使用 `resolve_db_path()`（项目级），改为 `resolve_growth_db_path()`（跨项目）。
 - **TheOpponent 提升至 FABLE tier**：从 HAIKU 升级，避免过度压制异议者。
 - **Calibration prompt 中性化**：从自我评估改为独立第三方评估框架，减少慈善偏差。

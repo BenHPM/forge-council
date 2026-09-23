@@ -244,7 +244,7 @@ powershell -NoProfile -Command "(Get-Item 'C:\Users\BenH\.claude\skills\council'
 # 会话内执行 /council 冒烟一次
 
 # 5. 测试套件
-cd /d/ProgramData/Projects/ForgeCouncil && python -m pytest -q   # 397 passed
+cd /d/ProgramData/Projects/ForgeCouncil && python -m pytest -q   # 398 passed
 ```
 
 ## 7. 已知偏差与坑（旧机实测）
@@ -257,6 +257,18 @@ cd /d/ProgramData/Projects/ForgeCouncil && python -m pytest -q   # 397 passed
   （Rust，EUPL-1.2，**未发布到 crates.io**，所以 `cargo install forge-cli` 不成立；
   装的话从 [releases](https://github.com/N4M3Z/forge-cli/releases) 取预编译包
   `forge-cli-windows-x86_64.zip`，或源码 `cargo build --release`）。详见第 8 节。
+- **Windows 应用商店的 `python3` 别名会让 `validate.sh` 误报 2 个错误**：
+  `command -v python3` 命中的其实是应用执行别名存根
+  `C:\Users\BenH\AppData\Local\Microsoft\WindowsApps\python3`，
+  它在非交互 shell 里**不输出任何内容、直接非零退出**。上游 `validate.sh` 的 YAML
+  检查因此对 `module.yaml`、`defaults.yaml` 各记一次错误，最后只打印
+  `2 errors found`、**不打印任何明细**。这不是仓库的问题：同一个脚本在真解释器
+  `python`（3.13.5，PyYAML 可用）下两个文件都合法。
+  处置（二选一）：① 关掉别名——Windows 设置 → 应用 → 高级应用设置 →
+  应用执行别名 → 关闭 `python3.exe`；② 什么都不做，只要不启用 git hooks 就无影响。
+  ⚠️ 但若你执行了 `git config core.hooksPath .githooks` **启用钩子**，这个幽灵错误会让
+  **每次提交都被拒绝**，且看不到原因。本机 `core.hooksPath` 为空（钩子一直休眠），
+  所以至今没暴露。
 - **MSYS 的 `cmd` 已损坏**：`cmd //c ...` 报
   `/c/msys64/usr/bin/cmd: line 8: : command not found`，
   所以 `mklink` 走不通；用 PowerShell 建 Junction。
@@ -297,3 +309,36 @@ forge-finance / forge-gm / forge-apple / forge-util 等（本项目未引用它�
 
 **结论**：forge-cli、forge-core 都不是本项目的组成部分，本机没装也不影响使用
 （Junction 挂载 + Python 引擎自足）；只有 `make install` 那条多 provider 分发路径需要 forge CLI。
+
+### 需要删除它们吗
+
+**没有可删的东西**：`lib/` 子模块和 `.gitmodules` 在 4de5121 已随迁移一起删除，
+仓库里不存在 forge-cli / forge-core 的源码或二进制。剩下的只是**文本引用**
+（`Makefile` 的 `FORGE ?= forge`、`.githooks/pre-commit` 与 `pre-push` 的 `forge validate`、
+`module.yaml` 的模块声明、`AGENTS.md`、`INSTALL.md` 等）。这些引用是零运行时成本的，
+且删掉会切断"将来想部署到 Codex/Gemini/OpenCode"这条路（`module.yaml` 是模块契约）。
+**建议保留**，只把文档说清楚——`docs/deployment.md` 第 4.1 节与 `INSTALL.md` 已注明
+本机走 Junction、`forge` 未装。
+
+### 与上游的关系：互不可见
+
+本仓库是**独立私有仓库，不是 GitHub fork**（API 返回 `fork: false`、`parent: null`），
+所以它**不会出现在上游的 fork 列表里**，上游也收不到任何通知、看不到任何提交内容。
+上游的迭代同样不会自动流进来——两边只在**共同的历史根**上相连（见下）。
+
+查上游是否领先（只读，不建立 remote、不留 ref）：
+
+```sh
+git fetch https://github.com/N4M3Z/forge-council.git main && \
+  git log --oneline FETCH_HEAD --not HEAD
+```
+
+2026-09-23 实测：共享 17 个提交（共同根 `9c1a78d`），本仓库独有 **53** 个，
+上游独有 **2** 个（`d4effa8 feat: add HarnessCouncil skill` 及其 merge commit）。
+想取上游的新技能时，用上面的 fetch 后 `git cherry-pick d4effa8`；
+不想取就忽略，两边永久并行。
+
+**唯一的结构性关联是共享的提交 SHA**——它只有在**本仓库变为公开**时才会被人发现。
+只要保持私有，上游无从感知本项目的任何迭代。另外上游是公开仓库、
+**EUPL-1.2** 许可，本仓库已保留同一份 `LICENSE`（EUPL 是 copyleft：私有使用无义务，
+一旦公开分发或对外发布，需维持 EUPL 许可与版权声明）。

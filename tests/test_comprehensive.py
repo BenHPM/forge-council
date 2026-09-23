@@ -864,9 +864,34 @@ class TestPublicAPI:
 
     def test_version_accessible(self):
         from forge_council import __version__
-        assert __version__ == "0.5.0"
+
         parts = __version__.split(".")
         assert len(parts) == 3  # semver format
+
+    def test_version_consistent_across_manifests(self):
+        """Every shipped manifest must agree on the version.
+
+        Bumping __init__.py alone ships two version numbers — the drift that
+        left plugin.json at 0.4.0 while the module was already 0.5.0.
+        """
+        import re
+
+        import yaml
+
+        from forge_council import __version__
+
+        root = Path(__file__).resolve().parent.parent
+        pyproject = (root / "pyproject.toml").read_text(encoding="utf-8")
+        module = yaml.safe_load((root / "module.yaml").read_text(encoding="utf-8"))
+        plugin = json.loads(
+            (root / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8")
+        )
+
+        found = re.search(r'^version\s*=\s*"([^"]+)"', pyproject, re.M)
+        assert found, "pyproject.toml has no version field"
+        assert found.group(1) == __version__, "pyproject.toml drift"
+        assert str(module["version"]) == __version__, "module.yaml drift"
+        assert plugin["version"] == __version__, "plugin.json drift"
 
     def test_engine_importable(self):
         from forge_council import CouncilEngine
