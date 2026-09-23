@@ -2,10 +2,12 @@
 set -euo pipefail
 
 # forge module pre-commit hook
-# Canonical source: https://github.com/[替换为你的 GitHub 用户名]/forge-cli/blob/main/templates/init/.githooks/pre-commit
+# Canonical source: https://github.com/N4M3Z/forge-cli/blob/main/templates/init/.githooks/pre-commit
+# SCRIPT_SHA pins the upstream validate.sh; re-pin after verifying a new upstream revision.
+# Verified 2026-09-23 against N4M3Z/forge-cli@main (6764 bytes).
 
-SCRIPT_URL="https://raw.githubusercontent.com/[替换为你的 GitHub 用户名]/forge-cli/main/scripts/validate.sh"
-SCRIPT_SHA="62cdb4b53f6eb503db919dd2c0f484ec8b38fc2dd943a4e339a5e59b6a9720fa"
+SCRIPT_URL="https://raw.githubusercontent.com/N4M3Z/forge-cli/main/scripts/validate.sh"
+SCRIPT_SHA="55998b60a7e972c09c9bcc9767d675b95e011e58309c69849b44fec994909d0b"
 
 if command -v prek >/dev/null 2>&1; then
     prek run --all-files

@@ -53,17 +53,21 @@ git pull
 make validate
 ```
 
-如果 `forge` 显示 MISSING，说明需要 forge-cli。**注意：`forge-cli` 仓库不在
-`BenHPM` 账号下（`gh repo view BenHPM/forge-cli` => not found），本机也没有安装它**——
-不装也能用，技能与智能体靠 Windows 目录 Junction 挂载，见
-[docs/deployment.md](docs/deployment.md) 第 4.1 节。仅当要部署到
-Codex/Gemini/OpenCode 时才需要 forge CLI，届时需先确认其仓库来源。
+如果 `forge` 显示 MISSING，说明需要 forge-cli（上游 [N4M3Z/forge-cli](https://github.com/N4M3Z/forge-cli)，Rust）。
+**它没有发布到 crates.io**，所以 `cargo install --locked forge-cli` 不成立；从
+[releases](https://github.com/N4M3Z/forge-cli/releases) 下载预编译包（`forge-cli-windows-x86_64.zip`
+等）或从源码 `cargo build --release`。
+
+**本机没有安装它，也不需要**：技能与智能体靠 Windows 目录 Junction 挂载，
+见 [docs/deployment.md](docs/deployment.md) 第 4.1 节。只有要部署到
+Codex/Gemini/OpenCode 时才需要 forge CLI。
 
 ```sh
-# 若确认了 forge-cli 的仓库地址，则：
-# git clone <forge-cli 仓库>
-# cd forge-cli && make install
-# cd ../forge-council
+# 下载 release 后把 forge(.exe) 放进 PATH：
+#   https://github.com/N4M3Z/forge-cli/releases
+# 或从源码构建：
+# git clone https://github.com/N4M3Z/forge-cli.git
+# cd forge-cli && cargo build --release
 ```
 
 ### 安装

@@ -35,6 +35,9 @@
 
 ### 变更
 
+- **撤销 v0.5.0 的脱敏**：仓库为私有，占位符 `[替换为你的 GitHub 用户名]` 全部还原为真实值——
+  本仓库归属与 CODEOWNERS 用 `BenHPM`，`.githooks` 中的上游来源用 `N4M3Z/forge-cli`
+  （forge 生态上游作者 Martin Zeman）。详见 `docs/deployment.md`。
 - **RoleMemory 默认路径改为共享 growth DB**：`RoleMemory()` 不再使用 `resolve_db_path()`（项目级），改为 `resolve_growth_db_path()`（跨项目）。
 - **TheOpponent 提升至 FABLE tier**：从 HAIKU 升级，避免过度压制异议者。
 - **Calibration prompt 中性化**：从自我评估改为独立第三方评估框架，减少慈善偏差。

@@ -1,5 +1,5 @@
 name: forge-council
 version: 0.5.0
 description: Specialist agents organized into council types -- developer, debate, product, knowledge, and hiring. All councils use 3-round debate with user checkpoints. Standalone specialists available to any council.
-repository: https://github.com/[替换为你的 GitHub 用户名]/forge-council
+repository: https://github.com/BenHPM/forge-council
 events: []

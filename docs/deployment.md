@@ -253,9 +253,10 @@ cd /d/ProgramData/Projects/ForgeCouncil && python -m pytest -q   # 397 passed
   Makefile 里的 `make install` / `make link` 都跑不了。等价操作：
   链接用 `scripts/link-skills.ps1`，校验用 `bash .githooks/pre-commit` + `python -m pytest -q`。
 - **`forge` CLI 未安装**：要部署到 Codex/Gemini/OpenCode 才需要它；
-  本机走 Junction，不需要。`forge-cli` 仓库未在 `BenHPM` 账号下找到
-  （`gh repo view BenHPM/forge-cli` 返回 not found），需要时另行确认来源。
-  同理 `forge-core` 也不在 `BenHPM` 下。
+  本机走 Junction，不需要。上游是 [N4M3Z/forge-cli](https://github.com/N4M3Z/forge-cli)
+  （Rust，EUPL-1.2，**未发布到 crates.io**，所以 `cargo install forge-cli` 不成立；
+  装的话从 [releases](https://github.com/N4M3Z/forge-cli/releases) 取预编译包
+  `forge-cli-windows-x86_64.zip`，或源码 `cargo build --release`）。详见第 8 节。
 - **MSYS 的 `cmd` 已损坏**：`cmd //c ...` 报
   `/c/msys64/usr/bin/cmd: line 8: : command not found`，
   所以 `mklink` 走不通；用 PowerShell 建 Junction。
@@ -270,3 +271,29 @@ cd /d/ProgramData/Projects/ForgeCouncil && python -m pytest -q   # 397 passed
   含密钥与 44 MB 二进制库，靠本文档的复制步骤迁移即可。
 - 旧机备份文件（2026-09-09 数据清理产物）在 `%TEMP%\*-backup*-20260909.db`，
   确认新机器数据无误后可删。
+
+## 8. 上游生态：forge-cli 与 forge-core 是什么
+
+本项目**不是**自成一体，它是 **forge 生态的一个模块**。生态的源头是
+[N4M3Z](https://github.com/N4M3Z)（Martin Zeman，`~/.claude` 下这份
+`.claude-plugin/plugin.json` 的作者字段就是他）：
+
+| 仓库 | 语言 | 作用 | 与本项目的关系 |
+|------|------|------|---------------|
+| [N4M3Z/forge-cli](https://github.com/N4M3Z/forge-cli) | Rust | Assemble / validate / deploy markdown 内容到各 AI provider | **部署工具**。`Makefile` 的 `FORGE ?= forge`、`.githooks` 的 `forge validate`、`AGENTS.md` 的 `forge install` 都指它；`module.yaml` 是本项目的模块声明 |
+| [N4M3Z/forge-core](https://github.com/N4M3Z/forge-core) | Python | 模块构建技能（BuildSkill/BuildModule/BuildAgent…）与约定 | **约定来源**。commit 4de5121 “adopt forge-core conventions”；`ResearchCouncil` 引用的 `ResearchTopic` 技能也在它这里 |
+
+同族模块还有 forge-dev / forge-text / forge-docs / forge-media / forge-obsidian /
+forge-finance / forge-gm / forge-apple / forge-util 等（本项目未引用它们）。
+
+历史沿革（见 CHANGELOG）：
+
+- 早期用 **git 子模块** `lib/`（forge-lib）承载这套工具链；
+- commit `4de5121`（2026-05-24）“migrate to forge-cli, drop forge-lib submodule,
+  adopt forge-core conventions”——改为依赖外部 `forge-cli` 二进制，**子模块已删除**，
+  所以仓库里再也找不到它们的源码，这不是缺失；
+- v0.5.0 做过一次**脱敏**，把用户名/邮箱换成占位符（CHANGELOG 有记录）；
+  2026-09-23 已按“私有仓库不脱敏”的要求还原（`CODEOWNERS`/`module.yaml`/`.githooks`）。
+
+**结论**：forge-cli、forge-core 都不是本项目的组成部分，本机没装也不影响使用
+（Junction 挂载 + Python 引擎自足）；只有 `make install` 那条多 provider 分发路径需要 forge CLI。

@@ -10,7 +10,8 @@ make install
 
 前置条件：
 
-- `forge` CLI 已加入 PATH（来自 forge-cli；本机未安装该 CLI，其仓库也不在 `BenHPM` 账号下，技能改由 `scripts/link-skills.ps1` 挂载，见 [docs/deployment.md](docs/deployment.md)）
+- `forge` CLI 已加入 PATH（上游 [N4M3Z/forge-cli](https://github.com/N4M3Z/forge-cli)，Rust；
+  本机未安装，技能改由 `scripts/link-skills.ps1` 挂载，见 [docs/deployment.md](docs/deployment.md)）
 - `shellcheck` 用于 shell 代码检查
 - 至少一个 AI 提供商的 CLI（Claude Code、Gemini CLI、Codex 或 OpenCode）
 

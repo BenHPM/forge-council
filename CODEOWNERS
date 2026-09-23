@@ -1,9 +1,9 @@
 # Default owner for everything
-* @[替换为你的 GitHub 用户名]
+* @BenHPM
 
 # Infrastructure
-agents/    @[替换为你的 GitHub 用户名]
-skills/    @[替换为你的 GitHub 用户名]
-rules/     @[替换为你的 GitHub 用户名]
-.github/   @[替换为你的 GitHub 用户名]
-.githooks/ @[替换为你的 GitHub 用户名]
+agents/    @BenHPM
+skills/    @BenHPM
+rules/     @BenHPM
+.github/   @BenHPM
+.githooks/ @BenHPM
