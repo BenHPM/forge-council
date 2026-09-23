@@ -3,14 +3,14 @@
 ## 快速开始
 
 ```sh
-git clone https://github.com/你的用户名/forge-council.git
+git clone https://github.com/BenHPM/forge-council.git
 cd forge-council
 make install
 ```
 
 前置条件：
 
-- `forge` CLI 已加入 PATH（从 [forge-cli](https://github.com/你的用户名/forge-cli) 安装）
+- `forge` CLI 已加入 PATH（来自 forge-cli；本机未安装该 CLI，其仓库也不在 `BenHPM` 账号下，技能改由 `scripts/link-skills.ps1` 挂载，见 [docs/deployment.md](docs/deployment.md)）
 - `shellcheck` 用于 shell 代码检查
 - 至少一个 AI 提供商的 CLI（Claude Code、Gemini CLI、Codex 或 OpenCode）
 

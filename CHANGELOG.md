@@ -96,5 +96,5 @@
 
 - Council skill 描述收紧，增加了明确的 USE WHEN 触发条件。
 
-[未发布]: https://github.com/你的用户名/forge-council/compare/v0.4.0...HEAD
-[0.4.0]: https://github.com/你的用户名/forge-council/releases/tag/v0.4.0
+[未发布]: https://github.com/BenHPM/forge-council/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/BenHPM/forge-council/releases/tag/v0.4.0

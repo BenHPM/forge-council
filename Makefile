@@ -1,12 +1,16 @@
 FORGE ?= forge
 
-.PHONY: help install validate release clean
+.PHONY: help install link validate release clean
 
 help:
 	@echo "  make install    deploy content and install the git hooks"
+	@echo "  make link       symlink agents + council skills into ~/.claude (no forge CLI needed)"
 	@echo "  make validate   run all checks (commit + pre-push stages)"
 	@echo "  make release    build release tarball"
 	@echo "  make clean      remove build artifacts"
+
+link:
+	@powershell -NoProfile -ExecutionPolicy Bypass -File scripts/link-skills.ps1
 
 install:
 	@command -v $(FORGE) >/dev/null 2>&1 \

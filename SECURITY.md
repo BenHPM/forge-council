@@ -17,7 +17,7 @@ forge-council 纯由 Markdown 文件构成——包括代理定义、技能编�
 范围外：
 
 - AI 提供商运行时（Claude Code、Gemini CLI、Codex、OpenCode）中的漏洞——请向上游报告。
-- `forge-cli` 本身的漏洞——请参见 [forge-cli](https://github.com/你的用户名/forge-cli)。
+- `forge-cli` 本身的漏洞——该 CLI 本机未安装，其仓库也不在 `BenHPM` 账号下（见 [docs/deployment.md](docs/deployment.md)）。
 - 与安全无关的代理行为问题——请打开普通 issue 报告。
 
 ## 缓解措施

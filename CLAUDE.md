@@ -45,6 +45,7 @@ forge_council/    核心引擎（Python 包）
   roles_data.yaml 角色数据规范源 + REVIEW_DIMENSIONS 维度注册表
 skills/council/   Claude Code skill（/council 命令）
 agents/          专家角色 Markdown 定义
+scripts/         迁移与部署脚本（link-skills.ps1 / backup-data.ps1，见 docs/deployment.md）
 defaults.yaml    标准成员名单 + 工具/模型分配
 ```
 
@@ -113,3 +114,6 @@ forge-council discuss "话题" --data-dir /path/to/custom/dir
 ```
 
 会话层与成长层（`~/.forge-council/growth/experiences.db`）的审计、去重、清理守则见 `docs/data-hygiene.md`。
+
+新机器部署、环境依赖（Python/cc-switch/Claude Code 侧）与数据迁移清单见 `docs/deployment.md`——
+仓库私有，该文档不脱敏，记录的是本机真实路径与 provider 映射。

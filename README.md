@@ -5,7 +5,7 @@
 ## 快速开始
 
 ```bash
-git clone https://github.com/你的用户名/forge-council.git
+git clone https://github.com/BenHPM/forge-council.git
 cd forge-council
 make install     # forge install — 部署代理、技能、规则到所有提供者
 ```
@@ -235,7 +235,7 @@ Task: SecurityArchitect — "对我们的认证系统进行威胁建模"
 forge-council 以 Claude Code 插件和 forge-cli 模块的形式发布。没有编译代码——只有 Markdown。
 
 ```bash
-git clone https://github.com/你的用户名/forge-council.git
+git clone https://github.com/BenHPM/forge-council.git
 cd forge-council
 make install            # forge install — 工作区部署
 forge install --target ~ # 用户范围部署（替代方案）

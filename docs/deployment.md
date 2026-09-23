@@ -1,0 +1,272 @@
+# 新机器部署与迁移手册
+
+本文件是**旧机实测环境快照**（记录于 2026-09-23），仓库为私有，故不做脱敏：
+所有路径、命令、provider 名称与旧机完全一致，新机器照做即可，不需要重新摸索。
+
+> 本文覆盖的是 **Python 引擎（`forge_council/`）+ 本机运行环境**。
+> 技能/智能体的分发格式说明见 [INSTALL.md](../INSTALL.md) / [README.md](../README.md)，
+> 模型调用约定见 [model-call-conventions.md](model-call-conventions.md)，
+> 数据审计与清理见 [data-hygiene.md](data-hygiene.md)。
+
+## 0. 迁移清单总览
+
+| # | 东西 | 旧机位置 | 在仓库里？ | 新机器怎么办 |
+|---|------|---------|-----------|-------------|
+| 1 | 仓库本体 | `D:\ProgramData\Projects\ForgeCouncil` | ✅ | `git clone`，**路径必须一致** |
+| 2 | Python 包（editable） | 系统 Python 3.13 site-packages | ✅ 源码 | `pip install -e .` |
+| 3 | cc-switch（模型来源） | `C:\Users\<user>\.cc-switch\` | ❌ 含密钥 | 整体复制目录 |
+| 4 | Claude Code 配置 | `C:\Users\<user>\.claude\` | ❌ | 见第 4 节（符号链接 + 若干本地文件） |
+| 5 | 评审数据与成长数据 | `C:\Users\<user>\.forge-council\` | ❌ | **必须复制**，见第 5 节 |
+| 6 | forge CLI（可选） | 未安装 | ❌ | 不装也行，见第 4 节说明 |
+
+**最容易被漏掉、代价最大的是第 5 项**：那是跨项目积累的全部评审会话与 L1/L2/L3 成长数据，
+仓库里没有，丢了就是从头再来。
+
+仓库里附带两个迁移脚本（纯 ASCII PowerShell，幂等、可重复执行）：
+
+| 脚本 | 作用 | 详见 |
+|------|------|------|
+| `scripts/link-skills.ps1` | 把 agents + 7 个 council 技能挂到 `~/.claude`（Junction） | 第 4.1 节 |
+| `scripts/backup-data.ps1` | 备份 `~/.forge-council` + 持久记忆 | 第 5 节 |
+
+## 1. 路径约定
+
+旧机仓库固定在：
+
+```
+D:\ProgramData\Projects\ForgeCouncil
+```
+
+这不是随手放的位置——`~/.claude/skills/` 与 `~/.claude/agents` 是指向该目录的
+**绝对路径符号链接**（见第 4 节），换路径就要重建链接。新机器请保持同名同级目录；
+若盘符不同（如 `E:`），克隆后重建链接即可，命令在第 4 节。
+
+## 2. Python 侧
+
+旧机实测：
+
+| 项 | 值 |
+|----|-----|
+| 解释器 | `D:\Program Files (x86)\Python\Python313\python.exe`（Python 3.13，**系统级，无 venv**） |
+| 安装方式 | `pip install -e .`（editable，改源码立即生效，无需重装） |
+| 入口 | `forge-council`（console script，见 pyproject `[project.scripts]`） |
+| 依赖 | `anthropic`、`pydantic`、`python-dotenv`、`pyyaml`、`rich` |
+| 要求 | `requires-python = ">=3.10"` |
+
+新机器：
+
+```sh
+# 装一个 Python 3.10+（旧机是 3.13），确认 pip 可用
+python --version
+pip --version
+
+cd /d/ProgramData/Projects/ForgeCouncil
+pip install -e .
+# 或只按锁定清单安装依赖：pip install -r requirements.txt
+pip show forge-council          # 应显示 Editable project location: ...\ForgeCouncil
+forge-council --help            # 入口可用
+```
+
+没有用 venv 是刻意的：这个引擎要能被任意目录下的项目（quant、hos-ralph 等）
+通过 `forge-council` 命令直接调用，venv 反而增加"哪个环境"的摩擦。
+若新机器想用 venv，需保证激活后 `forge-council` 仍在 PATH 中。
+
+## 3. cc-switch（模型来源）
+
+ForgeCouncil **不直接持有任何 API 密钥**，它调用本机代理 `http://127.0.0.1:15721`
+（cc-switch），由 cc-switch 按当前选中的 provider 转发到真实模型。
+
+- 默认地址常量：`forge_council/config.py` 的 `DEFAULT_PROXY_URL`
+- 密钥处理：代理接受任意非空 key（`_normalize_api_key`），真正的密钥在 cc-switch 里
+
+### 迁移方式
+
+cc-switch 的全部状态（provider 列表、密钥、界面设置、健康记录）都在：
+
+```
+C:\Users\<user>\.cc-switch\          # 主要是 cc-switch.db（44 MB，含 23 个 provider 及其 token）
+```
+
+新机器：装好 cc-switch 应用后，**把整个 `.cc-switch` 目录覆盖过去**，
+再在设置里确认 `enableLocalProxy = true`（本地代理开关，旧机为 true）。
+这样 provider 与密钥全部保留，不需要重新录入。
+
+### 当前映射快照（2026-09-23）
+
+当前选中 provider：**Command Code**（`https://api.commandcode.ai/provider/v1`），
+四个 tier 全部映射到 `deepseek/deepseek-v4.1-flash`。
+
+ForgeCouncil 发送**裸 tier 名**（`haiku`/`fable`/`sonnet`/`opus`），
+由 cc-switch 通过 `ANTHROPIC_DEFAULT_*_MODEL` 映射——详见
+[model-call-conventions.md](model-call-conventions.md)。**不要**在代码里硬编码 Claude 版本 ID。
+
+provider 会随订阅切换而变，需要最新映射时重新导出（只读，密钥自动打码）：
+
+```sh
+python - <<'EOF'
+import sqlite3, json, pathlib
+db = pathlib.Path.home()/".cc-switch"/"cc-switch.db"
+c = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+for pid, name, cur, cfg in c.execute(
+    "select id, name, is_current, settings_config from providers where app_type='claude' order by is_current desc"):
+    print(f"{'== ' if cur else '   '}{name}")
+    for k, v in json.loads(cfg or "{}").items():
+        if isinstance(v, (dict, list)): continue
+        s = str(v)
+        if any(t in k.lower() for t in ("key","token","secret","auth")): s = f"<{len(s)} chars>"
+        if k.startswith(("ANTHROPIC_DEFAULT","ANTHROPIC_MODEL")): print(f"      {k} = {s}")
+EOF
+```
+
+## 4. Claude Code 侧
+
+`~/.claude` **不在 git 里**，需要单独迁移。旧机实测结构：
+
+### 4.1 指向本仓库的目录链接（关键）
+
+```
+~/.claude/agents                                  -> D:\...\ForgeCouncil\agents
+~/.claude/skills/council                          -> D:\...\ForgeCouncil\skills\council
+~/.claude/skills/DebateCouncil                    -> D:\...\ForgeCouncil\skills\DebateCouncil
+~/.claude/skills/DeveloperCouncil                 -> D:\...\ForgeCouncil\skills\DeveloperCouncil
+~/.claude/skills/HiringCouncil                    -> D:\...\ForgeCouncil\skills\HiringCouncil
+~/.claude/skills/KnowledgeCouncil                 -> D:\...\ForgeCouncil\skills\KnowledgeCouncil
+~/.claude/skills/ProductCouncil                   -> D:\...\ForgeCouncil\skills\ProductCouncil
+~/.claude/skills/ResearchCouncil                  -> D:\...\ForgeCouncil\skills\ResearchCouncil
+```
+
+这些是 **Windows 目录 Junction**（不是符号链接，也不是副本），
+所以既不需要管理员权限也不需要开发者模式，改仓库源码立即生效。
+
+**本机没有用 `make install`**：`forge` CLI 未安装（`which forge` 为空），
+技能与智能体以 Junction 方式挂到用户级——这正是 `skills/` 单一来源策略的落实
+（见 [AGENTS.md](../AGENTS.md)），代价是路径必须与旧机一致。
+
+新机器重建（**一条命令，幂等**）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File D:\ProgramData\Projects\ForgeCouncil\scripts\link-skills.ps1
+```
+
+脚本会重建全部 8 个 Junction；若某个目标位置已是**真实目录**则整体中止不覆盖。
+`make link` 是同一件事的 Makefile 包装（本机没装 make，见第 7 节）。
+
+⚠️ 不要用 git-bash 的 `ln -sfn`：MSYS 默认建不了目录链接，实测报
+`failed to create symbolic link 'agents': Not a directory`。
+PowerShell 的 `New-Item -ItemType SymbolicLink` 在本机也会失败（无开发者模式），
+Junction 才是不需要任何额外权限的方式。
+
+### 4.2 settings.json
+
+`~/.claude/settings.json` 中与模型相关的环境变量**由 cc-switch 切换 provider 时自动重写**，
+不要手改。旧机实际包含的键：
+
+```
+ANTHROPIC_BASE_URL               = http://127.0.0.1:15721     # 指向本地代理
+ANTHROPIC_AUTH_TOKEN             = PROXY_MANAGED              # 占位符，真密钥在 cc-switch
+ANTHROPIC_DEFAULT_{HAIKU,FABLE,SONNET,OPUS}_MODEL(_NAME)
+CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS = 1                      # 委员会并行执行必需
+CLAUDE_CODE_EFFORT_LEVEL         = max
+ENABLE_TOOL_SEARCH               = true
+```
+
+其余键：`model = opus`、`effortLevel = max`、`theme = dark`、
+`permissions.additionalDirectories = ["C:\\Users\\BenH\\.claude"]`、
+hooks：`PermissionRequest` 与 `Stop`（调用 `~/.claude/play-sound.ps1` 播放提示音）。
+
+### 4.3 一并要带的本地文件
+
+| 文件/目录 | 作用 | 来源 |
+|-----------|------|------|
+| `~/.claude/CLAUDE.md` | 全局约定（含识图能力走 vision 技能） | 手写，需复制 |
+| `~/.claude/play-sound.ps1` + `Little_Crystal.mp3` / `Naughty.mp3` | hooks 提示音 | 需复制，否则 hook 报错 |
+| `~/.claude/skills/vision/` | 全局识图技能（无原生识图时使用） | 需复制 |
+| `~/.claude/projects/*/memory/` | 各项目的持久记忆（`MEMORY.md` + 事实文件） | 需复制，见第 5 节 |
+| `~/.claude/skills/{lark-*,docx,pdf,pptx,...}` | 其余本地技能（非本仓库） | 各自来源，另行迁移 |
+| `~/.claude/keybindings.json`、`config.json` | 界面偏好 | 可选 |
+
+`~/.claude/skills/` 下**只有** council 系列是符号链接，其余是真实目录，
+不能靠克隆本仓库恢复。
+
+## 5. 数据迁移（最容易漏）
+
+```
+C:\Users\<user>\.forge-council\
+├── projects\           # 会话层：6 个项目 28 场真实评审 + Markdown 产物
+│   ├── forge-council\  quant\  hos-ralph\  noteforge\  balloonstamp\  cc-connect\
+└── growth\
+    ├── experiences.db      # L1 跨项目经验（83 条，全部已校准）
+    └── role_overrides.yaml # L3 进化成果（2026-08 产出，控制各角色的评审视角）
+```
+
+这是**唯一不可再生**的部分：会话是历史事实，`role_overrides.yaml` 是模型看了历史数据后
+进化出的角色视角。仓库里没有副本。
+
+新机器（**一条命令**，同时带上 `~/.claude/projects/*/memory/` 持久记忆）：
+
+```powershell
+# 备份（默认落到 %USERPROFILE%\forge-council-migration-<日期>）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\backup-data.ps1 -Destination E:\migration\forge-council
+
+# 新机器恢复
+robocopy "E:\migration\forge-council\.forge-council" "$env:USERPROFILE\.forge-council" /E
+```
+
+手工等价做法：
+
+```powershell
+robocopy "$env:USERPROFILE\.forge-council" "E:\migration\.forge-council" /E /COPY:DAT
+```
+
+不迁移的后果：
+- `forge-council history` 空
+- `calibrate --all` / `evolve --auto` 没有数据，L2/L3 直接停摆（门槛是 `--min-sessions`）
+- 各专家系统提示词里不再注入历史经验（`Past Evaluations` 段为空）
+- 8 月进化出的 role_overrides 全部丢失，角色回到出厂视角
+
+## 6. 新机器验证清单
+
+```sh
+# 1. 仓库与环境
+git -C /d/ProgramData/Projects/ForgeCouncil status          # 干净
+forge-council --help                                        # 入口可用
+forge-council config                                        # 显示 proxy 与 provider 状态
+
+# 2. 数据
+forge-council history                                       # 应有 5 场（forge-council 项目自身）
+ls ~/.forge-council/growth/                                 # experiences.db + role_overrides.yaml
+
+# 3. 模型链路（真实调用一次）
+forge-council discuss "连通性验证：一句话说明当前模型" -r SystemArchitect -n 1
+
+# 4. Claude Code 侧
+powershell -NoProfile -Command "(Get-Item 'C:\Users\BenH\.claude\skills\council').LinkType"  # 应为 Junction
+# 会话内执行 /council 冒烟一次
+
+# 5. 测试套件
+cd /d/ProgramData/Projects/ForgeCouncil && python -m pytest -q   # 397 passed
+```
+
+## 7. 已知偏差与坑（旧机实测）
+
+- **`make` 未安装**：本机没有 make（`make --help` 报 command not found），
+  Makefile 里的 `make install` / `make link` 都跑不了。等价操作：
+  链接用 `scripts/link-skills.ps1`，校验用 `bash .githooks/pre-commit` + `python -m pytest -q`。
+- **`forge` CLI 未安装**：要部署到 Codex/Gemini/OpenCode 才需要它；
+  本机走 Junction，不需要。`forge-cli` 仓库未在 `BenHPM` 账号下找到
+  （`gh repo view BenHPM/forge-cli` 返回 not found），需要时另行确认来源。
+  同理 `forge-core` 也不在 `BenHPM` 下。
+- **MSYS 的 `cmd` 已损坏**：`cmd //c ...` 报
+  `/c/msys64/usr/bin/cmd: line 8: : command not found`，
+  所以 `mklink` 走不通；用 PowerShell 建 Junction。
+- **git-bash 的 `ln -sfn` 建不了目录链接**（报 `Not a directory`），
+  PowerShell 的 SymbolicLink 在无开发者模式下也失败——只有 Junction 可用。
+- **Windows PowerShell 5.1 按 GBK 读 `.ps1`**：脚本里写中文会让字符串字面量
+  在解析期就崩。`scripts/link-skills.ps1` 因此保持**纯 ASCII**，改动时勿加中文。
+- **路径必须与旧机一致**：Junction 是绝对路径；换盘符要做第 4.1 节的重建。
+- **cc-switch 必须在跑**：本地代理不启动时所有模型调用失败；
+  旧机设置为开机自启 + 最小化到托盘。
+- **不要提交 `~/.cc-switch`、`~/.claude`、`~/.forge-council` 进仓库**：
+  含密钥与 44 MB 二进制库，靠本文档的复制步骤迁移即可。
+- 旧机备份文件（2026-09-09 数据清理产物）在 `%TEMP%\*-backup*-20260909.db`，
+  确认新机器数据无误后可删。
