@@ -1,0 +1,17 @@
+- [msys64 裸cmd弹窗根因](msys64-cmd-openwith-popup.md) - Claude 会话都用 msys64 bash，PowerShell 里裸写 cmd 解析到无扩展名脚本弹 OpenWith 框，必须写 cmd.exe；启动方式再查脚本内容，横向对比同类任务的 Action/Trigger，弹窗根因90%是进程启动方式
+- [讯飞空响应修复](cc-connect-empty-response-fix.md) — MaaS超token返回HTTP200空响应的根因与auto-reset修复
+- [会话恢复问题](cc-connect-session-recovery-issue.md) — #1498/#1499 开发者已确认bug，queue.mode=interrupt已配置
+- [cc-connect 指令清单](cc-connect-slash-commands.md) — 飞书 slash 指令 + CLI 管理命令；含 send -s 路由语义（只按 chat_id 路由、不要求会话已注册、传错响亮失败）与投递落点验证法
+- [server_error不触发reset](cc-connect-server-error-not-triggering-reset.md) — 讯飞500/额度耗尽走result事件，auto-reset hook不触发，会话卡死需手动重置
+- [VSCode扩展补丁版本映射](vscode-extension-patch-history.md) — Trae扩展版本更新→watchdog自动重打补丁时间线（2.1.220→252），排查"插件又更新了"入口
+- [日志轮转静默失效](cc-connect-log-rotation-silent-failure.md) — 747MB假成功轮转根因链（整读超时+句柄写拒绝+假成功日志）、Trim-LogTail修复设计、schtasks本地化解析与PS无BOM中文两大坑
+- [密钥泄露已抹除](cc-connect-secrets-history-purged.md) — 7个飞书app_secret曾泄露公开历史，filter-repo重写+转private已闭环；v2.12起凭据被有意重新入库（只存config.toml+.notify-bots.json），重新公开前必须先轮换
+- [掉线=电池睡眠](cc-connect-power-sleep-dropout.md) — 笔记本Modern Standby：插电永不睡，电池60分钟空闲即S0睡眠冻结进程掉线；唤醒后heartbeat误报属预期
+- [PS写JSON带BOM坑](ps51-json-bom-node-consumers.md) — PS5.1的-Encoding UTF8会写BOM，Node的JSON.parse拒绝；228个会话注册表文件曾不可解析；检测BOM必须按字节（ReadAllText会吃掉BOM）
+- [git push要绕开GCM](git-push-credential-helper-sandbox.md) — 仓库是 PRIVATE（2026-09-17 用户+gh 双确认，密钥泄露事件彻底闭环）；Bash 工具里 push 报 "could not read Username" 是 GCM 拿不到凭据（非网络问题），用 `-c credential.helper='!f(){...gh auth token...}'` 临时绕
+- [Write工具无BOM坑](write-tool-no-bom-ps1-trap.md) — Write 生成的 .ps1 无 BOM，PS5.1 按 GBK 读 → 含中文的验证脚本自己先坏，伪装成被验证代码的 bug；验证脚本必须 ASCII-only
+- [Bash工具追加会截断](bash-tool-append-truncates.md) — 「外部命令 >> 文件」先截断再写、静默丢前文（cat/sed/grep 都中招，echo/printf 正常）；拼文件改用 PS 或 Edit/Write
+- [计划任务两个静默坑](windows-schtasks-logon-elevation-and-repetition.md) — 带 LogonTrigger 的任务 schtasks /XML 非提权必拒（改用 Register-ScheduledTask）；-Once 的 Repetition 默认 StopAtDurationEnd=True 会杀掉常驻进程且状态看着正常
+- [/d/路径双跳造假树](msys-posix-path-resolved-to-drive-root-dir.md) — cwd在盘根时 /d/foo 被解析成 D:\d\foo（D:\d 的由来）；附带 check-engine「扫0文件=PASS」假通过
+- [C盘空间三大来源](c-drive-space-hogs.md) — 后台任务输出单文件5GB（HOS-Ralph死循环）、28个Electron *-updater残留6.4GB、Temp垃圾13GB；C盘标红先跑两条find/du，别扫全盘（7分钟+）；含「看着大但别手删」清单
+- [本机运行时版本策略](machine-runtime-version-policy.md) — Node 24 LTS + Python 3.11，基础设施放 D:\Infra（别装最新）；本机 Node 3 套/Python 5 套，venv 的 pyvenv.cfg 钉死基点路径

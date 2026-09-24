@@ -42,3 +42,9 @@ build/
 output/
 # Third-party agent-skill discovery dirs — skills/ is the single source (see AGENTS.md)
 .agents/
+
+# Migration payload - deliberately committed, PRIVATE REPOSITORY ONLY.
+# Holds the unrecoverable review history plus ~/.claude extras, so it carries
+# pasted secrets and private project names. The negation below overrides the
+# config.yaml rule above. Delete before this repo is ever made public.
+!migration/**

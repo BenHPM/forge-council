@@ -1,0 +1,23 @@
+﻿ForgeCouncil migration payload
+Packed:  2026-09-24 19:50:33
+Host:    SURFACEPRO
+Source:  C:\Users\BenH
+
+claude-home        1048 file(s)   10,709,649 bytes
+forge-council       694 file(s)   12,975,641 bytes
+
+TOTAL              1742 file(s)   23,685,290 bytes
+
+Per-project payload (session .md count must match the audit baseline):
+  balloonstamp             db    425,984 bytes   sessions/    2 md
+  cc-connect               db    122,880 bytes   sessions/    1 md
+  forge-council            db    548,864 bytes   sessions/  432 md
+  hos-ralph                db  1,175,552 bytes   sessions/    8 md
+  noteforge                db    495,616 bytes   sessions/    3 md
+  quant                    db  4,268,032 bytes   sessions/   15 md
+
+Critical file hashes (SHA256) - verify after restore:
+  growth\experiences.db            C87B73F613E1D0F258BC5546E9A5D5F17A8C63CDBC54E1376E5E196634C5B003
+  growth\role_overrides.yaml       8A8A69FF7A05E9580C65B683C4AC45B0D16296C229B3A428E7F1FE8CC5615A57
+
+Credential scan hits: 0

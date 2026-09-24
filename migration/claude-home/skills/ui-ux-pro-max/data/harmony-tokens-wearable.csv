@@ -1,0 +1,29 @@
+No,Token Category,Token Name,Value,ArkTS Reference,Description,Usage Context,Dark Mode Value,Notes
+1,Color - Brand,brand,#ff0a59f7,$r('sys.color.brand'),Brand color for wearable,Highlight elements active states,#ff1f71ff,Different dark value from phone
+2,Color - Functional,warning,#ffe84026,$r('sys.color.warning'),Warning color,Critical alerts,#ffe84026,Same light/dark on wearable
+3,Color - Functional,alert,#ffed6f21,$r('sys.color.alert'),Alert color,Caution messages,#ffed6f21,Same light/dark on wearable
+4,Color - Functional,confirm,#ff64bb5c,$r('sys.color.confirm'),Confirm color,Success feedback,#ff64bb5c,Same light/dark on wearable
+5,Color - Font,font_primary,#e5000000,$r('sys.color.font_primary'),Primary text,Headings body text,#ffffffff,Full white in dark mode
+6,Color - Font,font_secondary,#99000000,$r('sys.color.font_secondary'),Secondary text,Timestamps descriptions,#a9ffffff,Alpha=0.66 (a9) different from phone
+7,Color - Font,font_tertiary,#66000000,$r('sys.color.font_tertiary'),Tertiary text,Hints placeholders,#66ffffff,Same as phone
+8,Color - Font,font_fourth,#33000000,$r('sys.color.font_fourth'),Fourth-level text,Disabled text,#33ffffff,Same as phone
+9,Color - Font,font_emphasize,#ff0a59f7,$r('sys.color.font_emphasize'),Highlight text,Links selected items,#ff5ea1ff,Different dark brand highlight
+10,Color - Font,font_on_primary,#ffffffff,$r('sys.color.font_on_primary'),Primary on-color text,Text on brand backgrounds,#ffffffff,Always white
+11,Color - Font,font_on_secondary,#99ffffff,$r('sys.color.font_on_secondary'),Secondary on-color text,Secondary on brand,#a9ffffff,Different alpha from phone
+12,Color - Font,font_on_tertiary,#66ffffff,$r('sys.color.font_on_tertiary'),Tertiary on-color text,Tertiary on brand,#66ffffff,Same as phone
+13,Color - Font,font_on_fourth,#33ffffff,$r('sys.color.font_on_fourth'),Fourth on-color text,Fourth on brand,#33ffffff,Same as phone
+14,Color - Icon,icon_primary,#e5000000,$r('sys.color.icon_primary'),Primary icon,Main icons,#ffffffff,Full white in dark
+15,Color - Icon,icon_secondary,#a9000000,$r('sys.color.icon_secondary'),Secondary icon,Auxiliary icons,#a9ffffff,Different alpha from phone
+16,Color - Icon,icon_tertiary,#66000000,$r('sys.color.icon_tertiary'),Tertiary icon,Background icons,#66ffffff,Same as phone
+17,Color - Icon,icon_fourth,#33000000,$r('sys.color.icon_fourth'),Fourth-level icon,Decorative icons,#33ffffff,Same as phone
+18,Color - Icon,icon_emphasize,#ff0a59f7,$r('sys.color.icon_emphasize'),Highlight icon,Active icons,#ff5ea1ff,Different dark brand
+19,Color - Icon,icon_sub_emphasize,#660a597f,$r('sys.color.icon_sub_emphasize'),Sub-highlight icon,Secondary brand icons,#665ea1ff,Different from phone
+20,Color - Icon,icon_on_primary,#ffffffff,$r('sys.color.icon_on_primary'),Primary on-color icon,Icons on brand bg,#ffffffff,Always white
+21,Color - Icon,icon_on_secondary,#a9ffffff,$r('sys.color.icon_on_secondary'),Secondary on-color icon,Secondary on brand,#a9ffffff,Different alpha
+22,Color - Icon,icon_on_tertiary,#66ffffff,$r('sys.color.icon_on_tertiary'),Tertiary on-color icon,Tertiary on brand,#66ffffff,Same as phone
+23,Color - Icon,icon_on_fourth,#33ffffff,$r('sys.color.icon_on_fourth'),Fourth on-color icon,Fourth on brand,#33ffffff,Same as phone
+24,Color - Background,background_emphasize,#ff0a59f7,$r('sys.color.background_emphasize'),Emphasize background,Highlight backgrounds,#ff1f71ff,Different dark brand
+25,Color - Component,comp_background_emphasize,#ff0a59f7,$r('sys.color.comp_background_emphasize'),Component highlight background,Primary button backgrounds,#ff1f71ff,Different dark brand
+26,Color - Component,comp_emphasize_secondary,#330a59f7,$r('sys.color.comp_emphasize_secondary'),20% highlight background,Secondary buttons tags,#331f71ff,Brand at 20%
+27,Color - Component,comp_emphasize_tertiary,#190a59f7,$r('sys.color.comp_emphasize_tertiary'),10% highlight background,Subtle brand fills,#191f71ff,Brand at 10%
+28,Color - Component,comp_divider,#33000000,$r('sys.color.comp_divider'),Divider color,Separators,#33ffffff,Same as phone

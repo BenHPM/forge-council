@@ -1,0 +1,238 @@
+<#
+Packs ~/.forge-council plus the non-repo parts of ~/.claude into <repo>\migration
+so they can travel to another machine through git.
+Run on the machine that currently HOLDS the data.
+Keep this file pure ASCII - Windows PowerShell 5.1 reads .ps1 as the system ANSI
+codepage, and non-ASCII breaks string literals at parse time.
+#>
+[CmdletBinding()]
+param(
+    [string]$RepoRoot,
+    [string]$ClaudeHome
+)
+
+$ErrorActionPreference = "Stop"
+if (-not $RepoRoot) { $RepoRoot = Split-Path -Parent $PSScriptRoot }
+if (-not $ClaudeHome) { $ClaudeHome = Join-Path $env:USERPROFILE ".claude" }
+$Destination = Join-Path $RepoRoot "migration"
+
+# These already live in the repo under skills/ and arrive by git - never copy them.
+$councilSkills = @(
+    "council", "DebateCouncil", "DeveloperCouncil", "HiringCouncil",
+    "KnowledgeCouncil", "ProductCouncil", "ResearchCouncil"
+)
+
+# Never migrate secrets. A key in git history is forever: deleting the file
+# later does not remove it, so this class of file must be excluded at pack time.
+$secretFiles = @(".env", ".env.local", ".env.production", ".env.development", ".env.test")
+
+function Copy-Tree {
+    param([string]$Source, [string]$Target, [string[]]$ExcludeFiles)
+    New-Item -ItemType Directory -Path $Target -Force | Out-Null
+    $extra = @()
+    if ($ExcludeFiles) { $extra = @("/XF") + $ExcludeFiles }
+    robocopy $Source $Target /E /COPY:DAT /R:2 /W:1 /NFL /NDL /NP @extra | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "robocopy failed (exit $LASTEXITCODE): $Source" }
+}
+
+# ---- ForgeCouncil data -------------------------------------------------------
+$dataRoot = Join-Path $env:USERPROFILE ".forge-council"
+if (-not (Test-Path $dataRoot)) {
+    throw "Not found: $dataRoot - nothing to migrate. Is this really the machine holding the data?"
+}
+
+Write-Host "Packing ForgeCouncil data..."
+Copy-Tree -Source $dataRoot -Target (Join-Path $Destination "forge-council")
+
+foreach ($f in @("growth\experiences.db", "growth\role_overrides.yaml")) {
+    $p = Join-Path $Destination "forge-council\$f"
+    if (Test-Path $p) {
+        Write-Host ("  ok  {0}  ({1:N0} bytes)" -f $f, (Get-Item $p).Length)
+    } else {
+        Write-Warning ("MISSING after copy: {0} - the growth loop would lose its input" -f $f)
+    }
+}
+
+# ---- Repair markers IN THE PAYLOAD ------------------------------------------
+# .project-marker records the project origin. When that origin is a filesystem
+# path and the restoring machine sits at a different path, the engine's
+# collision detection reads it as a DIFFERENT project and redirects the data
+# directory to <name>-<hash8>/, so the restored history looks empty even though
+# the files are right there. Dropping the origin line takes the engine's
+# legacy-marker path instead, which re-keys the marker in place and leaves the
+# data where it is.
+Write-Host "Stripping origin= from payload .project-marker files..."
+$markerCount = 0
+$projectsDir = Join-Path $Destination "forge-council\projects"
+if (Test-Path $projectsDir) {
+    Get-ChildItem -Path $projectsDir -Directory | Sort-Object Name | ForEach-Object {
+        if ($_.Name -match "-[0-9a-f]{8}$") {
+            Write-Warning ("Hash-suffixed project dir: {0} - verify this is not the real history" -f $_.Name)
+        }
+        $marker = Join-Path $_.FullName ".project-marker"
+        if (-not (Test-Path $marker)) { return }
+        $lines = Get-Content -Path $marker -Encoding UTF8
+        $kept = $lines | Where-Object { -not $_.StartsWith("origin=") }
+        if ($kept.Count -ne $lines.Count) {
+            Set-Content -Path $marker -Value $kept -Encoding UTF8
+            $markerCount++
+            Write-Host ("  stripped  {0}" -f $_.Name)
+        }
+    }
+}
+Write-Host ("  {0} marker(s) changed" -f $markerCount)
+
+# ---- Claude home extras ------------------------------------------------------
+if (-not (Test-Path $ClaudeHome)) {
+    Write-Warning "Not found (skipping): $ClaudeHome"
+} else {
+    Write-Host "Packing Claude home extras..."
+    $packed = Join-Path $Destination "claude-home"
+    New-Item -ItemType Directory -Path $packed -Force | Out-Null
+
+    foreach ($f in @("CLAUDE.md", "play-sound.ps1")) {
+        $src = Join-Path $ClaudeHome $f
+        if (Test-Path $src) {
+            Copy-Item $src -Destination $packed -Force
+            Write-Host ("  ok  {0}" -f $f)
+        } else {
+            Write-Warning ("Not found (skipping): {0}" -f $src)
+        }
+    }
+
+    Get-ChildItem -Path $ClaudeHome -Filter "*.mp3" -File -ErrorAction SilentlyContinue | ForEach-Object {
+        Copy-Item $_.FullName -Destination $packed -Force
+        Write-Host ("  ok  {0}" -f $_.Name)
+    }
+
+    $skillsSrc = Join-Path $ClaudeHome "skills"
+    if (Test-Path $skillsSrc) {
+        Get-ChildItem -Path $skillsSrc -Directory |
+            Where-Object { $councilSkills -notcontains $_.Name } | ForEach-Object {
+                Copy-Tree -Source $_.FullName -Target (Join-Path $packed "skills\$($_.Name)") -ExcludeFiles $secretFiles
+                Write-Host ("  ok  skills\{0}" -f $_.Name)
+            }
+    }
+
+    # memory/ only - the sibling .jsonl transcripts are gigabytes and are not payload.
+    $projSrc = Join-Path $ClaudeHome "projects"
+    if (Test-Path $projSrc) {
+        $count = 0
+        Get-ChildItem -Path $projSrc -Directory | ForEach-Object {
+            $mem = Join-Path $_.FullName "memory"
+            if (Test-Path $mem) {
+                Copy-Tree -Source $mem -Target (Join-Path $packed "projects\$($_.Name)\memory")
+                $count++
+            }
+        }
+        Write-Host ("  ok  projects\*/memory ({0} project(s))" -f $count)
+    }
+}
+
+# ---- Credential scan ---------------------------------------------------------
+# Review sessions embed the project context that was injected into them. A token
+# pasted into a reviewed project's file ends up verbatim in the .db and the .md,
+# and once pushed it is in git history for good.
+$patterns = @(
+    @{ Name = "Anthropic/OpenAI-style key"; Rx = "sk-[A-Za-z0-9_\-]{20,}" },
+    @{ Name = "GitHub token";               Rx = "gh[pousr]_[A-Za-z0-9]{20,}" },
+    @{ Name = "GitHub fine-grained PAT";    Rx = "github_pat_[A-Za-z0-9_]{20,}" },
+    @{ Name = "AWS access key id";          Rx = "AKIA[0-9A-Z]{16}" },
+    @{ Name = "Slack token";                Rx = "xox[baprs]-[A-Za-z0-9\-]{10,}" },
+    @{ Name = "Google API key";             Rx = "AIza[0-9A-Za-z_\-]{30,}" },
+    @{ Name = "Private key block";          Rx = "BEGIN [A-Z ]*PRIVATE KEY" },
+    @{ Name = "Authorization: Bearer";      Rx = "Bearer\s+[A-Za-z0-9_\-\.]{20,}" }
+)
+
+# Belt and braces: no env-style file survives into the payload, whatever its folder.
+Get-ChildItem -Path $Destination -Recurse -File -Force |
+    Where-Object { $secretFiles -contains $_.Name } | ForEach-Object {
+        Write-Host ("  removed from payload: {0}" -f $_.FullName)
+        Remove-Item $_.FullName -Force
+    }
+
+Write-Host "Scanning payload for credentials..."
+$latin1 = [System.Text.Encoding]::GetEncoding(28591)   # byte-preserving, safe on SQLite
+$hits = 0
+$scanned = 0
+Get-ChildItem -Path $Destination -Recurse -File -Force | ForEach-Object {
+    if ($_.Length -gt 64MB) { return }
+    $text = [System.IO.File]::ReadAllText($_.FullName, $latin1)
+    $scanned++
+    foreach ($p in $patterns) {
+        if ($text -match $p.Rx) {
+            $hits++
+            Write-Warning ("Possible secret [{0}] in {1}" -f $p.Name, $_.FullName)
+        }
+    }
+}
+Write-Host ("  scanned {0} file(s), {1} hit(s)" -f $scanned, $hits)
+
+# ---- Manifest ----------------------------------------------------------------
+Write-Host "Writing MANIFEST.txt..."
+$lines = New-Object System.Collections.Generic.List[string]
+$lines.Add("ForgeCouncil migration payload")
+$lines.Add("Packed:  " + (Get-Date -Format "yyyy-MM-dd HH:mm:ss"))
+$lines.Add("Host:    " + $env:COMPUTERNAME)
+$lines.Add("Source:  " + $env:USERPROFILE)
+$lines.Add("")
+
+$totalFiles = 0
+$totalBytes = 0
+Get-ChildItem -Path $Destination -Directory | Sort-Object Name | ForEach-Object {
+    $files = Get-ChildItem -Path $_.FullName -Recurse -File -Force
+    $bytes = ($files | Measure-Object -Property Length -Sum).Sum
+    if (-not $bytes) { $bytes = 0 }
+    $totalFiles += $files.Count
+    $totalBytes += $bytes
+    $lines.Add(("{0,-16} {1,6} file(s) {2,12:N0} bytes" -f $_.Name, $files.Count, $bytes))
+}
+$lines.Add("")
+$lines.Add(("{0,-16} {1,6} file(s) {2,12:N0} bytes" -f "TOTAL", $totalFiles, $totalBytes))
+
+$lines.Add("")
+$lines.Add("Per-project payload (session .md count must match the audit baseline):")
+$payloadProjects = Join-Path $Destination "forge-council\projects"
+if (Test-Path $payloadProjects) {
+    Get-ChildItem -Path $payloadProjects -Directory | Sort-Object Name | ForEach-Object {
+        $db = Join-Path $_.FullName "forge_council.db"
+        $dbSize = if (Test-Path $db) { (Get-Item $db).Length } else { 0 }
+        $sess = Join-Path $_.FullName "sessions"
+        $sessCount = if (Test-Path $sess) { (Get-ChildItem $sess -File).Count } else { 0 }
+        $lines.Add(("  {0,-24} db {1,10:N0} bytes   sessions/ {2,4} md" -f $_.Name, $dbSize, $sessCount))
+    }
+}
+
+$lines.Add("")
+$lines.Add("Critical file hashes (SHA256) - verify after restore:")
+foreach ($f in @("growth\experiences.db", "growth\role_overrides.yaml")) {
+    $p = Join-Path $Destination "forge-council\$f"
+    if (Test-Path $p) {
+        $lines.Add(("  {0,-32} {1}" -f $f, (Get-FileHash -Path $p -Algorithm SHA256).Hash))
+    }
+}
+$lines.Add("")
+$lines.Add(("Credential scan hits: {0}" -f $hits))
+
+Set-Content -Path (Join-Path $Destination "MANIFEST.txt") -Value $lines -Encoding UTF8
+Write-Host ("  {0} file(s), {1:N0} bytes total" -f $totalFiles, $totalBytes)
+
+# ---- gitignore check ---------------------------------------------------------
+# A payload silently swallowed by .gitignore is exactly the failure this whole
+# exercise exists to prevent, so check rather than assume.
+Write-Host "Checking .gitignore against the payload..."
+$ignored = & git -C $RepoRoot status --porcelain --ignored -- migration 2>$null |
+    Where-Object { $_ -like "!!*" }
+if ($ignored) {
+    Write-Warning "These payload paths are IGNORED and would NOT be committed:"
+    $ignored | ForEach-Object { Write-Warning ("  " + $_) }
+} else {
+    Write-Host "  ok  nothing under migration/ is ignored"
+}
+
+Write-Host ""
+Write-Host "Done. Payload: $Destination"
+if ($hits -gt 0) {
+    Write-Warning "Credential scan hit - payload rejected, nothing should be committed."
+    exit 1
+}
