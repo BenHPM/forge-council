@@ -9,6 +9,9 @@ What it does
   2. Restores ~/.forge-council  (review history + L1/L2/L3 growth data).
   3. Restores the non-repo parts of ~/.claude (CLAUDE.md, play-sound.ps1, mp3
      hooks, skills/, projects/*/memory/, settings.json).
+  4. Absorbs the repo's growth/ baseline (forge-council growth-import), so the
+     clone also carries the growth published by other machines. Skip with
+     -SkipGrowthSync. Needs 'pip install -e .' to have run already.
 
 Merge policy - never silently destroys local work
   - ~/.forge-council: restored only when absent/empty. If it already holds data
@@ -18,6 +21,8 @@ Merge policy - never silently destroys local work
     version lands next to it as <name>.incoming instead of overwriting.
   - ~/.claude/skills/<name>: a local REAL directory is never replaced; the
     payload copy is skipped and reported.
+  - growth/ baseline: a union. Nothing local is removed and a local evolution
+    is never overwritten by a published one.
 
 Keep this file pure ASCII - Windows PowerShell 5.1 reads .ps1 as the system
 ANSI codepage and non-ASCII breaks string literals at parse time.
@@ -28,7 +33,8 @@ param(
     [string]$ClaudeHome,
     [string]$DataHome,
     [switch]$Force,
-    [switch]$SkipHashCheck
+    [switch]$SkipHashCheck,
+    [switch]$SkipGrowthSync
 )
 
 $ErrorActionPreference = "Stop"
@@ -289,7 +295,36 @@ if (-not (Test-Path $PayloadClaude)) {
     }
 }
 
-# ---- 4. Summary --------------------------------------------------------------
+# ---- 4. Growth baseline ------------------------------------------------------
+# The repo's growth/ directory is a published baseline: the L1 experiences and
+# L3 role overrides of every machine that ran growth-export. Absorbing it is
+# what makes a clone an upgrade rather than a restore - the payload carries one
+# machine's state, the baseline carries everyone's. Safe to run always: the
+# import is a union, so it cannot remove or overwrite local growth.
+Report ""
+Report "=== growth baseline ==="
+$growthBaseline = Join-Path $RepoRoot "growth"
+if ($SkipGrowthSync) {
+    Report "  skipped (-SkipGrowthSync)"
+} elseif (-not (Test-Path (Join-Path $growthBaseline "role_overrides.yaml"))) {
+    Report ("  no baseline at {0} - nothing published yet, skipping" -f $growthBaseline)
+} else {
+    $forge = Get-Command forge-council -ErrorAction SilentlyContinue
+    if (-not $forge) {
+        Warn ("  forge-council is not on PATH - cannot absorb the growth baseline. " +
+              "Run 'pip install -e .' first, then: forge-council growth-import")
+    } else {
+        $out = & $forge.Source growth-import 2>&1
+        $code = $LASTEXITCODE
+        $out | ForEach-Object { Report ("  " + $_) }
+        if ($code -ne 0) {
+            Warn ("  growth-import exited {0}. The restored data is intact (the import " +
+                  "is additive); re-run 'forge-council growth-import' to see why." -f $code)
+        }
+    }
+}
+
+# ---- 5. Summary --------------------------------------------------------------
 Report ""
 if ($script:Problems -gt 0) {
     Write-Warning ("Restore finished with {0} warning(s) - read them before continuing." -f $script:Problems)

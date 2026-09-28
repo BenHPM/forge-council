@@ -31,12 +31,23 @@ $secretFiles = @(".env", ".env.local", ".env.production", ".env.development", ".
 # only confuse a restore, and they churn on every read, so they are excluded.
 $transientDbFiles = @("*.db-shm", "*.db-wal", "*.db-journal")
 
+# Backups written beside a live file (growth-import's role_overrides.yaml.bak-*,
+# the cleanup script's db backups) are local safety nets, not payload.
+$transientBackups = @("*.bak-*")
+
+# Byte-caches are never payload: they rebuild on import, they embed the absolute
+# source path, and running pytest anywhere under a skill drops one beside it.
+# (migration/ is force-included by .gitignore, so anything that lands here gets
+# committed whether it belongs or not.)
+$transientCaches = @("*.pyc", "*.pyo")
+$transientCacheDirs = @("__pycache__")
+
 function Copy-Tree {
     param([string]$Source, [string]$Target, [string[]]$ExcludeFiles)
     New-Item -ItemType Directory -Path $Target -Force | Out-Null
-    $extra = @()
-    if ($ExcludeFiles) { $extra = @("/XF") + $ExcludeFiles }
-    robocopy $Source $Target /E /COPY:DAT /R:2 /W:1 /NFL /NDL /NP @extra | Out-Null
+    $xf = $transientCaches
+    if ($ExcludeFiles) { $xf = $xf + $ExcludeFiles }
+    robocopy $Source $Target /E /COPY:DAT /R:2 /W:1 /NFL /NDL /NP /XD $transientCacheDirs /XF $xf | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "robocopy failed (exit $LASTEXITCODE): $Source" }
 }
 
@@ -60,7 +71,7 @@ foreach ($sub in @("forge-council", "claude-home")) {
 }
 
 Write-Host "Packing ForgeCouncil data..."
-Copy-Tree -Source $dataRoot -Target (Join-Path $Destination "forge-council") -ExcludeFiles $transientDbFiles
+Copy-Tree -Source $dataRoot -Target (Join-Path $Destination "forge-council") -ExcludeFiles ($transientDbFiles + $transientBackups)
 
 foreach ($f in @("growth\experiences.db", "growth\role_overrides.yaml")) {
     $p = Join-Path $Destination "forge-council\$f"
@@ -169,10 +180,20 @@ Get-ChildItem -Path $Destination -Recurse -File -Force |
         Remove-Item $_.FullName -Force
     }
 
-# Same for SQLite sidecars: an open read-only connection recreates them at the
-# source, so filtering the copy is not enough on its own.
+# Byte-cache directories, for the same reason: filtering the copy is not enough
+# when the payload directory is reused or hand-edited.
+Get-ChildItem -Path $Destination -Recurse -Directory -Force |
+    Where-Object { $transientCacheDirs -contains $_.Name } | ForEach-Object {
+        Write-Host ("  removed from payload (cache dir): {0}" -f $_.FullName)
+        Remove-Item $_.FullName -Recurse -Force
+    }
+
+# Same for SQLite sidecars, local backups and byte-caches: an open read-only
+# connection recreates the first at the source, so filtering the copy is not
+# enough alone.
+$localOnly = $transientDbFiles + $transientBackups + $transientCaches
 Get-ChildItem -Path $Destination -Recurse -File -Force |
-    Where-Object { $n = $_.Name; $transientDbFiles | Where-Object { $n -like $_ } } | ForEach-Object {
+    Where-Object { $n = $_.Name; $localOnly | Where-Object { $n -like $_ } } | ForEach-Object {
         Write-Host ("  removed from payload (transient): {0}" -f $_.Name)
         Remove-Item $_.FullName -Force
     }

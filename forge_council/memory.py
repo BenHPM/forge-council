@@ -17,7 +17,7 @@ import logging
 import sqlite3
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 from forge_council.data_dir import detect_project_name, resolve_db_path, resolve_growth_db_path
 from forge_council.models import AgentRole, Experience
@@ -302,6 +302,97 @@ class RoleMemory:
                     "SELECT COUNT(DISTINCT session_id) FROM experiences"
                 ).fetchone()
             return int(row[0])
+
+    def all_records(self) -> list[dict[str, Any]]:
+        """Every experience as a plain dict, ordered by id.
+
+        Ordered by id rather than ``created_at`` because ids are stable and
+        never reordered, which is what keeps the exported baseline's diff to
+        the records that actually changed.
+        """
+        def _do_select():
+            with sqlite3.connect(self.db_path) as conn:
+                conn.row_factory = sqlite3.Row
+                rows = conn.execute("SELECT * FROM experiences ORDER BY id").fetchall()
+            return [dict(row) for row in rows]
+
+        return _with_retry(_do_select)
+
+    def import_records(self, records: Iterable[dict[str, Any]]) -> dict[str, int]:
+        """Merge externally-sourced experience records into this store.
+
+        Append-only by design: never deletes, and a local row is never
+        overwritten except to receive calibration it lacks.  The baseline is a
+        union of every machine's experience, so "the row already exists" is the
+        normal case, not an error.
+
+        Records with an unknown role are skipped rather than raising — a
+        baseline may have been produced by a version that knew roles this one
+        does not.
+        """
+        counts = {"inserted": 0, "updated": 0, "skipped": 0}
+
+        def _do_merge():
+            with sqlite3.connect(self.db_path) as conn:
+                conn.row_factory = sqlite3.Row
+                for record in records:
+                    rid = record.get("id")
+                    role = record.get("role")
+                    if not rid or not role:
+                        counts["skipped"] += 1
+                        continue
+                    try:
+                        AgentRole(role)
+                    except ValueError:
+                        counts["skipped"] += 1
+                        continue
+
+                    row = conn.execute(
+                        "SELECT outcome, calibrated_at FROM experiences WHERE id = ?",
+                        (rid,),
+                    ).fetchone()
+
+                    if row is None:
+                        conn.execute(
+                            """INSERT INTO experiences
+                               (id, role, topic, topic_category, position, reasoning_summary,
+                                outcome, outcome_notes, session_id, project_name, created_at, calibrated_at)
+                               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                            (
+                                rid,
+                                role,
+                                record.get("topic", ""),
+                                record.get("topic_category", ""),
+                                record.get("position", ""),
+                                record.get("reasoning_summary", ""),
+                                record.get("outcome"),
+                                record.get("outcome_notes", ""),
+                                record.get("session_id", ""),
+                                record.get("project_name", ""),
+                                record.get("created_at", ""),
+                                record.get("calibrated_at"),
+                            ),
+                        )
+                        counts["inserted"] += 1
+                    elif not row["calibrated_at"] and record.get("calibrated_at"):
+                        conn.execute(
+                            """UPDATE experiences
+                               SET outcome = ?, outcome_notes = ?, calibrated_at = ?
+                               WHERE id = ?""",
+                            (
+                                record.get("outcome"),
+                                record.get("outcome_notes", ""),
+                                record["calibrated_at"],
+                                rid,
+                            ),
+                        )
+                        counts["updated"] += 1
+                    else:
+                        counts["skipped"] += 1
+                conn.commit()
+
+        _with_retry(_do_merge)
+        return counts
 
     def _row_to_experience(self, row: sqlite3.Row) -> Experience:
         return Experience(

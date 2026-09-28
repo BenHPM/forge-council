@@ -26,6 +26,9 @@ forge-council dimensions --signals                                   # 盲区信
 forge-council dimensions --signals --all-projects                    # 跨项目盲区信号聚合（L2/L3 共享，信号也应跨项目）
 forge-council dimensions --activity --all-projects                   # 跨项目维度命中率
 forge-council dimension-add <name> --display-name "名称" --description "描述"  # 添加自定义维度
+forge-council growth-status                                           # 成长基线：本地 vs 仓库（pull/push 各会带进什么）
+forge-council growth-export                                           # 发布本机成长到 growth/（然后 git add growth && git commit）
+forge-council growth-import                                           # 吸收仓库成长基线（新机器 / git pull 之后）
 ```
 
 ## 可用角色
@@ -41,8 +44,11 @@ forge_council/    核心引擎（Python 包）
   config.py       配置加载
   data_dir.py     集中式数据目录解析（按项目自动隔离）
   memory.py       角色经验存储（L1）
+  evolution.py    L3 角色进化（只追加：视角加句、提示框架插在 {perspective} 前）
+  growth_sync.py  成长基线同步（growth/ 的并集导出与吸收）
   roles.py        角色定义 + 维度注册表（从 roles_data.yaml 加载）
   roles_data.yaml 角色数据规范源 + REVIEW_DIMENSIONS 维度注册表
+growth/           成长基线（随产品发布的 L1+L3 文本，见 docs/growth-baseline.md）
 skills/council/   Claude Code skill（/council 命令）
 agents/          专家角色 Markdown 定义
 scripts/         迁移与部署脚本（link-skills.ps1 / backup-data.ps1，见 docs/deployment.md）
@@ -103,6 +109,7 @@ ForgeCouncil 自动按项目隔离数据，存储在 `~/.forge-council/projects/
 │   ├── quant/forge_council.db            # Quant 项目
 │   ├── idiom/forge_council.db            # Idiom 项目
 │   └── ...
+├── growth/                               # 成长层：experiences.db (L1) + role_overrides.yaml (L3)
 └── config.yaml                           # 可选全局配置
 ```
 
@@ -115,5 +122,8 @@ forge-council discuss "话题" --data-dir /path/to/custom/dir
 
 会话层与成长层（`~/.forge-council/growth/experiences.db`）的审计、去重、清理守则见 `docs/data-hygiene.md`。
 
+成长层如何随产品升级（仓库 `growth/` 文本基线、并集合并规则、export/import 时机）见 `docs/growth-baseline.md`——
+`git pull` 因此是**升级**而不是恢复出厂视角。
+
 新机器部署、环境依赖（Python/cc-switch/Claude Code 侧）与数据迁移清单见 `docs/deployment.md`——
-仓库私有，该文档不脱敏，记录的是本机真实路径与 provider 映射。
+仓库私有，该文档不脱敏，记录的是本机真实路径与 provider 映射。AI 执行手册是 `INSTALL.md`。

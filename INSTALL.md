@@ -23,6 +23,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify-deployment.ps
 - [ ] `scripts/verify-deployment.ps1` 无 FAIL
 - [ ] `forge-council history` 能看到 6 个项目的会话（不是空的）
 - [ ] `~/.forge-council/growth/` 下 `experiences.db` 与 `role_overrides.yaml` 都在
+- [ ] `forge-council growth-status` 的 `pull would add` 为 0（仓库基线已吸收）
 - [ ] 会话内 `/council` 冒烟一次成功
 
 ---
@@ -108,12 +109,13 @@ Junction 既不需要管理员权限也不需要开发者模式，改仓库源�
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\restore-migration.ps1
 ```
 
-这个脚本做四件事：
+这个脚本做五件事：
 
 1. 先按 `migration/MANIFEST.txt` 里的 SHA256 校验载荷完整性（**复制之前**校验，坏了就不动手）
 2. 恢复 `~/.forge-council`（会话层 + L1/L2/L3 成长层）
 3. 恢复 `~/.claude` 的非仓库部分（`CLAUDE.md`、提示音 hooks、`skills/`、`projects/*/memory/`）
 4. 合并 `settings.json`（只补本地缺的键，并把旧机的 `C:\Users\<旧用户名>` 改成新机的）
+5. 吸收仓库里的**成长基线** `growth/`（`forge-council growth-import`，纯并集，不会删本地东西）
 
 **合并策略是不覆盖用户的东西**，读它的输出：
 
@@ -127,6 +129,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\restore-migration.ps
 ```sh
 forge-council history
 ```
+
+第 5 步需要 `forge-council` 已在 PATH 上（即 B3 已完成）。它把仓库 `growth/` 里的
+L1 经验与 L3 角色进化并进本机——**这一步让 `git pull` 等于产品升级**：载荷只带一台机器的
+状态，`growth/` 带的是所有发布过的机器的累积。详细机制见 `docs/growth-baseline.md`。
 
 ### B6. cc-switch 与模型链路
 

@@ -149,7 +149,37 @@ if ((Test-Path $manifestPath) -and (Test-Path $DataHome)) {
     }
 }
 
-# ---- 5. model link -----------------------------------------------------------
+# ---- 5. growth baseline ------------------------------------------------------
+# The repo's growth/ is a published union of every machine's growth. If this
+# machine has not absorbed it, the council runs on an older generation of
+# expert perspectives than the checkout contains - which is the one thing
+# "clone the repo" is supposed to make impossible. growth-status --json writes
+# straight to stdout (not through Rich, which would wrap and break the JSON).
+Section "growth baseline"
+$repoBaseline = Join-Path $RepoRoot "growth\role_overrides.yaml"
+Check "repo baseline present" (Test-Path $repoBaseline)
+
+if ((Test-Path $repoBaseline) -and (Get-Command forge-council -ErrorAction SilentlyContinue)) {
+    $status = $null
+    try {
+        $status = (& forge-council growth-status --json 2>$null | Out-String) | ConvertFrom-Json
+    } catch { $status = $null }
+
+    if (-not $status) {
+        Check "growth-status readable" $false "could not parse growth-status --json" -WarnOnly
+    } else {
+        $pullExp = @($status.experiences.only_baseline).Count
+        $pullRoles = @($status.evolved_roles.only_baseline).Count
+        $pushExp = @($status.experiences.only_local).Count
+        $pushRoles = @($status.evolved_roles.only_local).Count
+        $pullDetail = "pull would add {0} experience(s), {1} role(s) - run: forge-council growth-import" -f $pullExp, $pullRoles
+        Check "baseline absorbed" (($pullExp -eq 0) -and ($pullRoles -eq 0)) $pullDetail
+        $pushDetail = "push would add {0} experience(s), {1} role(s) - run: forge-council growth-export" -f $pushExp, $pushRoles
+        Check "local growth published" (($pushExp -eq 0) -and ($pushRoles -eq 0)) $pushDetail -WarnOnly
+    }
+}
+
+# ---- 6. model link -----------------------------------------------------------
 Section "model link"
 $tcp = New-Object System.Net.Sockets.TcpClient
 $proxyUp = $false
@@ -167,7 +197,7 @@ if (Test-Path (Join-Path $env:USERPROFILE ".cc-switch\cc-switch.db")) {
     Check "cc-switch config present" $false "~/.cc-switch missing - copy it or re-enter provider keys" -WarnOnly
 }
 
-# ---- 6. git hooks + tests ----------------------------------------------------
+# ---- 7. git hooks + tests ----------------------------------------------------
 Section "repo hygiene"
 $hooksPath = (& git -C $RepoRoot config core.hooksPath 2>$null)
 Check "core.hooksPath" ($hooksPath -eq ".githooks") "$hooksPath" -WarnOnly

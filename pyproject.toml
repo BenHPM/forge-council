@@ -30,3 +30,9 @@ build-backend = "hatchling.build"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+# tests/ only. Without this, collection also walks migration/ - the payload is a
+# snapshot of another machine's ~/.claude, so the skills inside it brought 135
+# foreign tests into this suite and pytest wrote a __pycache__ beside each one.
+# migration/ is force-included by .gitignore, so that byte-cache got committed,
+# and the suite's size would change with every repack.
+testpaths = ["tests"]

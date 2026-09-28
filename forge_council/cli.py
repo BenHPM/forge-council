@@ -2259,6 +2259,219 @@ def migrate(source_dir: str, project_name: str | None, dry_run: bool):
     console.print(f"[dim]You can delete the old directory: {source}[/dim]")
 
 
+# ─── Growth baseline (L1 experiences + L3 overrides) ───────────────────────────
+#
+# The accumulated growth lives in ~/.forge-council/growth/, which is not in git.
+# These three commands publish it into the repo's growth/ directory and absorb
+# what another machine published, so `git pull` upgrades the council instead of
+# merely restoring it.  See forge_council/growth_sync.py for the merge rules.
+
+
+def _resolve_baseline_dir(baseline_dir: str | None) -> Path:
+    from forge_council.growth_sync import default_baseline_dir
+
+    return Path(baseline_dir).resolve() if baseline_dir else default_baseline_dir()
+
+
+def _emit_json(data: dict) -> None:
+    """Write machine-readable output straight to stdout.
+
+    Not through ``console``: Rich wraps at the terminal width, and a wrapped
+    line is no longer JSON.  Same convention as ``discuss --json``.
+    """
+    sys.stdout.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+
+
+@cli.command(name="growth-status")
+@click.option("--dir", "baseline_dir", type=click.Path(file_okay=False, dir_okay=True),
+              help="Baseline directory (default: <repo>/growth).")
+@click.option("--json", "as_json", is_flag=True, help="Output as JSON.")
+def growth_status(baseline_dir: str | None, as_json: bool):
+    """Compare local growth against the repo baseline.
+
+    Shows what a pull would bring in and what a push would publish. This is
+    the command that tells you whether pulling is an upgrade.
+    """
+    from forge_council.growth_sync import (
+        BASELINE_EXPERIENCES,
+        BASELINE_OVERRIDES,
+        read_baseline_experiences,
+        read_overrides,
+    )
+
+    root = _resolve_baseline_dir(baseline_dir)
+    memory = RoleMemory()
+    local_exp = {r["id"] for r in memory.all_records()}
+    base_exp = set(read_baseline_experiences(root / BASELINE_EXPERIENCES))
+
+    live_doc = read_overrides(resolve_growth_overrides_path())
+    base_doc = read_overrides(root / BASELINE_OVERRIDES)
+    local_roles = set((live_doc.get("ROLE_PERSPECTIVES") or {}).keys())
+    base_roles = set((base_doc.get("ROLE_PERSPECTIVES") or {}).keys())
+
+    if as_json:
+        _emit_json({
+            "baseline_dir": str(root),
+            "experiences": {
+                "local": len(local_exp),
+                "baseline": len(base_exp),
+                "only_local": sorted(local_exp - base_exp),
+                "only_baseline": sorted(base_exp - local_exp),
+            },
+            "evolved_roles": {
+                "local": sorted(local_roles),
+                "baseline": sorted(base_roles),
+                "only_local": sorted(local_roles - base_roles),
+                "only_baseline": sorted(base_roles - local_roles),
+            },
+        })
+        return
+
+    console.print(f"[bold]Growth baseline[/bold] {root}")
+    if not root.is_dir():
+        console.print("[yellow]No baseline directory yet — run growth-export to create it.[/yellow]")
+
+    table = Table(show_header=True, header_style="bold")
+    table.add_column("", style="cyan")
+    table.add_column("local", justify="right")
+    table.add_column("baseline", justify="right")
+    table.add_column("pull would add", justify="right", style="green")
+    table.add_column("push would add", justify="right", style="yellow")
+    table.add_row(
+        "L1 experiences",
+        str(len(local_exp)),
+        str(len(base_exp)),
+        str(len(base_exp - local_exp)),
+        str(len(local_exp - base_exp)),
+    )
+    table.add_row(
+        "L3 evolved roles",
+        str(len(local_roles)),
+        str(len(base_roles)),
+        str(len(base_roles - local_roles)),
+        str(len(local_roles - base_roles)),
+    )
+    console.print(table)
+
+    if base_roles - local_roles:
+        console.print(f"[green]Baseline has evolution this machine lacks:[/green] "
+                      f"{', '.join(sorted(base_roles - local_roles))}")
+        console.print("[dim]Run: forge-council growth-import[/dim]")
+    if local_roles - base_roles:
+        console.print(f"[yellow]Local has evolution the baseline lacks:[/yellow] "
+                      f"{', '.join(sorted(local_roles - base_roles))}")
+        console.print("[dim]Run: forge-council growth-export  (then commit growth/)[/dim]")
+
+
+@cli.command(name="growth-export")
+@click.option("--dir", "baseline_dir", type=click.Path(file_okay=False, dir_okay=True),
+              help="Baseline directory (default: <repo>/growth).")
+@click.option("--prune", is_flag=True,
+              help="Make the baseline mirror this machine exactly. Without it the "
+                   "export is a union, so a baseline-only record from another "
+                   "machine is never dropped.")
+@click.option("--json", "as_json", is_flag=True, help="Output as JSON.")
+def growth_export(baseline_dir: str | None, prune: bool, as_json: bool):
+    """Publish local growth into the repo's growth/ baseline."""
+    from forge_council.growth_sync import (
+        BASELINE_EXPERIENCES,
+        BASELINE_OVERRIDES,
+        export_experiences,
+        export_overrides,
+    )
+
+    root = _resolve_baseline_dir(baseline_dir)
+    root.mkdir(parents=True, exist_ok=True)
+
+    exp = export_experiences(RoleMemory(), root / BASELINE_EXPERIENCES, prune=prune)
+    ovr = export_overrides(resolve_growth_overrides_path(), root / BASELINE_OVERRIDES)
+
+    if as_json:
+        _emit_json({"experiences": exp.to_dict(), "overrides": ovr.to_dict()})
+        return
+
+    console.print(f"[bold]Exported[/bold] → {root}")
+    console.print(f"  L1 experiences: {exp.exp_only_local} new, "
+                  f"{exp.exp_unchanged} unchanged"
+                  + ("" if prune else f", {exp.exp_only_baseline} baseline-only kept"))
+    console.print(f"  L3 evolved roles: {len(ovr.roles_local)} published"
+                  + (f", {len(ovr.roles_only_local)} new"
+                     if ovr.roles_only_local else ""))
+    for conflict in ovr.conflicts:
+        console.print(f"  [yellow]conflict[/yellow] {conflict}: not mergeable, "
+                      f"left side kept — review by hand")
+
+    if prune:
+        console.print("[yellow]--prune: baseline now mirrors this machine; records "
+                      "only the baseline had were dropped.[/yellow]")
+    console.print("\n[dim]Publish with: git add growth && git commit[/dim]")
+
+
+@cli.command(name="growth-import")
+@click.option("--dir", "baseline_dir", type=click.Path(file_okay=False, dir_okay=True),
+              help="Baseline directory (default: <repo>/growth).")
+@click.option("--json", "as_json", is_flag=True, help="Output as JSON.")
+def growth_import(baseline_dir: str | None, as_json: bool):
+    """Absorb the repo's growth baseline into this machine.
+
+    Union only: nothing local is removed, and a local evolution is never
+    overwritten by a pulled one. The overrides file is backed up first.
+    """
+    import shutil
+    from datetime import datetime as _datetime
+
+    from forge_council.growth_sync import (
+        BASELINE_EXPERIENCES,
+        BASELINE_OVERRIDES,
+        import_experiences,
+        import_overrides,
+        merge_overrides,
+        read_overrides,
+    )
+
+    root = _resolve_baseline_dir(baseline_dir)
+    if not root.is_dir():
+        console.print(f"[yellow]No baseline at {root} — nothing to import.[/yellow]")
+        return
+
+    live_overrides = resolve_growth_overrides_path()
+
+    # Back up only when the merge would actually rewrite the file: an import
+    # that changes nothing should leave no droppings behind.
+    backup = None
+    live_doc = read_overrides(live_overrides)
+    merged_doc, _ = merge_overrides(live_doc, read_overrides(root / BASELINE_OVERRIDES))
+    if live_overrides.is_file() and merged_doc != live_doc:
+        stamp = _datetime.now().strftime("%Y%m%d-%H%M%S")
+        backup = live_overrides.with_name(f"{live_overrides.name}.bak-{stamp}")
+        shutil.copy2(live_overrides, backup)
+
+    exp = import_experiences(RoleMemory(), root / BASELINE_EXPERIENCES)
+    ovr = import_overrides(root / BASELINE_OVERRIDES, live_overrides)
+
+    if as_json:
+        _emit_json({
+            "baseline_dir": str(root),
+            "experiences": exp.to_dict(),
+            "overrides": ovr.to_dict(),
+            "backup": str(backup) if backup else None,
+        })
+        return
+
+    console.print(f"[bold]Imported[/bold] ← {root}")
+    console.print(f"  L1 experiences: {exp.exp_inserted} new, "
+                  f"{exp.exp_updated} newly calibrated, {exp.exp_unchanged} already present")
+    if ovr.roles_only_baseline:
+        console.print(f"  L3 evolved roles gained: {', '.join(ovr.roles_only_baseline)}")
+    elif not ovr.written:
+        console.print("  L3 evolved roles: already up to date")
+    for conflict in ovr.conflicts:
+        console.print(f"  [yellow]conflict[/yellow] {conflict}: not mergeable, "
+                      f"kept local — review by hand")
+    if backup:
+        console.print(f"[dim]Local overrides backed up to {backup}[/dim]")
+
+
 def main():
     # Surface library warnings (e.g. the relative --data-dir deprecation in
     # data_dir.resolve_data_dir) on stderr so CLI users see them.

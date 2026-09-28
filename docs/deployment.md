@@ -230,7 +230,23 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\restore-migration.ps
 
 `restore-migration.ps1` 的合并策略是**不覆盖用户的东西**：`~/.forge-council` 已有数据时
 停下不覆盖（要覆盖得显式 `-Force`，且会先备份）；本地文件与载荷不同时保留本地、
-载荷版本落成 `<名字>.incoming`。所以它在同一台机器上重跑也安全。
+载荷版本落成 `<名字>.incoming`。所以它在同一台机器上重跑也安全。脚本最后还会执行
+`forge-council growth-import`，把仓库的成长基线并进本机（见下）。
+
+### 成长层通道：`growth/`（`git pull` 即升级）
+
+`migration/` 走的是**一台机器**的状态快照。成长层另有一条文本基线：仓库 `growth/` 下的
+`role_overrides.yaml` + `experiences.jsonl`，由 `forge-council growth-export` 发布、
+`growth-import` 吸收，两边都是**并集**（不会删本地东西、不会覆盖本地进化）。
+
+```bash
+forge-council growth-status     # pull would add / push would add
+forge-council growth-import     # 吸收仓库基线（新机器、git pull 之后）
+forge-council growth-export     # 发布本机进化（然后 git add growth && git commit）
+```
+
+所以新机器拿到的是**所有发布过的机器的累积**，而不是出厂视角。机制、合并规则与前提
+（writer 必须保持"只追加"）见 `docs/growth-baseline.md`。
 
 ### 离线/带外通道（保留）
 
