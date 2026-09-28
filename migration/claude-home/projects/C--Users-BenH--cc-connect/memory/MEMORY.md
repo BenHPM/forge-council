@@ -1,3 +1,4 @@
+- [cc-switch走系统代理与failover链](ccswitch-system-proxy-failover.md) - cc-switch上游转发读WinINET系统代理（curl直连测试会假通）；provider"有余量却连不上"先看cc-switch日志再看Clash sidecar日志（含进程名/规则/节点/dial错误）；2026-09-27 NCloud节点挂=境外全断
 - [msys64 裸cmd弹窗根因](msys64-cmd-openwith-popup.md) - Claude 会话都用 msys64 bash，PowerShell 里裸写 cmd 解析到无扩展名脚本弹 OpenWith 框，必须写 cmd.exe；启动方式再查脚本内容，横向对比同类任务的 Action/Trigger，弹窗根因90%是进程启动方式
 - [讯飞空响应修复](cc-connect-empty-response-fix.md) — MaaS超token返回HTTP200空响应的根因与auto-reset修复
 - [会话恢复问题](cc-connect-session-recovery-issue.md) — #1498/#1499 开发者已确认bug，queue.mode=interrupt已配置

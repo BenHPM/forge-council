@@ -14,4 +14,7 @@
 - [门禁误报修复](noteforge-gate-fp-fix-2026-08-10.md) - 7h访谈实测：R3反转逻辑缺陷+R9引用被打分+R11/R12碎片+gate fatal过严 → 修后 0.98 通过
 - [飞书 dry-run 预览失真修复](feishu-dryrun-readonly-2026-08-10.md) - dry-run 全 mock 的预览不可信 → readonly 模式（GET 真实+写 mock），预览 4 新增==真实同步 4 篇
 - [私有仓库配置同步](noteforge-private-repo-config-sync.md) - 仓库转 private：.env 与配置随仓库同步，clone 即用；转 public 前须轮换密钥
+- [装配契约 bootstrap](noteforge-bootstrap.md) - 新机器 AI 驱动装配：清单+引擎，Phase 0-4 完成；解释器策略 3.10–3.12（方案 A）；冷启动禁 import infra barrel；探活连接要 RST 关闭；本地 clone 即可演练冷启动
+- [机器接口文件必须纯 ASCII](machine-interface-files-must-be-ascii.md) - requirements*.txt / *.bat 里放中文会让 pip（按本地代码页解码）和 cmd.exe 在解析阶段就炸，只有新机器才踩到
+- [人工环节的取舍](human-handoff-preferences.md) - 需要人配合的第三方软件只记"提示+验证"，不追下载地址；能二选一就二选一
 

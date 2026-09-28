@@ -36,7 +36,7 @@
 - [工具链评估 Idiom-V6 实证](toolchain-evaluation-idiom-v6.md) - 09-07 v3 定稿；三大归因裁决；门禁强度已裁定为"阶段感知"（终局 FAIL/渐进 ADVISORY，判据仍单一源自 check-engine）+ SPEC-RULE-STALE 补齐生成器触发缺口；09-18 对比度复核轮收口（*_on_tint，colorPairs 10 对全过）；09-18 设备轮：接龙页间距 0→16vp、AVD 起不来是主机内存压力；09-18 晚复测：接龙波浪峰值 53%→99.9% 容器宽已修（14 行一轮），但分享卡 `.height()` 修法**被证伪一半**——离屏画布高 = min(声明, 窗口高)，长链仍截断（BACKLOG F1）；09-18 深夜第二轮三条观感缺陷全修（波浪步长 17.3%→0.4% 行程 / 左右对称 4vp→0 / 四角黑边→方角）+ F1 收口为"画得下多少画多少 + 尾注"
 - [Idiom-V5 封存](idiom-v5-archived.md) - 用户裁定 V5 不迭代（存档案例）；不再排查/修复/推技能，push.js --scan 的 V5 分叉是噪声不是待决项
 - [MSYS2 cmd 截胡](msys2-cmd-shadowing.md) - 〔指针〕规则正文在框架 skills/hvigor-build/skill.md；本机 C:/msys64/usr/bin 居 PATH 首位，裸 cmd 命中 shim，一律写 cmd.exe
-- [MSYS timeout 丢环境变量](msys2-timeout-env-strip.md) - 〔指针〕规则正文在框架 skills/hvigor-build/skill.md 陷阱#6；`timeout <秒> <命令>` 给子进程的环境是清过的（LOCALAPPDATA→undefined），曾把模拟器"起不来"误判成设备故障
+- [MSYS timeout 丢环境变量](msys2-timeout-env-strip.md) - 〔指针〕规则正文在框架 skills/hvigor-build/skill.md 陷阱#6（同族 #10：`npm run` 也剥 TEMP/TMP，PS1 的 Join-Path 拿 null）；`timeout <秒> <命令>` 给子进程的环境是清过的（LOCALAPPDATA→undefined），曾把模拟器"起不来"误判成设备故障
 - [Idiom-V6 启动前状态](idiom-v6-preinit-status.md) - （已归档级）用户 4 项审查已过、init 已完成；框架修复 a4d5a36+eedae86 均来自真实运行
 - [工具链评估进度](toolchain-evaluation-p0-progress.md) - P0+P1 收官；实弹 #0-#10 全修（最新 aa63ecb：设备主题守卫=爬图强制浅色）；用户裁定深色=正式产品主题态；剩 P2/P3/P4
 - [MSYS2 >> 覆写陷阱](msys2-append-redirect-corruption.md) - 〔指针〕正文在框架 skills/hvigor-build/skill.md；状态文件禁用 shell 追加（曾偏移 0 字节覆写毁文件头），一律 node appendFileSync/Write
@@ -75,4 +75,7 @@
 - [形态增量表机制 + 多端导航裁定](form-increment-table-mechanism.md) - 用户 2026-09-21 裁定：只 2in1 切侧栏 / 平板恒底栏 / 门槛保持 xl（不跟官方 lg）；手机基线+差异项，判据 FORM-004（只判有无该行），对账 scan-form-coverage
 - [手机版基线冻结机制](phone-baseline-freeze-mechanism.md) - 用户 2026-09-21 裁定「先人工确认手机版」要升级成机制：--freeze 落锁（观测≠判据）之后每轮自动比对「手机版不该变」；实弹两修（版本号取到占位值 / 截图仪器故障被判成漂移）
 - [git 静默无视 skip-worktree 文件](git-ignores-skip-worktree-files.md) - 〔指针〕正文在框架 skills/hvigor-build/skill.md 陷阱 #9；`git grep`/`status`/`diff` 在索引态工作 ⇒ 「没扫到」≠「文件里没有」，发布前扫密文必须 `… HEAD -- .`
-- [本机硬件画像与官方要求对照](host-machine-surface-pro8-constraints.md) - Surface Pro 8 / i5-1135G7（U 系列，官方明写不推荐）/ 15.82GB（低于模拟器 16GB 下限）⇒ 「一次只能开一台 AVD」的根因；22H2 已停更 712 天；换机已裁定 MateBook X Pro 2024 + 自装 Win11 专业版 25H2 官方原版（否掉 LTSC 与一切精简版）
+- [本机硬件画像与官方要求对照](host-machine-surface-pro8-constraints.md) - Surface Pro 8 / i5-1135G7（U 系列，官方明写不推荐）/ 15.82GB vs 模拟器 16GB **文档下限**（差 0.18 ⇒ 出官方支持范围，但**能跑**——本机实跑过，只是可用内存只够一台；16GB 是"支持范围"不是运行时锁）；22H2 已停更 712 天；换机已裁定 MateBook X Pro 2024 + 自装 Win11 专业版 25H2 官方原版（否掉 LTSC 与一切精简版）
+- [小改进不问、直接做](do-small-improvements-without-asking.md) - 用户 2026-09-25 裁定：口径澄清/文案/守卫测试这类低风险可逆的小补充**直接做完再汇报**，别做成"要不要我做"；且要固化进工程（want 文案 + 守卫测试 + skill 闸门）
+- [V6 循环死因与换模型复盘](idiom-v6-loop-death-cause-and-model-retro.md) - 09-25 取证：死在 `blocked-verification-limit`（polish 15/15 轮 ground-truth-fail）不是限流；flash 瓶颈已定为「上下文溢出非推理不足」（n=1）；换弱模型三处单点；09-26 订正：provider 槽映射 21 个里 11 抹平/10 真分槽，路由契约已入仓；**09-26 二次取证**：真上下文 9.1~15.6 万 token/请求（7.9 万只是新 input）、flash 早已承担全程（死亡窗口 100% 是 flash、强模型只出现 1 次）、限流限在强模型配额（429 正文点名 z-ai/glm-5.3）⇒ 降本杠杆是上下文与 judge 解耦，**不是换模型**（裁决文档 docs/reviews/flash-capability-verdict-2026-09-26.md）
+- [新机部署：AI 主导（2026-09-24 裁定）](new-machine-deployment-ai-led-2026-09.md) - 项目按可部署产品看待，人工只做 AI 做不到的 6 件；模拟器 4 台为最优（9 台冗余）；拷贝/迁移类旧文档已清、以本次为基准；09-25 补：仓库外资产（vision 后端）原先没人查 ⇒ 新机可"全绿但视觉门禁起不来"；入口 node tools/bootstrap/index.js plan|accept

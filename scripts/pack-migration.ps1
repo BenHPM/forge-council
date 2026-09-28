@@ -26,6 +26,11 @@ $councilSkills = @(
 # later does not remove it, so this class of file must be excluded at pack time.
 $secretFiles = @(".env", ".env.local", ".env.production", ".env.development", ".env.test")
 
+# SQLite sidecars are transient: -wal holds uncommitted pages and -shm is a
+# shared-memory index, both rebuilt on the next open. Shipping a stale pair can
+# only confuse a restore, and they churn on every read, so they are excluded.
+$transientDbFiles = @("*.db-shm", "*.db-wal", "*.db-journal")
+
 function Copy-Tree {
     param([string]$Source, [string]$Target, [string[]]$ExcludeFiles)
     New-Item -ItemType Directory -Path $Target -Force | Out-Null
@@ -41,8 +46,21 @@ if (-not (Test-Path $dataRoot)) {
     throw "Not found: $dataRoot - nothing to migrate. Is this really the machine holding the data?"
 }
 
+# robocopy /E merges and never removes, so packing over an existing payload
+# silently keeps every file a previous run put there - including data that has
+# since been cleaned up at the source. Purge the two payload subtrees first so
+# the payload mirrors the source rather than accumulating history. MANIFEST.txt
+# and README.md sit at the payload root and are untouched.
+foreach ($sub in @("forge-council", "claude-home")) {
+    $p = Join-Path $Destination $sub
+    if (Test-Path $p) {
+        Write-Host "Purging stale payload: $sub"
+        Remove-Item -Path $p -Recurse -Force
+    }
+}
+
 Write-Host "Packing ForgeCouncil data..."
-Copy-Tree -Source $dataRoot -Target (Join-Path $Destination "forge-council")
+Copy-Tree -Source $dataRoot -Target (Join-Path $Destination "forge-council") -ExcludeFiles $transientDbFiles
 
 foreach ($f in @("growth\experiences.db", "growth\role_overrides.yaml")) {
     $p = Join-Path $Destination "forge-council\$f"
@@ -90,7 +108,7 @@ if (-not (Test-Path $ClaudeHome)) {
     $packed = Join-Path $Destination "claude-home"
     New-Item -ItemType Directory -Path $packed -Force | Out-Null
 
-    foreach ($f in @("CLAUDE.md", "play-sound.ps1")) {
+    foreach ($f in @("CLAUDE.md", "play-sound.ps1", "settings.json")) {
         $src = Join-Path $ClaudeHome $f
         if (Test-Path $src) {
             Copy-Item $src -Destination $packed -Force
@@ -148,6 +166,14 @@ $patterns = @(
 Get-ChildItem -Path $Destination -Recurse -File -Force |
     Where-Object { $secretFiles -contains $_.Name } | ForEach-Object {
         Write-Host ("  removed from payload: {0}" -f $_.FullName)
+        Remove-Item $_.FullName -Force
+    }
+
+# Same for SQLite sidecars: an open read-only connection recreates them at the
+# source, so filtering the copy is not enough on its own.
+Get-ChildItem -Path $Destination -Recurse -File -Force |
+    Where-Object { $n = $_.Name; $transientDbFiles | Where-Object { $n -like $_ } } | ForEach-Object {
+        Write-Host ("  removed from payload (transient): {0}" -f $_.Name)
         Remove-Item $_.FullName -Force
     }
 

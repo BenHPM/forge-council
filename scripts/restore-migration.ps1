@@ -1,0 +1,298 @@
+<#
+Restores the migration payload (migration/) into the current user's profile.
+
+Run this on the NEW machine, from the repo root. Idempotent: safe to re-run.
+
+What it does
+  1. Verifies the payload against migration/MANIFEST.txt (SHA256 of the two
+     growth files) BEFORE copying anything.
+  2. Restores ~/.forge-council  (review history + L1/L2/L3 growth data).
+  3. Restores the non-repo parts of ~/.claude (CLAUDE.md, play-sound.ps1, mp3
+     hooks, skills/, projects/*/memory/, settings.json).
+
+Merge policy - never silently destroys local work
+  - ~/.forge-council: restored only when absent/empty. If it already holds data
+    the script stops and reports; pass -Force to overwrite (target is backed up
+    to <target>.bak-<timestamp> first).
+  - ~/.claude files: copied when absent. When a local file differs, the payload
+    version lands next to it as <name>.incoming instead of overwriting.
+  - ~/.claude/skills/<name>: a local REAL directory is never replaced; the
+    payload copy is skipped and reported.
+
+Keep this file pure ASCII - Windows PowerShell 5.1 reads .ps1 as the system
+ANSI codepage and non-ASCII breaks string literals at parse time.
+#>
+[CmdletBinding()]
+param(
+    [string]$RepoRoot,
+    [string]$ClaudeHome,
+    [string]$DataHome,
+    [switch]$Force,
+    [switch]$SkipHashCheck
+)
+
+$ErrorActionPreference = "Stop"
+
+if (-not $RepoRoot) { $RepoRoot = Split-Path -Parent $PSScriptRoot }
+if (-not $ClaudeHome) { $ClaudeHome = Join-Path $env:USERPROFILE ".claude" }
+if (-not $DataHome) { $DataHome = Join-Path $env:USERPROFILE ".forge-council" }
+
+$Payload = Join-Path $RepoRoot "migration"
+$PayloadData = Join-Path $Payload "forge-council"
+$PayloadClaude = Join-Path $Payload "claude-home"
+
+# The seven council skills come from the repo through link-skills.ps1, not from
+# the payload; if they show up here they are stale copies and must not be used.
+$councilSkills = @(
+    "council", "DebateCouncil", "DeveloperCouncil", "HiringCouncil",
+    "KnowledgeCouncil", "ProductCouncil", "ResearchCouncil"
+)
+
+$script:Problems = 0
+function Report { param([string]$Message) Write-Host $Message }
+function Warn   { param([string]$Message) $script:Problems++; Write-Warning $Message }
+
+function ConvertTo-HashtableDeep {
+    param($Object)
+    if ($null -eq $Object) { return $null }
+    if ($Object -is [System.Management.Automation.PSCustomObject]) {
+        $ht = [ordered]@{}
+        foreach ($p in $Object.PSObject.Properties) { $ht[$p.Name] = ConvertTo-HashtableDeep $p.Value }
+        return $ht
+    }
+    if (($Object -is [System.Collections.IEnumerable]) -and ($Object -isnot [string])) {
+        $list = New-Object System.Collections.ArrayList
+        foreach ($item in $Object) { [void]$list.Add((ConvertTo-HashtableDeep $item)) }
+        return , $list
+    }
+    return $Object
+}
+
+function Merge-Missing {
+    param($Local, $Payload, [string]$Prefix, $Added)
+    foreach ($k in $Payload.Keys) {
+        $path = if ($Prefix) { "$Prefix.$k" } else { $k }
+        if (-not $Local.Contains($k)) {
+            $Local[$k] = $Payload[$k]
+            [void]$Added.Add($path)
+        } elseif (($Local[$k] -is [System.Collections.IDictionary]) -and
+                  ($Payload[$k] -is [System.Collections.IDictionary])) {
+            Merge-Missing -Local $Local[$k] -Payload $Payload[$k] -Prefix $path -Added $Added
+        }
+    }
+}
+
+# settings.json is rewritten by cc-switch on every provider switch, so it is
+# never copied over a local file: only keys the local file is missing get added.
+# Profile paths are retargeted when the new machine's user name differs. A
+# missing local file is the common case (fresh machine) and goes through the
+# same path so the retargeting always runs.
+function Merge-Settings {
+    param([string]$PayloadFile, [string]$TargetFile, [string]$SourceProfile)
+
+    $payloadText = [System.IO.File]::ReadAllText($PayloadFile)
+    $payload = ConvertTo-HashtableDeep ($payloadText | ConvertFrom-Json)
+
+    $existed = Test-Path $TargetFile
+    $local = $null
+    if ($existed) {
+        $local = ConvertTo-HashtableDeep ([System.IO.File]::ReadAllText($TargetFile) | ConvertFrom-Json)
+    } else {
+        $local = [ordered]@{}
+    }
+
+    if ($SourceProfile -and ($SourceProfile -ne $env:USERPROFILE)) {
+        $oldEsc = $SourceProfile.Replace('\', '\\')
+        $newEsc = $env:USERPROFILE.Replace('\', '\\')
+        $payloadText = $payloadText.Replace($oldEsc, $newEsc)
+        $payload = ConvertTo-HashtableDeep ($payloadText | ConvertFrom-Json)
+        Report ("  settings.json: retargeted {0} -> {1}" -f $SourceProfile, $env:USERPROFILE)
+    }
+
+    $added = New-Object System.Collections.Generic.List[string]
+    Merge-Missing -Local $local -Payload $payload -Prefix "" -Added $added
+
+    if ($existed -and $added.Count -eq 0) {
+        Report "  ok       settings.json (local file already has every key)"
+        return
+    }
+
+    if ($existed) {
+        $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
+        Copy-Item $TargetFile -Destination "$TargetFile.bak-$stamp" -Force
+        Report ("  merged   settings.json (backup: settings.json.bak-{0})" -f $stamp)
+    } else {
+        Report "  created  settings.json"
+    }
+
+    $json = $local | ConvertTo-Json -Depth 20
+    [System.IO.File]::WriteAllText($TargetFile, $json, (New-Object System.Text.UTF8Encoding($false)))
+    Report ("           added: {0}" -f ($added -join ", "))
+    Report "           cc-switch rewrites the ANTHROPIC_* keys on its next provider switch"
+}
+
+if (-not (Test-Path $Payload)) {
+    throw "Payload not found: $Payload - was the repo cloned with migration/ present?"
+}
+
+# ---- 1. Payload integrity ----------------------------------------------------
+$manifestPath = Join-Path $Payload "MANIFEST.txt"
+$sourceProfile = $null
+if (Test-Path $manifestPath) {
+    $manifest = Get-Content -Path $manifestPath -Encoding UTF8
+    foreach ($line in $manifest) {
+        if ($line -match '^Source:\s+(\S.*)$') { $sourceProfile = $Matches[1].Trim() }
+    }
+}
+
+if (-not $SkipHashCheck -and (Test-Path $manifestPath)) {
+    Report "Verifying payload against MANIFEST.txt..."
+    $inHashes = $false
+    $checked = 0
+    foreach ($line in $manifest) {
+        if ($line -match 'Critical file hashes') { $inHashes = $true; continue }
+        if (-not $inHashes) { continue }
+        if ($line -match '^\s+(\S+)\s+([0-9A-Fa-f]{64})\s*$') {
+            $rel = $Matches[1].Replace('\', [IO.Path]::DirectorySeparatorChar)
+            $want = $Matches[2].ToUpper()
+            $file = Join-Path $PayloadData $rel
+            if (-not (Test-Path $file)) { Warn "  MISSING in payload: $rel"; continue }
+            $got = (Get-FileHash -Path $file -Algorithm SHA256).Hash
+            if ($got -ne $want) {
+                Warn "  HASH MISMATCH: $rel`n    expected $want`n    actual   $got"
+            } else {
+                Report ("  ok  {0}" -f $rel)
+                $checked++
+            }
+        }
+    }
+    if ($checked -eq 0 -and $script:Problems -eq 0) {
+        Warn "  no hashes parsed from MANIFEST.txt - payload may be malformed"
+    }
+} else {
+    Report "Skipping hash check."
+}
+
+# ---- 2. ForgeCouncil data ----------------------------------------------------
+Report ""
+Report "=== ~/.forge-council ==="
+$targetHasData = (Test-Path $DataHome) -and
+                 ((Get-ChildItem -Path $DataHome -Recurse -File -Force -ErrorAction SilentlyContinue |
+                   Measure-Object).Count -gt 0)
+
+if ($targetHasData -and -not $Force) {
+    $n = (Get-ChildItem -Path $DataHome -Recurse -File -Force | Measure-Object).Count
+    Warn ("  {0} already holds {1} file(s) - NOT overwriting.`n" +
+          "  Review it, then re-run with -Force if the payload should win." -f $DataHome, $n)
+} else {
+    if ($targetHasData) {
+        $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
+        $backup = "$DataHome.bak-$stamp"
+        Report "  backing up existing data -> $backup"
+        robocopy $DataHome $backup /E /COPY:DAT /R:1 /W:1 /NFL /NDL /NP | Out-Null
+        if ($LASTEXITCODE -ge 8) { throw "backup failed (exit $LASTEXITCODE)" }
+    }
+    robocopy $PayloadData $DataHome /E /COPY:DAT /R:2 /W:1 /NFL /NDL /NP | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "restore failed (exit $LASTEXITCODE): $PayloadData" }
+    $restored = (Get-ChildItem -Path $DataHome -Recurse -File -Force | Measure-Object).Count
+    Report ("  restored {0} file(s)" -f $restored)
+
+    $growth = Join-Path $DataHome "growth"
+    foreach ($f in @("experiences.db", "role_overrides.yaml")) {
+        $p = Join-Path $growth $f
+        if (Test-Path $p) {
+            Report ("  ok  growth\{0} ({1:N0} bytes)" -f $f, (Get-Item $p).Length)
+        } else {
+            Warn ("  MISSING after restore: growth\{0} - the growth loop has no input" -f $f)
+        }
+    }
+}
+
+# ---- 3. Claude home ----------------------------------------------------------
+Report ""
+Report "=== ~/.claude ==="
+if (-not (Test-Path $PayloadClaude)) {
+    Warn "  payload has no claude-home/ - skipping"
+} else {
+    New-Item -ItemType Directory -Path $ClaudeHome -Force | Out-Null
+
+    # 3a. top-level files
+    Get-ChildItem -Path $PayloadClaude -File -Force | ForEach-Object {
+        $dest = Join-Path $ClaudeHome $_.Name
+
+        # settings.json always goes through the merge path, even when absent
+        # locally, so the profile paths get retargeted on a differently-named user.
+        if ($_.Name -eq "settings.json") {
+            Merge-Settings -PayloadFile $_.FullName -TargetFile $dest -SourceProfile $sourceProfile
+            return
+        }
+
+        if (-not (Test-Path $dest)) {
+            Copy-Item $_.FullName -Destination $dest -Force
+            Report ("  copied   {0}" -f $_.Name)
+            return
+        }
+        $same = (Get-FileHash $_.FullName -Algorithm SHA256).Hash -eq
+                (Get-FileHash $dest -Algorithm SHA256).Hash
+        if ($same) {
+            Report ("  ok       {0} (identical)" -f $_.Name)
+        } else {
+            Copy-Item $_.FullName -Destination "$dest.incoming" -Force
+            Report ("  CONFLICT {0} differs -> wrote {0}.incoming, kept local" -f $_.Name)
+        }
+    }
+
+    # 3b. skills - never clobber a local real directory
+    $ps = Join-Path $PayloadClaude "skills"
+    if (Test-Path $ps) {
+        $copied = 0; $skipped = 0
+        Get-ChildItem -Path $ps -Directory | Sort-Object Name | ForEach-Object {
+            if ($councilSkills -contains $_.Name) {
+                Warn ("  skills\{0} is in the payload but must come from the repo - skipped" -f $_.Name)
+                return
+            }
+            $dest = Join-Path (Join-Path $ClaudeHome "skills") $_.Name
+            if (Test-Path $dest) {
+                $skipped++
+                Report ("  kept     skills\{0} (local copy exists)" -f $_.Name)
+            } else {
+                robocopy $_.FullName $dest /E /COPY:DAT /R:1 /W:1 /NFL /NDL /NP | Out-Null
+                if ($LASTEXITCODE -ge 8) { throw "skill copy failed: $($_.Name)" }
+                $copied++
+            }
+        }
+        Report ("  skills: {0} copied, {1} kept local" -f $copied, $skipped)
+    }
+
+    # 3c. persistent memory
+    $pp = Join-Path $PayloadClaude "projects"
+    if (Test-Path $pp) {
+        $memCopied = 0; $memConflict = 0
+        Get-ChildItem -Path $pp -Directory | ForEach-Object {
+            $src = Join-Path $_.FullName "memory"
+            if (-not (Test-Path $src)) { return }
+            $dest = Join-Path (Join-Path (Join-Path $ClaudeHome "projects") $_.Name) "memory"
+            New-Item -ItemType Directory -Path $dest -Force | Out-Null
+            Get-ChildItem -Path $src -File -Force | ForEach-Object {
+                $d = Join-Path $dest $_.Name
+                if (-not (Test-Path $d)) {
+                    Copy-Item $_.FullName -Destination $d -Force
+                    $memCopied++
+                } elseif ((Get-FileHash $_.FullName -Algorithm SHA256).Hash -ne
+                          (Get-FileHash $d -Algorithm SHA256).Hash) {
+                    Copy-Item $_.FullName -Destination "$d.incoming" -Force
+                    $memConflict++
+                }
+            }
+        }
+        Report ("  memory: {0} file(s) copied, {1} conflict(s) written as .incoming" -f $memCopied, $memConflict)
+    }
+}
+
+# ---- 4. Summary --------------------------------------------------------------
+Report ""
+if ($script:Problems -gt 0) {
+    Write-Warning ("Restore finished with {0} warning(s) - read them before continuing." -f $script:Problems)
+} else {
+    Report "Restore finished cleanly."
+}

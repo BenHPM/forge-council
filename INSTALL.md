@@ -1,95 +1,208 @@
-# forge-council
+# forge-council 部署
 
-> 由各类专家代理组成的委员会 — 涵盖开发、辩论、产品、知识、招聘等领域。进行 3 轮辩论，并在每轮结束后向用户汇报。
+> 本文件遵循 [install.md](https://github.com/mintlify/install.md) 标准 —— **写给 AI 代理执行**。
+> 人类读者请看 [README.md](README.md)；环境快照、已知坑与迁移清单见 [docs/deployment.md](docs/deployment.md)。
 
-*本文件遵循 [install.md](https://github.com/mintlify/install.md) 标准 — 为 AI 代理提供结构化安装指令。人类读者请参阅 [README.md](README.md) 获取常规文档。*
+你正在一台**新机器**上部署 ForgeCouncil。请按阶段顺序执行，**每个阶段收尾确认后再进入下一阶段**。
+阶段 A 里有你做不到的事（需要人的账号、密钥或提权）—— 到了那里就停下来，把清单交给用户，等回复。
 
-我希望你为我安装 forge-council。请自主执行以下所有步骤。
+---
 
-## 目标
+## 1. 目标与完成标准
 
-通过 Makefile 将 forge-council 代理、委员会技能和规则部署到所有 AI 提供商。
+把引擎、技能、评审数据、成长数据、模型链路全部就位，使命令行 `forge-council` 与会话内 `/council` 都可用。
 
-## 完成标准
-
-- `make validate` 通过
-- `ls ~/.claude/agents/SoftwareDeveloper.md` 确认代理已部署
-- `ls ~/.claude/skills/DebateCouncil/SKILL.md` 确认技能已部署
-- `ls ~/.claude/rules/AgentTeams.md` 确认规则已部署
-- `git config core.hooksPath` 返回 `.githooks`
-
-## 前置条件
-
-- 受支持的 AI 提供商 CLI：Claude Code、Codex、Gemini CLI 或 OpenCode
-- forge-cli（从源代码 `cargo install`，参见下面的步骤）
-- 可选：`CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1` 写入 `~/.claude/settings.json` 以启用并行委员会执行
-
-## 待办事项
-
-- [ ] 安装 forge-cli
-- [ ] 克隆仓库
-- [ ] 运行 `make install` 进行部署
-- [ ] 验证代理、技能和规则的部署情况
-- [ ] 验证 git hooks 是否已激活
-
-## 步骤
-
-### 克隆仓库
+全部完成时，下列命令全绿：
 
 ```sh
-git clone https://github.com/BenHPM/forge-council.git
-cd forge-council
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify-deployment.ps1
 ```
 
-如果已经克隆过，请拉取最新代码：
+完成标准：
+
+- [ ] `scripts/verify-deployment.ps1` 无 FAIL
+- [ ] `forge-council history` 能看到 6 个项目的会话（不是空的）
+- [ ] `~/.forge-council/growth/` 下 `experiences.db` 与 `role_overrides.yaml` 都在
+- [ ] 会话内 `/council` 冒烟一次成功
+
+---
+
+## 2. 阶段 A — 人工授权（停下来问人）
+
+这三件事**你必须先问用户**，不要自己想办法绕过。做完 A 才能进阶段 B。
+
+| # | 事项 | 为什么不能由你完成 | 你要做什么 |
+|---|------|------------------|-----------|
+| **A1** | Claude Code 已装好并能连上模型 | 你就是它。你跑不起来，后面所有步骤都没人执行 | 若用户正在 Claude Code 会话里读这段，A1 已完成，直接过 |
+| **A2** | cc-switch 的 provider 密钥 | `~/.cc-switch/cc-switch.db` 有 40+ MB，内含 20 多个 provider 的 token。**这类文件永远不能进 git** | 让用户二选一：① 从旧机**整体复制** `~/.cc-switch` 目录过来；② 在新机装好 cc-switch 后手工录入 provider。复制完必须确认 cc-switch 设置里 `enableLocalProxy` 为开 |
+| **A3** | 任何需要 UAC 提权的安装 | 提权对话框只有人能点 | 优先装到用户目录（不需要提权）。确实需要提权时，把命令原样给用户，让他执行 |
+
+A2 的判据（你可以自己查）：
 
 ```sh
-git pull
+ls ~/.cc-switch/cc-switch.db          # 存在且体积几十 MB = 密钥已就位
 ```
 
-### 检查前置条件
+---
+
+## 3. 阶段 B — 自动执行
+
+以下步骤**全部由你完成**，不需要再问用户。每步都是幂等的，失败可以重跑。
+
+### B1. 确认仓库位置
 
 ```sh
-make validate
+git -C <repo> status
 ```
 
-如果 `forge` 显示 MISSING，说明需要 forge-cli（上游 [N4M3Z/forge-cli](https://github.com/N4M3Z/forge-cli)，Rust）。
-**它没有发布到 crates.io**，所以 `cargo install --locked forge-cli` 不成立；从
-[releases](https://github.com/N4M3Z/forge-cli/releases) 下载预编译包（`forge-cli-windows-x86_64.zip`
-等）或从源码 `cargo build --release`。
+仓库可以在**任意路径**（`scripts/*.ps1` 都用自身位置推导仓库根，不硬编码盘符）。
+但 `~/.claude/agents` 与 7 个技能是**绝对路径 junction**，换路径后必须重跑 B4 重建。
 
-**本机没有安装它，也不需要**：技能与智能体靠 Windows 目录 Junction 挂载，
-见 [docs/deployment.md](docs/deployment.md) 第 4.1 节。只有要部署到
-Codex/Gemini/OpenCode 时才需要 forge CLI。
+### B2. Python 3.10+
 
 ```sh
-# 下载 release 后把 forge(.exe) 放进 PATH：
-#   https://github.com/N4M3Z/forge-cli/releases
-# 或从源码构建：
-# git clone https://github.com/N4M3Z/forge-cli.git
-# cd forge-cli && cargo build --release
+python --version
 ```
 
-### 安装
+低于 3.10 或没有 `python` 时，**你可以自行安装**：
 
 ```sh
-make install
+winget install -e --id Python.Python.3.13
 ```
 
-### 验证部署
+装完需要新开 shell 才会进 PATH。
+
+> ⚠️ 坑：Windows 应用商店的 `python3.exe` 别名是个存根，在非交互 shell 里**不输出任何内容、直接非零退出**。
+> 一律用 `python`，不要用 `python3`。若某脚本报"找不到 python3"，先 `command -v python3` 看是不是命中了
+> `WindowsApps\python3` 存根。
+
+### B3. 安装引擎
 
 ```sh
-ls ~/.claude/agents/SoftwareDeveloper.md
-ls ~/.claude/skills/DebateCouncil/SKILL.md
-ls ~/.claude/rules/AgentTeams.md
+pip install -e .
+pip show forge-council          # Editable project location 应指向本仓库
+forge-council --help
 ```
 
-### 验证 git hooks
+没有用 venv 是刻意的：这个引擎要能被任意目录下的项目直接调用。
+若用户想用 venv，需保证激活后 `forge-council` 仍在 PATH 中。
+
+### B4. 挂载技能与智能体
 
 ```sh
-git config core.hooksPath
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\link-skills.ps1
 ```
 
-应返回 `.githooks`。
+建立 8 个 Windows **目录 Junction**（`agents` + 7 个 council 技能），指向本仓库。
+Junction 既不需要管理员权限也不需要开发者模式，改仓库源码立即生效。
 
-立即执行：完成上述待办事项清单。
+> 目标位置若已是**真实目录**，脚本会整体中止且不做任何改动 —— 这是防止覆盖用户已有技能。
+> 遇到就报告用户，由他决定删哪个。
+>
+> ⚠️ 不要用 git-bash 的 `ln -sfn`（MSYS 建不了目录链接），也不要用 PowerShell 的
+> `New-Item -ItemType SymbolicLink`（无开发者模式会失败）。**只有 Junction 可用。**
+
+### B5. 恢复评审数据与成长数据
+
+```sh
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\restore-migration.ps1
+```
+
+这个脚本做四件事：
+
+1. 先按 `migration/MANIFEST.txt` 里的 SHA256 校验载荷完整性（**复制之前**校验，坏了就不动手）
+2. 恢复 `~/.forge-council`（会话层 + L1/L2/L3 成长层）
+3. 恢复 `~/.claude` 的非仓库部分（`CLAUDE.md`、提示音 hooks、`skills/`、`projects/*/memory/`）
+4. 合并 `settings.json`（只补本地缺的键，并把旧机的 `C:\Users\<旧用户名>` 改成新机的）
+
+**合并策略是不覆盖用户的东西**，读它的输出：
+
+- `~/.forge-council` 已有数据 → 脚本**停下不覆盖**并报告；确认该覆盖才加 `-Force`（会先备份）
+- 本地文件与载荷不同 → 载荷版本落成 `<名字>.incoming`，本地文件保留
+- `skills/<名字>` 本地已有真实目录 → 跳过并报告
+
+数据是**唯一不可再生**的部分（历史会话 + 模型看了历史后进化出的角色视角）。
+恢复后必须核对：
+
+```sh
+forge-council history
+```
+
+### B6. cc-switch 与模型链路
+
+ForgeCouncil **不持有任何 API 密钥**，它调用本机代理 `http://127.0.0.1:15721`（cc-switch），
+由 cc-switch 按当前选中的 provider 转发。
+
+```sh
+# 代理是否活着（1.5 秒超时）
+powershell -NoProfile -Command "Test-NetConnection 127.0.0.1 -Port 15721 -InformationLevel Quiet"
+```
+
+不通时按顺序排查：
+
+1. cc-switch **没装** → 停下来问用户（这是阶段 A2 的一部分）。**不要凭记忆猜下载地址**：
+   让用户给出官方发布页，或由用户自行下载安装。本机识别特征：产品名 `CC Switch`，
+   发布者 `ccswitch`，默认装在 `D:\Program Files (x86)\CC Switch\cc-switch.exe`
+2. cc-switch 装了但没跑 → 启动它（旧机设置为开机自启 + 最小化到托盘）
+3. 在跑但代理没开 → 设置里打开 `enableLocalProxy`
+
+链路真实可用性由 B8 的冒烟调用验证，不要只看端口通不通。
+
+### B7. git hooks（可选，默认不启用）
+
+```sh
+git config core.hooksPath .githooks
+```
+
+> ⚠️ **本机不建议启用**。见 B2 的 `python3` 存根坑：`.githooks` 里的 YAML 校验会因此
+> 每次提交都失败，且**不打印原因**。要启用就先关掉应用执行别名（Windows 设置 →
+> 应用 → 高级应用设置 → 应用执行别名 → 关闭 `python3.exe`）。
+> 不启用也能正常开发和提交。
+
+### B8. 自检
+
+```sh
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify-deployment.ps1 -WithTests
+```
+
+它会检查：仓库、Python、editable 安装、8 个 junction、`settings.json` 关键键、
+数据根与成长文件、**每个项目的会话数与载荷基线是否吻合**、代理端口、git hooks，并跑一遍 pytest。
+
+最后再做一次**真实模型调用**（这一步才会暴露 provider/密钥问题）：
+
+```sh
+forge-council discuss "连通性验证：一句话说明当前模型" -r SystemArchitect -n 1
+```
+
+---
+
+## 4. 出错了怎么办
+
+| 症状 | 根因 | 处置 |
+|------|------|------|
+| `forge-council` 命令找不到 | editable 安装没做，或 PATH 没有 Scripts | 重跑 `pip install -e .`；确认 pip 的 Scripts 目录在 PATH |
+| `forge-council history` 是空的 | 数据没恢复，或恢复到了别的用户名下 | 检查 `~/.forge-council/projects/` 是否有 6 个项目目录；重跑 B5 |
+| 历史里项目名带 `-<8位哈希>` 后缀 | `.project-marker` 的 `origin=` 指向了别的路径，引擎判定为另一个项目 | 载荷打包时已剥掉 `origin=`；若仍出现，删掉该 marker 里的 `origin=` 行再重跑 |
+| 模型调用全部失败 | cc-switch 没跑 / 代理没开 / provider 没选 | 回到 B6 |
+| 每次提交都被拒绝且无输出 | `python3` 存根让 hooks 误报 | 关掉应用执行别名，或 `git config --unset core.hooksPath` |
+| junction 建立失败 | 目标位置已是真实目录 | 脚本会中止；让用户决定删哪个，不要自己删 |
+
+---
+
+## 附录 A — 上游 forge-cli 路径（本机不用）
+
+本仓库属于 **forge 生态**（上游 [N4M3Z](https://github.com/N4M3Z)），`Makefile` 的
+`make install` 走的是上游 [N4M3Z/forge-cli](https://github.com/N4M3Z/forge-cli)（Rust）
+把内容部署到 Claude Code / Codex / Gemini / OpenCode 多条链路。
+
+**本机不走这条路**，原因：
+
+- `forge` CLI 未发布到 crates.io（`cargo install forge-cli` 不成立），且本机没装
+- `make` 本机也没有
+- 本机用 Junction 挂载（B4）替代，Python 引擎自足
+
+只有当用户明确要**部署到 Codex/Gemini/OpenCode** 时才需要 forge CLI：
+从它的 [releases](https://github.com/N4M3Z/forge-cli/releases) 取预编译包
+（如 `forge-cli-windows-x86_64.zip`），或源码 `cargo build --release`。
+
+`module.yaml` 是模块契约声明，保留即可，零运行时成本。

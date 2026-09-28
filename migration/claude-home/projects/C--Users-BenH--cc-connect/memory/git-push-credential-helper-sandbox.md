@@ -5,7 +5,7 @@ metadata:
   node_type: memory
   type: project
   originSessionId: 8e078fe7-5278-4220-8736-819b5dfd7419
-  modified: 2026-09-17T02:33:56.777Z
+  modified: 2026-09-26T14:58:49.422Z
 ---
 
 # git push 在 Bash 工具里要绕开 Git Credential Manager（2026-09-17 实证）
@@ -33,9 +33,37 @@ GIT_TERMINAL_PROMPT=0 git -c credential.helper='!f() { echo username=x-access-to
 
 前提 `gh auth status` 已登录（token 存 keyring）。这个 `-c` 只在本次命令生效，不落盘。
 
+## 另一种失败：TLS eof = 代理挂了，不是凭据（2026-09-26 实证）
+
+```
+fatal: unable to access 'https://github.com/BenHPM/cc-connect.git/':
+  TLS connect error: error:0A000126:SSL routines::unexpected eof while reading
+```
+
+判别法（一条命令分清真凶）：
+
+```bash
+curl -sS -o /dev/null -w 'proxy: %{http_code}\n' --max-time 12 -x http://127.0.0.1:7897 https://github.com
+curl -sS -o /dev/null -w 'direct: %{http_code}\n' --max-time 12 --noproxy '*' https://github.com
+```
+
+实测：代理 `000`（TLS eof）、直连 `200` —— 即 Clash Verge 进程在跑、7897 在监听，但**代理隧道到 GitHub 断了，直连反而通**。
+
+绕法（临时，不落盘）：`-c http.proxy=`（空值）覆盖 `.gitconfig` 里写死的 `http://127.0.0.1:7897`。
+
+```bash
+GIT_TERMINAL_PROMPT=0 git -c http.proxy= -c https.proxy= \
+  -c credential.helper='!f() { echo username=x-access-token; echo "password=$(gh auth token)"; }; f' \
+  push origin master
+```
+
+两个开关互相独立，**经常要叠加**：凭据关（沙箱里 GCM 拿不到）+ 代理关（节点挂）可以同时需要。
+
+> 治本还是换 Clash 节点/修订阅。迁移新机器时如果 Clash 订阅没搬过去，会同时踩这个坑。
+
 ## 备注
 
 - 同样的坑对 `git fetch` / `ls-remote` 也适用（只读操作有时能过，因为不需要凭据）
-- 本机 git 走 `http.proxy=http://127.0.0.1:7897`（Clash Verge）；代理海外出站挂掉时才是真 TLS 错误，两种情况要分开判断
+- **两个失败模式看报错行就能分**：`could not read Username` = 凭据；`unexpected eof while reading` = 代理/网络
 
 关联 [[cc-connect-secrets-history-purged]]

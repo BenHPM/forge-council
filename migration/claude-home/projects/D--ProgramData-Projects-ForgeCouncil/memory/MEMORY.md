@@ -18,3 +18,5 @@
 - [ForgeCouncil自我迭代2026-09](forgecouncil-growth-loop-2026-09.md) - L1标签分裂(documents/hos-ralph)+-t修复落地+calibration 400毒化47条(raise替代假unknown)+去thinking参数+截断标记+信号降噪；L2完成127/132、L3全收敛；396测试全绿
 - [ForgeCouncil数据清理2026-09](forgecouncil-data-cleanup-2026-09.md) - 374 pytest泄漏+调试残留+渲染测试全删+quant去重(20→11)；真实底册6项目28会话/83经验全calibrated/0孤儿；守则沉淀docs/data-hygiene.md并推送GitHub
 - [ForgeCouncil机器部署面2026-09](forgecouncil-machine-deployment-2026-09.md) - 仓库路径固定/技能靠Junction挂载/make+forge+cmd均不可用/PS5.1读ps1为GBK；cc-switch与~/.forge-council不可再生；迁移手册docs/deployment.md+两个脚本
+- [迁移载荷2026-09](forgecouncil-migration-payload-2026-09.md) - migration/已推私有仓库(3e42263)；forge-council的427个pytest泄漏会话+6个.md.tmp残留待清
+- [迁移密钥处理守则](migration-secret-handling-policy.md) - 扫描命中就打包期排除.env类文件，不放宽规则、不脱敏后提交

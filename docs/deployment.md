@@ -4,7 +4,8 @@
 所有路径、命令、provider 名称与旧机完全一致，新机器照做即可，不需要重新摸索。
 
 > 本文覆盖的是 **Python 引擎（`forge_council/`）+ 本机运行环境**。
-> 技能/智能体的分发格式说明见 [INSTALL.md](../INSTALL.md) / [README.md](../README.md)，
+> **新机器部署请先看 [INSTALL.md](../INSTALL.md)** —— 那是写给 AI 代理执行的运行手册，
+> 本文是它背后的环境快照与踩坑记录。技能/智能体的分发格式说明见 [README.md](../README.md)，
 > 模型调用约定见 [model-call-conventions.md](model-call-conventions.md)，
 > 数据审计与清理见 [data-hygiene.md](data-hygiene.md)。
 
@@ -22,12 +23,19 @@
 **最容易被漏掉、代价最大的是第 5 项**：那是跨项目积累的全部评审会话与 L1/L2/L3 成长数据，
 仓库里没有，丢了就是从头再来。
 
-仓库里附带两个迁移脚本（纯 ASCII PowerShell，幂等、可重复执行）：
+仓库里附带四个脚本（纯 ASCII PowerShell，幂等、可重复执行）：
 
 | 脚本 | 作用 | 详见 |
 |------|------|------|
 | `scripts/link-skills.ps1` | 把 agents + 7 个 council 技能挂到 `~/.claude`（Junction） | 第 4.1 节 |
-| `scripts/backup-data.ps1` | 备份 `~/.forge-council` + 持久记忆 | 第 5 节 |
+| `scripts/restore-migration.ps1` | **新机器**：校验并恢复 `migration/` 载荷（数据 + `~/.claude` 非仓库部分 + `settings.json` 合并） | 第 5 节 |
+| `scripts/verify-deployment.ps1` | **新机器**：一条命令跑完第 6 节的全部检查，带 PASS/FAIL 与退出码 | 第 6 节 |
+| `scripts/backup-data.ps1` | **旧机器**：备份 `~/.forge-council` + 持久记忆 | 第 5 节 |
+| `scripts/pack-migration.ps1` | **旧机器**：把上面两样打包进 `migration/` 走 git 过去 | 第 5 节 |
+
+> `pack-migration.ps1` 打包前会**清空** `migration/` 下的两个子目录。
+> 这不是洁癖：robocopy `/E` 只合并不删除，不清空的话，源端已经清理掉的污染数据
+> 会在下一次打包时"复活"进载荷（2026-09-28 实际发生过一次，427 个 pytest 泄漏会话被重新带回）。
 
 ## 1. 路径约定
 
@@ -38,8 +46,12 @@ D:\ProgramData\Projects\ForgeCouncil
 ```
 
 这不是随手放的位置——`~/.claude/skills/` 与 `~/.claude/agents` 是指向该目录的
-**绝对路径符号链接**（见第 4 节），换路径就要重建链接。新机器请保持同名同级目录；
-若盘符不同（如 `E:`），克隆后重建链接即可，命令在第 4 节。
+**绝对路径 Junction**（见第 4 节）。
+
+但**新机器不必保持同一路径**：`scripts/link-skills.ps1` 用脚本自身位置推导仓库根
+（`$PSScriptRoot`），所以仓库放哪都行，换路径只要**重跑一次该脚本**重建链接即可。
+真正硬编码路径的只有 `settings.json` 里的 hooks 与 `permissions.additionalDirectories`，
+`restore-migration.ps1` 会在恢复时把旧用户名替换成新机的。
 
 ## 2. Python 侧
 
@@ -200,22 +212,36 @@ C:\Users\<user>\.forge-council\
 ```
 
 这是**唯一不可再生**的部分：会话是历史事实，`role_overrides.yaml` 是模型看了历史数据后
-进化出的角色视角。仓库里没有副本。
+进化出的角色视角。
 
-新机器（**一条命令**，同时带上 `~/.claude/projects/*/memory/` 持久记忆）：
+### 走 git 的通道：`migration/`
+
+2026-09-24 起，这些数据**已经进仓库**（`migration/`，私有仓库专用，`.gitignore` 里
+用 `!migration/**` 显式放行）。所以新机器的主路径是 **clone 即得**，不再需要 U 盘：
 
 ```powershell
-# 备份（默认落到 %USERPROFILE%\forge-council-migration-<日期>）
+# 旧机器：打包（会先清空 migration/ 下的两个子目录，见第 0 节的说明）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\pack-migration.ps1
+git add migration && git commit -m "chore: refresh migration payload" && git push
+
+# 新机器：恢复（校验 SHA256 -> 复制 -> 合并 settings.json）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\restore-migration.ps1
+```
+
+`restore-migration.ps1` 的合并策略是**不覆盖用户的东西**：`~/.forge-council` 已有数据时
+停下不覆盖（要覆盖得显式 `-Force`，且会先备份）；本地文件与载荷不同时保留本地、
+载荷版本落成 `<名字>.incoming`。所以它在同一台机器上重跑也安全。
+
+### 离线/带外通道（保留）
+
+没有网络或不想走 git 时，`scripts/backup-data.ps1` 仍然可用：
+
+```powershell
+# 旧机器备份（默认落到 %USERPROFILE%\forge-council-migration-<日期>）
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\backup-data.ps1 -Destination E:\migration\forge-council
 
 # 新机器恢复
 robocopy "E:\migration\forge-council\.forge-council" "$env:USERPROFILE\.forge-council" /E
-```
-
-手工等价做法：
-
-```powershell
-robocopy "$env:USERPROFILE\.forge-council" "E:\migration\.forge-council" /E /COPY:DAT
 ```
 
 不迁移的后果：
@@ -226,25 +252,33 @@ robocopy "$env:USERPROFILE\.forge-council" "E:\migration\.forge-council" /E /COP
 
 ## 6. 新机器验证清单
 
+**一条命令跑完全部检查**（PASS/FAIL 表格 + 退出码，含 pytest）：
+
 ```sh
-# 1. 仓库与环境
-git -C /d/ProgramData/Projects/ForgeCouncil status          # 干净
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify-deployment.ps1 -WithTests
+```
+
+它检查：仓库与分支、Python ≥ 3.10、editable 安装、8 个 Junction 指向本仓库、
+`settings.json` 关键键、`~/.forge-council` 与成长文件、**每个项目的会话数与载荷基线是否吻合**、
+cc-switch 代理端口、git hooks。加 `-WithTests` 才跑 pytest。
+
+退出码 0 = 全过；1 = 有 FAIL（WARN 不失败）。不开 `-WithTests` 时几秒出结果。
+
+手工等价做法：
+
+```sh
+git -C <repo> status                                        # 干净
 forge-council --help                                        # 入口可用
-forge-council config                                        # 显示 proxy 与 provider 状态
-
-# 2. 数据
-forge-council history                                       # 应有 5 场（forge-council 项目自身）
+forge-council history                                       # 应有 6 个项目的会话
 ls ~/.forge-council/growth/                                 # experiences.db + role_overrides.yaml
+python -m pytest -q                                         # 测试套件全绿
 
-# 3. 模型链路（真实调用一次）
+# 模型链路（真实调用一次，只有这一步能暴露 provider/密钥问题）
 forge-council discuss "连通性验证：一句话说明当前模型" -r SystemArchitect -n 1
 
-# 4. Claude Code 侧
-powershell -NoProfile -Command "(Get-Item 'C:\Users\BenH\.claude\skills\council').LinkType"  # 应为 Junction
+# Claude Code 侧
+powershell -NoProfile -Command "(Get-Item \"$env:USERPROFILE\.claude\skills\council\").LinkType"  # 应为 Junction
 # 会话内执行 /council 冒烟一次
-
-# 5. 测试套件
-cd /d/ProgramData/Projects/ForgeCouncil && python -m pytest -q   # 398 passed
 ```
 
 ## 7. 已知偏差与坑（旧机实测）
