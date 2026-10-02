@@ -1,18 +1,23 @@
 ﻿ForgeCouncil migration payload
-Packed:  2026-09-28 10:12:01
-Host:    SURFACEPRO
+Packed:  2026-10-02 20:47:21
+Host:    MATEBOOK-X-PRO
 Source:  C:\Users\BenH
 
-claude-home        1059 file(s)   10,774,891 bytes
-forge-council       261 file(s)   12,294,131 bytes
+Memory scope:  this-project
+  memory dir: D--Projects-forge-council
 
-TOTAL              1320 file(s)   23,069,022 bytes
+claude-home         800 file(s)    9,531,344 bytes
+forge-council        61 file(s)   12,253,135 bytes
+
+TOTAL               861 file(s)   21,784,479 bytes
 
 Per-project payload (session .md count must match the audit baseline):
+  .trae                    db          0 bytes   sessions/    0 md
   balloonstamp             db    425,984 bytes   sessions/    2 md
   cc-connect               db    122,880 bytes   sessions/    1 md
   forge-council            db    548,864 bytes   sessions/    5 md
   hos-ralph                db  1,175,552 bytes   sessions/    6 md
+  idiom-v6                 db          0 bytes   sessions/    0 md
   noteforge                db    495,616 bytes   sessions/    3 md
   quant                    db  4,268,032 bytes   sessions/   11 md
 

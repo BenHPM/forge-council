@@ -20,8 +20,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify-deployment.ps
 
 完成标准：
 
-- [ ] `scripts/verify-deployment.ps1` 无 FAIL（`payload scope` 两条的 FAIL 归因于**载荷范围**，
-      见 B5 —— 那是待持有数据的机器重新打包，不是本机部署问题）
+- [ ] `scripts/verify-deployment.ps1` 无 FAIL（`payload scope` 两条若 FAIL，说明手上这份
+      `migration/` 载荷是重打之前的旧版本，处置见 B5）
 - [ ] `forge-council history` 能看到 6 个项目的会话（不是空的）
 - [ ] `~/.forge-council/growth/` 下 `experiences.db` 与 `role_overrides.yaml` 都在
 - [ ] `forge-council growth-status` 的 `pull would add` 为 0（仓库基线已吸收）
@@ -124,8 +124,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\restore-migration.ps
   不是本机 slug）。其他项目的目录会被跳过并打印条数，除非显式传 `-AllProjectMemory`。
 - council 系列技能**一律不从载荷还原**（含 `Cu4Oo2k3` 这类哈希命名副本）——它们由仓库经
   B4 的 `link-skills.ps1` 提供。
-- 脚本若打印 `packed before the scope fix`，说明载荷是旧范围的，报告用户：需要**持有数据的那台
-  机器**重新跑 `scripts\pack-migration.ps1` 并 push，不要在新机器上手工删载荷目录。
+- 脚本若打印 `packed before the scope fix`，说明载荷是重打之前的旧版本，报告用户：在**持有
+  权威数据的那台机器**上重跑 `scripts\pack-migration.ps1` 并 push，不要在新机器上手工删载荷目录。
   之后 `scripts\verify-deployment.ps1` 的 `payload scope` 两条会因此记 FAIL，属如实报告。
 
 **合并策略是不覆盖用户的东西**，读它的输出：

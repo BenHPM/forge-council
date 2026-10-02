@@ -1,62 +1,67 @@
 {
-  "effortLevel": "max",
-  "env": {
-    "ANTHROPIC_AUTH_TOKEN": "PROXY_MANAGED",
-    "ANTHROPIC_BASE_URL": "http://127.0.0.1:15721",
-    "ANTHROPIC_DEFAULT_FABLE_MODEL": "claude-fable-5[1M]",
-    "ANTHROPIC_DEFAULT_FABLE_MODEL_NAME": "deepseek-v4.1-flash",
-    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "claude-haiku-4-5",
-    "ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME": "deepseek-v4.1-flash",
-    "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-5[1M]",
-    "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME": "deepseek-v4.1-flash",
-    "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-5[1M]",
-    "ANTHROPIC_DEFAULT_SONNET_MODEL_NAME": "deepseek-v4.1-flash",
-    "CLAUDE_CODE_EFFORT_LEVEL": "max",
-    "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1",
-    "ENABLE_TOOL_SEARCH": "true"
-  },
-  "hooks": {
-    "PermissionRequest": [
-      {
-        "hooks": [
-          {
-            "command": "Start-Process powershell -ArgumentList '-ExecutionPolicy','Bypass','-File','C:\\Users\\BenH\\.claude\\play-sound.ps1','-SoundFile','C:\\Users\\BenH\\.claude\\Little_Crystal.mp3' -WindowStyle Hidden",
-            "shell": "powershell",
-            "timeout": 10,
-            "type": "command"
-          }
-        ]
-      }
-    ],
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "command": "Start-Process powershell -ArgumentList '-ExecutionPolicy','Bypass','-File','C:\\Users\\BenH\\.claude\\play-sound.ps1','-SoundFile','C:\\Users\\BenH\\.claude\\Naughty.mp3' -WindowStyle Hidden",
-            "shell": "powershell",
-            "timeout": 10,
-            "type": "command"
-          }
-        ]
-      }
-    ]
-  },
-  "model": "opus",
-  "permissions": {
-    "additionalDirectories": [
-      "C:\\Users\\BenH\\.claude"
-    ],
-    "allow": [
-      "Bash(*)",
-      "Read",
-      "Write",
-      "Edit",
-      "Agent",
-      "WebFetch",
-      "WebSearch",
-      "Glob",
-      "Grep"
-    ]
-  },
-  "theme": "dark"
+    "env":  {
+                "ANTHROPIC_AUTH_TOKEN":  "PROXY_MANAGED",
+                "ANTHROPIC_BASE_URL":  "http://127.0.0.1:15721",
+                "ANTHROPIC_DEFAULT_FABLE_MODEL":  "claude-fable-5[1M]",
+                "ANTHROPIC_DEFAULT_FABLE_MODEL_NAME":  "deepseek-v4.1-flash",
+                "ANTHROPIC_DEFAULT_HAIKU_MODEL":  "claude-haiku-4-5",
+                "ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME":  "deepseek-v4.1-flash",
+                "ANTHROPIC_DEFAULT_OPUS_MODEL":  "claude-opus-5[1M]",
+                "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME":  "deepseek-v4.1-flash",
+                "ANTHROPIC_DEFAULT_SONNET_MODEL":  "claude-sonnet-5[1M]",
+                "ANTHROPIC_DEFAULT_SONNET_MODEL_NAME":  "deepseek-v4.1-flash",
+                "CLAUDE_CODE_EFFORT_LEVEL":  "max",
+                "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS":  "1",
+                "ENABLE_TOOL_SEARCH":  "true"
+            },
+    "permissions":  {
+                        "allow":  [
+                                      "Bash(*)",
+                                      "Read",
+                                      "Write",
+                                      "Edit",
+                                      "Agent",
+                                      "WebFetch",
+                                      "WebSearch",
+                                      "Glob",
+                                      "Grep"
+                                  ],
+                        "additionalDirectories":  [
+                                                      "C:\\Users\\BenH\\.claude"
+                                                  ]
+                    },
+    "model":  "opus",
+    "hooks":  {
+                  "PermissionRequest":  [
+                                            {
+                                                "hooks":  [
+                                                              {
+                                                                  "type":  "command",
+                                                                  "command":  "Start-Process powershell -ArgumentList \u0027-ExecutionPolicy\u0027,\u0027Bypass\u0027,\u0027-File\u0027,\u0027C:\\Users\\BenH\\.claude\\play-sound.ps1\u0027,\u0027-SoundFile\u0027,\u0027C:\\Users\\BenH\\.claude\\Little_Crystal.mp3\u0027 -WindowStyle Hidden",
+                                                                  "shell":  "powershell",
+                                                                  "timeout":  10
+                                                              }
+                                                          ]
+                                            }
+                                        ],
+                  "Stop":  [
+                               {
+                                   "hooks":  [
+                                                 {
+                                                     "type":  "command",
+                                                     "command":  "Start-Process powershell -ArgumentList \u0027-ExecutionPolicy\u0027,\u0027Bypass\u0027,\u0027-File\u0027,\u0027C:\\Users\\BenH\\.claude\\play-sound.ps1\u0027,\u0027-SoundFile\u0027,\u0027C:\\Users\\BenH\\.claude\\Naughty.mp3\u0027 -WindowStyle Hidden",
+                                                     "shell":  "powershell",
+                                                     "timeout":  10
+                                                 }
+                                             ]
+                               }
+                           ]
+              },
+    "theme":  "dark",
+    "modelSettings":  {
+                          "claude-opus-5":  {
+                                                "effortLevel":  "xhigh"
+                                            }
+                      },
+    "effortLevel":  "max"
 }

@@ -8,7 +8,7 @@
  *
  * 后端链（优先级，解析顺序固定）：
  *   1. cc-switch 本地代理（默认）— 端点恒定 http://127.0.0.1:15721/v1，
- *      发一个 `claude-sonnet-*` 形状的**槽选择器**，代理按 sonnet 槽换成当前供应商的视觉模型。
+ *      逻辑模型名 claude-sonnet-4-5（sonnet 角色）恒映射为视觉模型。
  *      ⚠️ 不依赖任何套餐 env（MAAS_*、ANTHROPIC_* 前缀）——切 MAAS/火山/OpenRouter
  *      套餐时代理自动跟随当前激活供应商，零 env 依赖、零重启。
  *   2. OpenRouter（备选）— 从 cc-switch 配置提取的 key + base，配一个视觉模型。
@@ -79,18 +79,6 @@ const zlib = require('zlib');
 const CC_SWITCH_DEFAULT_PORT = 15721;
 
 /**
- * cc-switch 后端发的模型名 = **槽选择器，不是版本 pin**（2026-09-26 实测四条）：
- *   · `claude-sonnet-4-5` 与 `claude-sonnet-5[1M]` **都命中**同一视觉模型
- *     ⇒ 代理按 sonnet 槽映射，**版本号不决定跑哪个模型**；
- *   · 裸 `sonnet` / `claude-sonnet` **打不通**，会静默落到逃生门（openrouter）
- *     ⇒ 形状必须保持 `claude-sonnet-*`。
- * 所以：别因为"4-5 看着旧"去改版本号（无收益），也别把版本号当成事实
- * （真正跑什么由 cc-switch 当前 provider 决定，见框架 `harness/model-routing.json`）。
- * 要显式指定用 CC_SWITCH_MODEL，但格式仍需 `claude-sonnet-*`。
- */
-const CC_SWITCH_SLOT_MODEL = process.env.CC_SWITCH_MODEL || 'claude-sonnet-4-5';
-
-/**
  * 后端链（优先级从高到低）。configured 表示必要条件已齐（key/base 等）。
  */
 function getBackends() {
@@ -102,7 +90,7 @@ function getBackends() {
       label: 'cc-switch 本地代理（sonnet→视觉模型）',
       base: ccSwitchBase.replace(/\/$/, ''),
       key: 'local-proxy', // 代理自行注入凭据，Bearer 内容无关紧要
-      model: CC_SWITCH_SLOT_MODEL,
+      model: process.env.CC_SWITCH_MODEL || 'claude-sonnet-4-5',
       // 2026-08-27 排查定论：cc-switch 代理按端点分流--/v1/chat/completions 走
       // Codex 池（当时 Grox，无订阅 403 SUBSCRIPTION_NOT_FOUND），/v1/messages 才
       // 走 Claude 池（当前供应商的 sonnet 视觉映射）。默认必须 anthropic 格式，

@@ -1,4 +1,0 @@
-- [Game Design (旧版)](balloon-stamp-game-design.md) — 旧原型核心玩法参数（部分已被V2替代）
-- [Rebuild Plan](balloon-stamp-rebuild-plan.md) — V2重构实施计划与当前进度
-- [V2 Game Design](balloon-stamp-v2-game-design.md) — V2大地图淘汰赛设计规格要点
-- [FC Balloon Fight Physics](fc-balloon-fight-physics.md) — FC气球大战物理模型研究+手感优化参数

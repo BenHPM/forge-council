@@ -48,6 +48,11 @@
 
 ## 1. 路径约定
 
+> **2026-10-02 起现役机器是 `MATEBOOK-X-PRO`，仓库在 `D:\Projects\forge-council`。**
+> 下文出现的 `SURFACEPRO` / `D:\ProgramData\Projects\ForgeCouncil` 是旧机，只作历史对照：
+> 路径**不再需要**与旧机一致（Junction 由 `link-skills.ps1` 按脚本自身位置重建，已实测），
+> 迁移载荷也已在现役机器上重打（见第 5 节）。
+
 旧机仓库固定在：
 
 ```
@@ -278,23 +283,28 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\restore-migration.ps
 `verify-deployment.ps1` 据此断言。2026-10-02 之前打的载荷没有这一行，按「未声明」处理：
 未声明不等于允许全带。
 
-⚠️ **仓库里现在这份载荷仍是旧范围**（打包于 2026-09-28 10:12，主机 `SURFACEPRO`）：
-13 个项目目录 + 8 个技能副本。收窄只能由**持有数据的那台机器**执行——顺序是：
+**现役机器**（2026-10-02 起）：`MATEBOOK-X-PRO`，仓库在 `D:\Projects\forge-council`。
+`migration/` 就是在这台机器上按新范围重打的（`MANIFEST.txt` 里 `Packed:` / `Host:` 是凭据），
+越界的 13 个项目目录与 8 个技能副本随这次重打一起消失——**重打自动收窄，不要手工删**：
+打包会整棵清空 `claude-home/` 重建，手工删只会制造一个「任何脚本都不会再产生」的中间状态，
+还让 `MANIFEST.txt` 的计数与内容对不上。旧的全量载荷仍在 git 历史里（`3e42263`、`771f15c`），
+真需要那份快照可以从历史里取，不会因为重打而丢。
+
+换机器或换路径时重打包的顺序（打包必须在**持有权威数据的那台机器**上跑）：
 
 ```powershell
-# 老机：先拉到修好的脚本（清空 + 范围判定都在这一版里），再重新打包
+# 旧机器（或任何仍持有更新数据的机器）：先拉到当前脚本，再重打
 git pull
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\pack-migration.ps1
 git add migration && git commit -m "chore: refresh migration payload" && git push
 
-# 新机：再拉一次
+# 新机器：再拉一次即可
 git pull
 ```
 
-不要手工删载荷里的 `Cu*` 目录或那几个 memory 目录：下一次打包会**整棵清空**
-`claude-home/` 重建，手工删只会制造一个「任何脚本都不会再产生」的中间状态，
-而且 `MANIFEST.txt` 的计数会与内容对不上，反而不利于核对。
-在此之前，`verify-deployment.ps1` 会把这两条记为 **FAIL**——那是如实报告，不是误报。
+`verify-deployment.ps1` 在 `payload scope` 段把「载荷里出现别家项目的 memory」或「出现
+council 技能副本」记为 **FAIL**：看到就说明手上这份载荷是重打之前的旧版本，不是本机部署
+出了问题。
 
 ### 成长层通道：`growth/`（`git pull` 即升级）
 
