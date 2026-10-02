@@ -15,9 +15,15 @@ from click.testing import CliRunner
 from forge_council.calibration import Calibrator
 from forge_council.cli import cli, _run_auto_calibrate, _run_auto_evolve
 from forge_council.evolution import EvolutionEngine, EvolutionReport, EvolutionWriter
-from forge_council.engine import CouncilEngine
+from forge_council.engine import CouncilEngine, is_template_echo
 from forge_council.memory import RoleMemory
-from forge_council.models import AgentRole, DiscussionSession, Experience
+from forge_council.models import (
+    AgentRole,
+    DimensionCoverage,
+    DiscussionSession,
+    Experience,
+    MetaReview,
+)
 from forge_council.store import DiscussionStore
 
 
@@ -1551,3 +1557,130 @@ class TestRegressionModelCallFixes:
         text = await engine._synthesize(session)
         assert seen["max_tokens"] == 16384
         assert text == "synthesis result"
+
+
+# ─── Output ceilings: truncation must be visible at the session level ─────────
+
+async def _truncating_create(**kwargs):
+    """A response that stopped because it ran out of output budget."""
+    block = MagicMock()
+    block.text = "the argument is cut off mid-"
+    response = MagicMock()
+    response.content = [block]
+    response.stop_reason = "max_tokens"
+    return response
+
+
+class TestTruncationLedger:
+    """Each truncated response marks its own text; the session has to say so too.
+
+    2026-10-02, one upstream: 7/7 member responses hit max_tokens=4096 and 7/7
+    round summaries hit 256, so round 2 argued from cut-off summaries and the
+    synthesis presented the result as complete. The marks were there; nothing at
+    the session level counted them.
+    """
+
+    @pytest.mark.asyncio
+    async def test_seam_records_a_ceiling_hit(self):
+        engine = CouncilEngine()
+        engine.client = MagicMock()
+        engine.client.messages.create = _truncating_create
+        text = await engine._call_with_reliability(
+            "haiku", messages=[{"role": "user", "content": "hi"}], max_tokens=64
+        )
+        assert "truncated" in text
+        assert engine._truncations == [{"model": "haiku", "max_tokens": 64}]
+
+    @pytest.mark.asyncio
+    async def test_no_record_when_the_model_stopped_on_its_own(self):
+        engine = CouncilEngine()
+        engine.client = MagicMock()
+
+        async def normal_create(**kwargs):
+            block = MagicMock()
+            block.text = "a complete argument."
+            response = MagicMock()
+            response.content = [block]
+            response.stop_reason = "end_turn"
+            return response
+
+        engine.client.messages.create = normal_create
+        await engine._call_with_reliability("haiku", messages=[{"role": "user", "content": "hi"}])
+        assert engine._truncations == []
+
+    @pytest.mark.asyncio
+    async def test_session_reports_the_ceiling_and_goes_partial(self):
+        engine = CouncilEngine()
+
+        async def stubbed(member, prompt, max_tokens=None, model_override=None):
+            engine._truncations.append(
+                {"model": "haiku", "max_tokens": engine.output_budgets["member"]}
+            )
+            return "cut off mid-"
+
+        engine._call_model = stubbed
+        engine._synthesize = AsyncMock(return_value="Synthesis.")
+        engine._meta_review = AsyncMock(return_value=None)
+        session = engine.build_session("topic", [AgentRole.ARCHITECT])
+        result = await engine.discuss(session, rounds=1)
+
+        assert result.completion == "partial"
+        assert any("output ceiling" in reason for reason in result.partial_reasons)
+        assert any("output_max_tokens" in reason for reason in result.partial_reasons)
+
+
+# ─── Meta-review: the prompt template must not pass as an answer ──────────────
+
+class TestMetaReviewTemplateEcho:
+    """The meta-review prompt shows a filled-in example to copy, placeholders and
+    all (``"name": "..."``, ``"covered_by": ["Role1"]``). A model that echoes it
+    returns valid JSON with no content, and the parser used to store it as a real
+    self-check — measured on 2026-10-02, where a stored review had every dimension
+    named ``...`` and covered by ``Role1``."""
+
+    def test_template_echo_is_detected(self):
+        meta = MetaReview(
+            covered_dimensions=[DimensionCoverage(name="...", display_name="...", covered_by=["Role1"])],
+            skipped_dimensions=[DimensionCoverage(name="...", display_name="...", status="skipped")],
+            unintentional_gaps=["..."],
+            next_review_suggestions=["..."],
+        )
+        assert is_template_echo(meta) is True
+
+    def test_real_content_is_not_flagged(self):
+        meta = MetaReview(
+            covered_dimensions=[
+                DimensionCoverage(name="data_integrity", display_name="Data integrity",
+                                  covered_by=["DatabaseEngineer"])
+            ],
+            next_review_suggestions=["Add a DevOpsEngineer for rollout risk."],
+        )
+        assert is_template_echo(meta) is False
+
+    def test_placeholder_attribution_is_flagged_even_with_real_names(self):
+        meta = MetaReview(
+            covered_dimensions=[
+                DimensionCoverage(name="data_integrity", display_name="Data integrity",
+                                  covered_by=["Role1"])
+            ],
+        )
+        assert is_template_echo(meta) is True
+
+    def test_empty_review_is_not_a_template_echo(self):
+        assert is_template_echo(MetaReview()) is False
+
+    def test_parser_refuses_the_echo_so_the_repair_runs(self):
+        engine = CouncilEngine()
+        template = json.dumps({
+            "covered_dimensions": [
+                {"name": "...", "display_name": "...", "status": "covered", "covered_by": ["Role1"]}
+            ],
+            "skipped_dimensions": [
+                {"name": "...", "display_name": "...", "status": "skipped", "skip_reason": "..."}
+            ],
+            "unintentional_gaps": ["..."],
+            "blind_spot_signals": [],
+            "gut_feelings": ["..."],
+            "next_review_suggestions": ["..."],
+        })
+        assert engine._parse_meta_review_response(template) is None

@@ -21,3 +21,4 @@
 - [迁移载荷2026-09](forgecouncil-migration-payload-2026-09.md) - migration/已推私有仓库(3e42263)；427个pytest泄漏会话与.md.tmp残留已于09-28清掉
 - [载荷范围2026-10](forgecouncil-payload-scope-2026-10.md) - 载荷记忆改用项目名作键(4e2f980)、落点仍改写到本机slug；越界载荷+坏还原残留已清；载荷已在本机重打
 - [迁移密钥处理守则](migration-secret-handling-policy.md) - 扫描命中就打包期排除.env类文件，不放宽规则、不脱敏后提交
+- [迁移评审2026-10](forgecouncil-migration-review-2026-10.md) - 7专家结论+我核实后的修正；P0三件已落地(b37cdf5)；引擎侧三件与迁移大改待办

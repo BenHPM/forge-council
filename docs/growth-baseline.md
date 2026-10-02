@@ -22,6 +22,10 @@ growth/role_overrides.yaml   L3：进化后的角色视角与提示框架（就�
 growth/experiences.jsonl     L1：每行一条经验，按 id 排序
 ```
 
+导出统一写 **LF**（`newline="
+"`）：之前走平台换行，Windows 上每次 `growth-export` 都会
+变成整文件 CRLF diff，被 git 归一后又"没有差异"，评审一次单行改动要翻整篇。
+
 文本进 git 带来三件事：能看到 `git log growth/` 里"每一代进化加了什么"；两台机器的改动
 是**逐行**的，git 能合并；新机器 clone 完就自带全部历史进化。会话层（按项目隔离的评审
 语料）不进这里——它是项目事实，走 `migration/`。

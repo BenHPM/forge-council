@@ -369,7 +369,10 @@ def write_baseline_experiences(path: Path, records: Iterable[dict]) -> int:
         for r in ordered
     ]
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+    # Explicit LF: the baseline is a git-tracked text file, and write_text's default
+    # platform newline turned every export on Windows into a whole-file CRLF diff
+    # that git normalised straight back - noise in the review of every export.
+    path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8", newline="\n")
     return len(lines)
 
 
@@ -433,6 +436,7 @@ def _write_yaml(path: Path, data: dict) -> None:
     path.write_text(
         yaml.dump(data, default_flow_style=False, allow_unicode=True, sort_keys=True),
         encoding="utf-8",
+        newline="\n",
     )
 
 

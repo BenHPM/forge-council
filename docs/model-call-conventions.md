@@ -177,6 +177,45 @@ FORGE_COUNCIL_PROXY_HEADERS="x-opencode-session={uuid}"
 "代理不可达"与"代理答了但上游拒绝"是两个不同层的故障。此前一律报"unreachable"，把排查
 引向一个其实在正常服务（当时成功率 94.7%）的代理。
 
+## 核心约束 4：输出上限可配，截断必须上到会话层；模板回显不算答案
+
+### 失败模式
+
+2026-10-02 实测（provider 是 cc-switch 的 OpenCode Go / deepseek-v4.1-flash）：
+**7/7 个成员响应打满 `max_tokens=4096`、7/7 条轮次摘要打满 256**。截断标记机制本身是好的
+（每条被截的文本后面都有标记），但：
+
+- 上限**写死在代码里**，看到标记也没有补救手段；
+- 只有"某一句话里有个标记"，**轮次之间照常用被截断的摘要继续辩论，综合照常把结论当完整的**——
+  session 层没有任何东西说"这次讨论是打折的"。QaTester 在那一轮的 Risks 里自己点了这件事。
+
+### 规则 R9：上限走配置，截断聚合到会话层
+
+```yaml
+# config.yaml（或 FORGE_COUNCIL_MAX_TOKENS_MEMBER / _SUMMARY / _JSON）
+output_max_tokens:
+  member: 8192      # 单个专家一轮的回复
+  summary: 512      # 喂给下一轮的成员摘要
+  json: 16384       # 综合 / 元评审 / 校准（JSON 提取路径，见 R1）
+```
+
+默认 4096 / 256 / 16384；非法值（非数字、超出 16..200000）回落到默认并告警，不把垃圾上限发给上游。
+`_call_with_reliability` 每次遇到 `stop_reason == "max_tokens"` 都记一条账，讨论结束时若有账：
+**写入 `partial_reasons` + `completion=partial`**（CLI 会打印，事件即持久化），
+判据：任何一次讨论打满上限，会话记录里必须能查到原因，而不是只在某段文本尾部留个标记。
+
+### 规则 R10：结构化输出必须能识破"模板回显"
+
+元评审 prompt 里给的 JSON 模板本身就带占位符（`"name": "..."`、`"covered_by": ["Role1"]`）。
+模型原样回显时，得到的是**语法合法、内容为空**的 JSON，解析器分辨不出——
+2026-10-02 真的发生了：入库的元评审每个维度都叫 `...`、attribution 全是 `Role1`，
+而元评审层存在的唯一意义就是发现"讨论漏了什么"，于是它静默变成空转。
+
+`is_template_echo()` 判定两种形态：全部名称/建议/直觉都是 `...`（或空），
+或者名称是真的但 attribution 全是模板里的 `RoleN`。命中即视为解析失败 → 走修复重试 →
+再失败则走既有的显性降级（`META_REVIEW_ERROR` + 原文，CLI 报警）。
+**新增任何带示例的结构化 prompt 时照此办理**：示例值必须不可回显（R4 的同一条道理）。
+
 ## 背景
 
 - 元评审层（L1）haiku→sonnet 修复、校准 `--all` 批量命令、进化产出落地、
@@ -196,4 +235,7 @@ FORGE_COUNCIL_PROXY_HEADERS="x-opencode-session={uuid}"
   `{uuid}` 单次解析共用同一 id、畸形项跳过、`build_async_client` 只在有配置时带
   `default_headers`）与 `tests/test_call_seam.py::TestHealthCheck`（上游 4xx 不得报成
   "unreachable"、连不上/超时各自归位）。
+- R9/R10：`tests/test_automation.py::TestTruncationLedger`（截断记账 + 会话层 partial）、
+  `::TestMetaReviewTemplateEcho`（模板回显识别 + 解析器拒绝）、
+  `tests/test_comprehensive.py::TestConfig`（`output_max_tokens` 的默认/文件/环境变量/非法值）。
 - 回归：`python -m pytest tests/`（全绿）。

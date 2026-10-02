@@ -19,8 +19,10 @@ from forge_council.cli import cli
 from forge_council.config import (
     DEFAULT_TIER_MODELS,
     DEFAULT_PROXY_URL,
+    DEFAULT_OUTPUT_BUDGETS,
     build_async_client,
     get_defaults,
+    get_output_budgets,
     get_proxy_headers,
     get_proxy_url,
     get_role_overrides,
@@ -910,6 +912,36 @@ class TestConfig:
         assert kwargs["base_url"] == "http://127.0.0.1:15721"
         assert kwargs["api_key"] == "x"  # sentinels still normalised
         assert re.fullmatch(r"[0-9a-f]{32}", kwargs["default_headers"]["x-session"])
+
+    # -- output ceilings ------------------------------------------------------
+    # A ceiling nobody can raise leaves the truncation marker as the only remedy
+    # (2026-10-02: 7/7 members and 7/7 summaries hit theirs on one upstream).
+
+    def test_output_budgets_defaults(self):
+        assert get_output_budgets({}) == DEFAULT_OUTPUT_BUDGETS
+
+    def test_output_budgets_from_config(self):
+        budgets = get_output_budgets({"output_max_tokens": {"member": 8192, "summary": 512}})
+        assert budgets["member"] == 8192
+        assert budgets["summary"] == 512
+        assert budgets["json"] == DEFAULT_OUTPUT_BUDGETS["json"]
+
+    def test_output_budgets_env_overrides_config(self, monkeypatch):
+        monkeypatch.setenv("FORGE_COUNCIL_MAX_TOKENS_SUMMARY", "777")
+        assert get_output_budgets({"output_max_tokens": {"summary": 512}})["summary"] == 777
+
+    def test_output_budgets_reject_unusable_values(self, monkeypatch):
+        monkeypatch.setenv("FORGE_COUNCIL_MAX_TOKENS_MEMBER", "not-a-number")
+        budgets = get_output_budgets({"output_max_tokens": {"summary": -5, "json": 10_000_000}})
+        assert budgets == DEFAULT_OUTPUT_BUDGETS
+
+    def test_output_budgets_ignore_non_mapping(self):
+        assert get_output_budgets({"output_max_tokens": ["nope"]}) == DEFAULT_OUTPUT_BUDGETS
+
+    def test_engine_resolves_budgets_once(self):
+        engine = CouncilEngine()
+        assert engine.output_budgets["member"] == DEFAULT_OUTPUT_BUDGETS["member"]
+        assert engine._truncations == []
 
     def test_build_async_client_omits_headers_when_unconfigured(self, monkeypatch):
         monkeypatch.delenv("FORGE_COUNCIL_PROXY_HEADERS", raising=False)

@@ -7,7 +7,7 @@ import logging
 from typing import Any
 
 
-from forge_council.config import _normalize_api_key, build_async_client
+from forge_council.config import _normalize_api_key, build_async_client, get_output_budgets
 from forge_council.engine import CouncilEngine
 from forge_council.json_utils import extract_json, extract_response_text
 from forge_council.memory import RoleMemory
@@ -147,7 +147,7 @@ class Calibrator:
                 # proxy ignored it, but strict Anthropic-compat upstreams
                 # (e.g. Zhipu, Volcano Ark) reject `thinking.type=disabled`
                 # with a 400 InvalidParameter. Omission is the no-op default.
-                max_tokens=16384,
+                max_tokens=get_output_budgets()["json"],
                 messages=[{"role": "user", "content": prompt}],
             )
             text = extract_response_text(response)

@@ -207,6 +207,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify-deployment.ps
 
 它会检查：仓库、Python、editable 安装、8 个 junction、`settings.json` 关键键、
 数据根与成长文件、**每个项目的会话数与载荷基线是否吻合**、**载荷范围**（`payload scope`）、
+**数据卫生**（空壳会话 WARN / 孤儿经验 FAIL，守则见 docs/data-hygiene.md）、
 代理端口、git hooks，并跑一遍 pytest。
 
 `payload scope` 两条断言的是 `migration/` 载荷本身（只应带本项目的 memory、不应含

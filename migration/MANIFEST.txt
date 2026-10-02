@@ -1,15 +1,15 @@
 ﻿ForgeCouncil migration payload
-Packed:  2026-10-02 22:20:07
+Packed:  2026-10-02 22:41:10
 Host:    MATEBOOK-X-PRO
 Source:  C:\Users\BenH
 
 Memory scope:  this-project
   memory dir: forgecouncil
 
-claude-home         800 file(s)    9,532,099 bytes
+claude-home         801 file(s)    9,535,536 bytes
 forge-council        63 file(s)   13,197,175 bytes
 
-TOTAL               863 file(s)   22,729,274 bytes
+TOTAL               864 file(s)   22,732,711 bytes
 
 Per-project payload (session .md count must match the audit baseline):
   balloonstamp             db    425,984 bytes   sessions/    2 md

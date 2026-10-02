@@ -750,3 +750,36 @@ def test_cli_export_writes_a_loadable_overrides_file(tmp_path, monkeypatch) -> N
     merged = _merge_override_file(baseline / BASELINE_OVERRIDES, perspectives, prompts, {}, value_to_role)
     assert merged is True
     assert "published evolution" in perspectives[value_to_role[role]]
+
+
+class TestBaselineLineEndings:
+    """The baseline is git-tracked text; a platform newline makes every export a
+    whole-file diff that git normalises back, so the review of a one-line change
+    shows everything (observed on Windows exports before 2026-10-02)."""
+
+    def test_experiences_are_written_with_lf(self, tmp_path):
+        from forge_council.growth_sync import write_baseline_experiences
+
+        path = tmp_path / "experiences.jsonl"
+        write_baseline_experiences(path, [{"id": "b", "role": "SystemArchitect"},
+                                         {"id": "a", "role": "QaTester"}])
+        raw = path.read_bytes()
+        # Written as bytes so the assertion cannot be defeated by the editor or the
+        # patch tooling interpreting the escape.
+        assert bytes([13, 10]) not in raw
+        assert raw.decode("utf-8").splitlines() == [
+            '{"id": "a", "role": "QaTester"}',
+            '{"id": "b", "role": "SystemArchitect"}',
+        ]
+
+    def test_overrides_are_written_with_lf(self, tmp_path):
+        from forge_council.growth_sync import export_overrides
+
+        live = tmp_path / "role_overrides.yaml"
+        live.write_text(
+            "perspectives:\n  SystemArchitect: look wider\n", encoding="utf-8"
+        )
+        baseline = tmp_path / "published.yaml"
+        export_overrides(live, baseline)
+        assert bytes([13, 10]) not in baseline.read_bytes()
+        assert "look wider" in baseline.read_text(encoding="utf-8")

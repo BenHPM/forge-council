@@ -37,6 +37,21 @@ def _isolate_data_roots(tmp_path, monkeypatch):
     monkeypatch.setattr(data_dir, "GROWTH_DATA_ROOT", tmp_path / "growth")
 
 
+@pytest.fixture(autouse=True)
+def _isolate_local_config(tmp_path, monkeypatch):
+    """No test may read the developer's own ``config.yaml``.
+
+    That file is gitignored and machine-local (proxy URL, extra proxy headers,
+    output ceilings), so leaving it visible makes the suite assert whatever this
+    machine happens to be configured with — the ceilings test would pass here and
+    fail on a box that raised them.  Point the loader at a path that does not
+    exist, which is what "no local config" means.
+    """
+    import forge_council.config as config_module
+
+    monkeypatch.setattr(config_module, "CONFIG_PATH", tmp_path / "absent-config.yaml")
+
+
 @pytest.fixture
 def tmp_db(tmp_path):
     """Provide a temporary SQLite database path."""

@@ -10,7 +10,7 @@ from typing import Any
 
 import yaml
 
-from forge_council.config import _normalize_api_key, build_async_client
+from forge_council.config import _normalize_api_key, build_async_client, get_output_budgets
 from forge_council.engine import CouncilEngine
 from forge_council.json_utils import extract_json, extract_response_text
 from forge_council.memory import RoleMemory
@@ -166,7 +166,7 @@ class EvolutionEngine:
                 # usage), so give thinking room it cannot starve the output.
                 # Do NOT send thinking={"type": "disabled"} — strict
                 # Anthropic-compat upstreams reject it with a 400.
-                max_tokens=16384,
+                max_tokens=get_output_budgets()["json"],
                 messages=[{"role": "user", "content": prompt}],
             )
             text = extract_response_text(response)

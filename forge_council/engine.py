@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from typing import Any
 
 from anthropic import APIConnectionError, APIStatusError, RateLimitError
 
-from forge_council.config import _normalize_api_key, build_async_client
+from forge_council.config import _normalize_api_key, build_async_client, get_output_budgets
 from forge_council.json_utils import extract_json, extract_response_text
 from forge_council.memory import RoleMemory
 from forge_council.members import auto_select_roster, categorize_topic
@@ -118,6 +119,48 @@ def describe_proxy_failure(exc: BaseException, proxy_url: str) -> str:
     if isinstance(exc, APIStatusError):
         return f"the upstream behind {proxy_url} rejected the request: {detail}"
     return f"the probe failed before an answer came back ({type(exc).__name__}: {detail})"
+
+
+# ─── Meta-review output sanity ─────────────────────────────────────────────────
+
+_TEMPLATE_PLACEHOLDER = "..."
+_TEMPLATE_ROLE = re.compile(r"^Role\d+$")
+
+
+def is_template_echo(meta: "MetaReview") -> bool:
+    """True when a meta-review is the prompt's own JSON template echoed back.
+
+    The meta-review prompt shows a filled-in shape to copy:
+    ``{"name": "...", "covered_by": ["Role1"]}``. A model that returns the template
+    unchanged produces perfectly valid JSON with no content in it, and the parser
+    cannot tell that from a real answer. One production run (2026-10-02) stored a
+    meta-review whose every dimension was named ``...`` and covered by ``Role1`` -
+    a silent no-op in the one layer whose job is to notice what the discussion
+    missed, which is precisely the failure mode the project's own conventions
+    forbid. Detected here so the caller's repair attempt runs, and so a second
+    failure degrades loudly instead.
+    """
+    names: list[str] = []
+    for dim in list(meta.covered_dimensions) + list(meta.skipped_dimensions):
+        names.append((dim.name or "").strip())
+    for group in (meta.unintentional_gaps, meta.next_review_suggestions, meta.gut_feelings):
+        names.extend((item or "").strip() for item in group)
+
+    placeholder_names = [n for n in names if n == _TEMPLATE_PLACEHOLDER]
+    substantive = [n for n in names if n and n != _TEMPLATE_PLACEHOLDER]
+    attributions = [
+        str(by).strip() for dim in meta.covered_dimensions for by in (dim.covered_by or [])
+    ]
+    roles_left_as_placeholders = bool(attributions) and all(
+        _TEMPLATE_ROLE.match(role) for role in attributions
+    )
+
+    if substantive:
+        # Real dimension names, but every attribution is still the template's Role1.
+        return roles_left_as_placeholders
+    # Nothing substantive at all: the template echoed back, or the model genuinely
+    # found nothing to say. Only the former leaves placeholder-shaped values.
+    return bool(placeholder_names)
 
 
 # ─── Engine ────────────────────────────────────────────────────────────────────
@@ -273,6 +316,11 @@ the original task.  If a field has nothing to report, use an empty list ("[]")."
         # Why the last health probe failed, phrased so the reader knows which
         # layer to look at.  None until a probe fails.
         self.health_failure_reason: str | None = None
+        # Output ceilings (member/summary/json), resolved once per engine.
+        self.output_budgets = get_output_budgets()
+        # Every call that hit its ceiling.  A single truncated response marks its own
+        # text; the session-level consequence is only visible if they are counted.
+        self._truncations: list[dict[str, Any]] = []
 
     def _build_memory_context(self, role: AgentRole) -> str:
         """Build a memory context block from role's past experiences."""
@@ -400,11 +448,12 @@ the original task.  If a field has nothing to report, use an empty list ("[]")."
         self,
         member: CouncilMember,
         prompt: str,
-        max_tokens: int = 4096,
+        max_tokens: int | None = None,
         model_override: str | None = None,
     ) -> str:
         """Call a single model through the shared reliability seam."""
         model_id = model_override or member.model.model_id
+        max_tokens = max_tokens or self.output_budgets["member"]
         return await self._call_with_reliability(
             model_id,
             messages=[{"role": "user", "content": prompt}],
@@ -464,6 +513,9 @@ the original task.  If a field has nothing to report, use an empty list ("[]")."
                         "\n\n[FORGE_COUNCIL: response truncated — "
                         "output budget exhausted mid-sentence]"
                     )
+                    # Counted here, where the stop reason is visible: one mark in one
+                    # response's text is easy to miss when the discussion continues.
+                    self._truncations.append({"model": model_id, "max_tokens": max_tokens})
                 return text
 
             except asyncio.TimeoutError:
@@ -555,7 +607,6 @@ the original task.  If a field has nothing to report, use an empty list ("[]")."
         "## Response to summarize\n{response}"
     )
 
-    _SUMMARY_MAX_TOKENS: int = 256  # ~100 words fits comfortably
 
     async def _summarize_round(
         self,
@@ -581,7 +632,7 @@ the original task.  If a field has nothing to report, use an empty list ("[]")."
                 summary_text = await self._call_with_reliability(
                     haiku_model_id,
                     messages=[{"role": "user", "content": prompt}],
-                    max_tokens=self._SUMMARY_MAX_TOKENS,
+                    max_tokens=self.output_budgets["summary"],
                 )
                 summary_text = summary_text.strip()
                 if not summary_text:
@@ -748,7 +799,7 @@ the original task.  If a field has nothing to report, use an empty list ("[]")."
             system=self.SYNTHESIZER_PROMPT,
             # Same extended-thinking rationale as _meta_review: give the
             # synthesizer thinking room it cannot starve the JSON output.
-            max_tokens=16384,
+            max_tokens=self.output_budgets["json"],
         )
 
     # ─── Meta-Review (Layer 1: self-check) ──────────────────────────────────────
@@ -794,7 +845,7 @@ the original task.  If a field has nothing to report, use an empty list ("[]")."
                 # whole budget, so the JSON text block is never produced and
                 # every meta-review collapsed with "Expecting value at char 0".
                 # max_tokens is only a ceiling — billing is actual usage.
-                max_tokens=16384,
+                max_tokens=self.output_budgets["json"],
             )
             raw_text = text
             mr = self._parse_meta_review_response(text)
@@ -817,7 +868,7 @@ the original task.  If a field has nothing to report, use an empty list ("[]")."
                         {"role": "assistant", "content": raw_text},
                         {"role": "user", "content": self.META_REVIEW_CORRECTION},
                     ],
-                    max_tokens=16384,
+                    max_tokens=self.output_budgets["json"],
                 )
                 raw_text = text
                 mr = self._parse_meta_review_response(text)
@@ -890,7 +941,7 @@ the original task.  If a field has nothing to report, use an empty list ("[]")."
         suggestions: list[str] = data.get("next_review_suggestions", [])
         gut_feelings: list[str] = data.get("gut_feelings", [])
 
-        return MetaReview(
+        meta = MetaReview(
             covered_dimensions=covered,
             skipped_dimensions=skipped,
             unintentional_gaps=[g for g in data.get("unintentional_gaps", []) if isinstance(g, str)],
@@ -898,6 +949,13 @@ the original task.  If a field has nothing to report, use an empty list ("[]")."
             gut_feelings=gut_feelings,
             raw_response=text,
         )
+        if is_template_echo(meta):
+            logger.warning(
+                "Meta-review returned the prompt template verbatim (placeholders only) "
+                "- treating it as unparsed so the repair attempt runs"
+            )
+            return None
+        return meta
 
     # ─── Blind-Spot Signal Detection (Layer 2: intra-session) ───────────────────
 
@@ -1215,6 +1273,23 @@ the original task.  If a field has nothing to report, use an empty list ("[]")."
                 if session.completion == "complete":
                     session.completion = "partial"
                 session.partial_reasons.append(reason)
+
+        # Truncation honesty, aggregated: each truncated response marks its own text,
+        # but a discussion that spent its whole output budget on every member and
+        # every summary is a degraded discussion, and the synthesis otherwise
+        # presents it as complete (2026-10-02: 7/7 members and 7/7 summaries hit the
+        # ceiling on one upstream, and nothing at the session level said so).
+        if self._truncations:
+            ceilings = ", ".join(str(c) for c in sorted({t["max_tokens"] for t in self._truncations}))
+            reason = (
+                f"{len(self._truncations)} model response(s) hit the output ceiling "
+                f"(max_tokens={ceilings}) — text was cut mid-sentence; raise "
+                f"output_max_tokens or shorten the inputs"
+            )
+            logger.warning("Session %s: %s", session.id, reason)
+            if session.completion == "complete":
+                session.completion = "partial"
+            session.partial_reasons.append(reason)
 
         return session
 

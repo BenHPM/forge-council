@@ -402,7 +402,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify-deployment.ps
 
 它检查：仓库与分支、Python ≥ 3.10、editable 安装、8 个 Junction 指向本仓库、
 `settings.json` 关键键、`~/.forge-council` 与成长文件、**每个项目的会话数与载荷基线是否吻合**、
-**载荷范围**（第 5 节）、cc-switch 代理端口、git hooks。加 `-WithTests` 才跑 pytest。
+**载荷范围**（第 5 节）、**数据卫生**（R3 空壳 WARN / R5 孤儿 FAIL，见 data-hygiene.md）、
+cc-switch 代理端口、git hooks。加 `-WithTests` 才跑 pytest。
 
 「载荷范围」这几条是对 `migration/` 本身的断言，不看本机状态：载荷里出现其他项目的
 memory 目录、出现任何 council 技能副本、出现能识别的凭据，都记 **FAIL**（载荷声明了

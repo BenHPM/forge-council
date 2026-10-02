@@ -111,6 +111,67 @@ def _normalize_api_key(raw_key: str | None) -> str:
     return raw_key
 
 
+# Output ceilings (max_tokens) per call class. A ceiling only - billing is actual
+# usage. Configurable because the right ceiling depends on the upstream model:
+# 2026-10-02, a provider whose answers run long hit 4096 on EVERY member response
+# and 256 on EVERY round summary, so arguments were cut mid-sentence and the
+# summaries the next round reads were cut too. The engine marks truncation, but a
+# ceiling nobody can raise leaves the mark as the only remedy.
+DEFAULT_OUTPUT_BUDGETS: dict[str, int] = {
+    "member": 4096,     # one expert's response in one round
+    "summary": 256,     # per-member summary carried into the next round
+    "json": 16384,      # synthesis / meta-review / calibration (JSON extraction paths)
+}
+
+_OUTPUT_BUDGET_MIN = 16
+_OUTPUT_BUDGET_MAX = 200_000
+
+
+def get_output_budgets(config: dict[str, Any] | None = None) -> dict[str, int]:
+    """Resolve output ceilings: env var > config.yaml > default.
+
+    ::
+
+        # config.yaml
+        output_max_tokens:
+          member: 8192
+          summary: 512
+
+    ``FORGE_COUNCIL_MAX_TOKENS_MEMBER`` / ``_SUMMARY`` / ``_JSON`` override the
+    file. An unusable value (not a number, or outside 16..200000) falls back to the
+    default and says so, rather than sending a nonsense ceiling upstream.
+    """
+    config = config or load_config()
+    configured = config.get("output_max_tokens") or {}
+    if not isinstance(configured, dict):
+        logger.warning(
+            "Ignoring output_max_tokens in config.yaml: expected a mapping, got %s",
+            type(configured).__name__,
+        )
+        configured = {}
+
+    budgets: dict[str, int] = {}
+    for key, default in DEFAULT_OUTPUT_BUDGETS.items():
+        raw = os.environ.get(f"FORGE_COUNCIL_MAX_TOKENS_{key.upper()}")
+        if raw is None:
+            raw = configured.get(key, default)
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            logger.warning(
+                "Ignoring output_max_tokens.%s = %r (not a number); using %d", key, raw, default
+            )
+            value = default
+        if not (_OUTPUT_BUDGET_MIN <= value <= _OUTPUT_BUDGET_MAX):
+            logger.warning(
+                "Ignoring output_max_tokens.%s = %d (outside %d..%d); using %d",
+                key, value, _OUTPUT_BUDGET_MIN, _OUTPUT_BUDGET_MAX, default,
+            )
+            value = default
+        budgets[key] = value
+    return budgets
+
+
 # Placeholder replaced with a fresh uuid4 hex when the headers are resolved.
 _SESSION_PLACEHOLDER = "{uuid}"
 
