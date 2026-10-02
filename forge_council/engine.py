@@ -7,9 +7,9 @@ import logging
 import time
 from typing import Any
 
-from anthropic import AsyncAnthropic, RateLimitError
+from anthropic import APIConnectionError, APIStatusError, RateLimitError
 
-from forge_council.config import _normalize_api_key
+from forge_council.config import _normalize_api_key, build_async_client
 from forge_council.json_utils import extract_json, extract_response_text
 from forge_council.memory import RoleMemory
 from forge_council.members import auto_select_roster, categorize_topic
@@ -82,6 +82,42 @@ class _CircuitBreaker:
         if self.failures >= self.threshold:
             self.state = "open"
             logger.warning("Circuit breaker OPEN after %d failures", self.failures)
+
+
+# ─── Proxy failure diagnosis ───────────────────────────────────────────────────
+
+def describe_proxy_failure(exc: BaseException, proxy_url: str) -> str:
+    """Describe a failed probe so the reader knows which layer is at fault.
+
+    "The proxy is unreachable" and "the proxy answered but the upstream rejected
+    the request" are different problems with different fixes, and the probe used
+    to report both as unreachable. Real case (2026-10-02): the selected cc-switch
+    provider demanded an ``x-opencode-session`` header, every request came back
+    400, and the message sent the reader off to check whether cc-switch was
+    running - it was, and serving 94% of its traffic.
+    """
+    detail = str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__
+    status = getattr(exc, "status_code", None)
+    if status is None:
+        response = getattr(exc, "response", None)
+        status = getattr(response, "status_code", None)
+
+    # Timeouts first: TimeoutError is an OSError subclass, so the connection
+    # branch below would otherwise claim it as "cannot reach".
+    if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
+        return f"the proxy at {proxy_url} did not answer in time ({detail})"
+    if isinstance(exc, (APIConnectionError, ConnectionError, OSError)) and status is None:
+        return f"cannot reach the proxy at {proxy_url} ({detail})"
+    if status is not None:
+        if 400 <= status < 500:
+            return (
+                f"the proxy at {proxy_url} is up, but the upstream rejected the request "
+                f"(HTTP {status}): {detail}"
+            )
+        return f"the upstream behind {proxy_url} failed (HTTP {status}): {detail}"
+    if isinstance(exc, APIStatusError):
+        return f"the upstream behind {proxy_url} rejected the request: {detail}"
+    return f"the probe failed before an answer came back ({type(exc).__name__}: {detail})"
 
 
 # ─── Engine ────────────────────────────────────────────────────────────────────
@@ -212,7 +248,7 @@ the original task.  If a field has nothing to report, use an empty list ("[]")."
         self.memory = memory
         self.memory_limit = memory_limit
         self.api_key = _normalize_api_key(api_key)
-        self.client = AsyncAnthropic(api_key=self.api_key, base_url=proxy_url)
+        self.client = build_async_client(proxy_url, self.api_key)
         self.model_overrides = model_overrides or {}
         # Boundedness knobs.  A discussion is architecturally bounded so it
         # never relies on an external wall-clock kill (e.g. a cron timeout):
@@ -234,6 +270,9 @@ the original task.  If a field has nothing to report, use an empty list ("[]")."
         self._meta_review_enabled: bool = True
         # Circuit breaker: protects against cascading failures when proxy is down
         self._circuit_breaker = _CircuitBreaker()
+        # Why the last health probe failed, phrased so the reader knows which
+        # layer to look at.  None until a probe fails.
+        self.health_failure_reason: str | None = None
 
     def _build_memory_context(self, role: AgentRole) -> str:
         """Build a memory context block from role's past experiences."""
@@ -469,8 +508,11 @@ the original task.  If a field has nothing to report, use an empty list ("[]")."
 
         Runs a single haiku-tier call with ``max_tokens=1`` and a short
         timeout, recording the result on the circuit breaker.  Returns False
-        when the proxy is unreachable, so callers can abort a discussion
-        before burning through N members × rounds × retries of timeout.
+        when the probe fails, so callers can abort a discussion before burning
+        through N members × rounds × retries of timeout.  The reason is kept in
+        ``self.health_failure_reason`` and reported by the CLI, because "the
+        proxy is unreachable" and "the proxy is up but the upstream rejected us"
+        are different problems with different fixes.
 
         Deliberately does NOT route through ``_call_with_reliability``: a
         health probe that retries defeats the purpose of fail-fast.  It still
@@ -478,6 +520,9 @@ the original task.  If a field has nothing to report, use an empty list ("[]")."
         """
         if not self._circuit_breaker.allow_request():
             # Breaker already open — proxy known to be down; no probe needed.
+            self.health_failure_reason = (
+                f"the circuit breaker is open after repeated failures to {self.proxy_url}"
+            )
             return False
 
         haiku_model_id = resolve_model_id(ModelTier.HAIKU, self.model_overrides)
@@ -493,8 +538,10 @@ the original task.  If a field has nothing to report, use an empty list ("[]")."
             )
             extract_response_text(response)  # ensure the response is parseable
             self._circuit_breaker.record_success()
+            self.health_failure_reason = None
             return True
         except Exception as exc:
+            self.health_failure_reason = describe_proxy_failure(exc, self.proxy_url)
             logger.warning("Health check failed: %s", exc)
             self._circuit_breaker.record_failure()
             return False

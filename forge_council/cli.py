@@ -694,6 +694,9 @@ def _print_failure_guidance(session: DiscussionSession, project_path: str | None
     if total_responses == 0 and (total_errors > 0 or session.completion == "failed"):
         lines.append("• [yellow]All experts failed[/yellow] — likely an API connectivity issue")
         lines.append("  → Verify cc-switch proxy is running at http://127.0.0.1:15721")
+        lines.append("  → If it is up, check the *selected provider*: some gateways reject this "
+                     "client (HTTP 400) and need an extra request header — see proxy_headers in "
+                     "docs/model-call-conventions.md")
         lines.append("  → Try: forge-council discuss \"test\" -r SystemArchitect -n 1 --quiet")
 
     # Diagnose: partial failures
@@ -1049,10 +1052,14 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
         getattr(engine, "check_health", None)
     ):
         if not asyncio.run(engine.check_health()):
-            console.print("[red]Proxy health check failed — the model proxy at "
-                          f"{engine.proxy_url} is unreachable.[/red]")
-            console.print("[yellow]Check that cc-switch / the proxy is running, then retry. "
-                          "Use --no-health-check to bypass this probe if the proxy is only "
+            reason = getattr(engine, "health_failure_reason", None) or "no answer from the probe"
+            console.print(f"[red]Proxy health check failed — {reason}[/red]")
+            console.print("[yellow]The proxy is cc-switch; two different things can be wrong:[/yellow]")
+            console.print("[yellow]  • it is not running → start cc-switch and enable the local proxy[/yellow]")
+            console.print("[yellow]  • it is running but the selected provider rejects this client → "
+                          "some gateways need an extra request header (see proxy_headers in "
+                          "docs/model-call-conventions.md)[/yellow]")
+            console.print("[yellow]Use --no-health-check to skip this probe if the proxy is only "
                           "briefly flaky.[/yellow]")
             sys.exit(1)
 

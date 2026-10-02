@@ -165,6 +165,26 @@ powershell -NoProfile -Command "Test-NetConnection 127.0.0.1 -Port 15721 -Inform
    发布者 `ccswitch`，默认装在 `D:\Program Files (x86)\CC Switch\cc-switch.exe`
 2. cc-switch 装了但没跑 → 启动它（旧机设置为开机自启 + 最小化到托盘）
 3. 在跑但代理没开 → 设置里打开 `enableLocalProxy`
+4. **在跑、端口也通，但评审全专家失败** → 大概率是**当前选中的 provider 不接受引擎这种
+   调用**。先看引擎打印的健康检查原因（它现在会区分"连不上"和"上游拒绝"）：
+
+   ```sh
+   # 当前 provider 是谁
+   curl -s http://127.0.0.1:15721/status
+   # 真实调用一次（1 专家 1 轮，最便宜）
+   forge-council discuss "连通性验证：一句话说明你是什么模型" -r SystemArchitect -n 1 -q
+   ```
+
+   若报 HTTP 400 之类，说明 provider 需要额外的请求头。写进**本机的 `config.yaml`**：
+
+   ```yaml
+   proxy_headers:
+     x-opencode-session: "{uuid}"     # OpenCode Go 需要这个头，缺了就是 400 MissingSessionID
+   ```
+
+   `config.yaml` 是 gitignored、**不随迁移载荷走**（见 docs/deployment.md 第 5 节），
+   换机器时要么手抄，要么让用户确认这台机器该用哪个 provider。形状转换由 cc-switch 负责，
+   引擎不需要也不应该加协议层——只补请求头。
 
 链路真实可用性由 B8 的冒烟调用验证，不要只看端口通不通。
 

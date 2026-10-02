@@ -2,6 +2,7 @@
 
 Override defaults by editing config.yaml (gitignored) or via environment variables:
   FORGE_COUNCIL_PROXY_URL
+  FORGE_COUNCIL_PROXY_HEADERS
   FORGE_COUNCIL_MODEL_FAST
   FORGE_COUNCIL_MODEL_STRONG
 """
@@ -10,10 +11,12 @@ from __future__ import annotations
 
 import logging
 import os
+import uuid
 from pathlib import Path
 from typing import Any
 
 import yaml
+from anthropic import AsyncAnthropic
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +109,88 @@ def _normalize_api_key(raw_key: str | None) -> str:
     if raw_key in ("PROXY_MANAGED", "", "sk-dummy"):
         return "x"
     return raw_key
+
+
+# Placeholder replaced with a fresh uuid4 hex when the headers are resolved.
+_SESSION_PLACEHOLDER = "{uuid}"
+
+
+def _parse_header_spec(spec: str) -> dict[str, str]:
+    """Parse "name=value,name2=value2" into a dict, skipping malformed pairs."""
+    headers: dict[str, str] = {}
+    for pair in spec.split(","):
+        pair = pair.strip()
+        if not pair:
+            continue
+        name, sep, value = pair.partition("=")
+        if not sep or not name.strip():
+            logger.warning(
+                "Ignoring malformed header %r (expected name=value) in "
+                "FORGE_COUNCIL_PROXY_HEADERS",
+                pair,
+            )
+            continue
+        headers[name.strip()] = value.strip()
+    return headers
+
+
+def get_proxy_headers(config: dict[str, Any] | None = None) -> dict[str, str]:
+    """Extra request headers to send to the proxy (env var > config file).
+
+    Some gateways in front of the models require a header the Anthropic SDK never
+    sends. cc-switch's "OpenCode Go" provider, for example, rejects every request
+    with 400 MissingSessionID unless it carries ``x-opencode-session`` - the wire
+    *format* is not the problem (cc-switch converts it), so a generic header knob
+    is enough and the engine stays protocol-agnostic.
+
+    Config::
+
+        # config.yaml
+        proxy_headers:
+          x-opencode-session: "{uuid}"
+
+    Or ``FORGE_COUNCIL_PROXY_HEADERS="x-opencode-session={uuid}"``.
+
+    ``{uuid}`` is substituted once per call with a fresh uuid4 hex string, so every
+    call made by one process run shares one id - which is what "session" means to
+    the upstream. Any other value is passed through verbatim.
+    """
+    env_spec = os.environ.get("FORGE_COUNCIL_PROXY_HEADERS")
+    if env_spec is not None:
+        raw: dict[str, str] = _parse_header_spec(env_spec)
+    else:
+        configured = (config or load_config()).get("proxy_headers") or {}
+        if not isinstance(configured, dict):
+            logger.warning(
+                "Ignoring proxy_headers in config.yaml: expected a mapping, got %s",
+                type(configured).__name__,
+            )
+            return {}
+        raw = {str(k): "" if v is None else str(v) for k, v in configured.items()}
+
+    session_id = uuid.uuid4().hex
+    return {k: v.replace(_SESSION_PLACEHOLDER, session_id) for k, v in raw.items()}
+
+
+def build_async_client(
+    proxy_url: str | None = None,
+    api_key: str | None = None,
+) -> AsyncAnthropic:
+    """Build the Anthropic client for the local proxy.
+
+    Centralised so every call site (discussion, calibration, evolution) picks up
+    the same extra headers from :func:`get_proxy_headers` - a gateway that needs
+    one header must not have to be wired into four places.
+    """
+    kwargs: dict[str, Any] = {
+        "api_key": _normalize_api_key(api_key),
+        "base_url": proxy_url or get_proxy_url(),
+    }
+    headers = get_proxy_headers()
+    if headers:
+        # Sent on every request, including the health probe.
+        kwargs["default_headers"] = headers
+    return AsyncAnthropic(**kwargs)
 
 
 def get_defaults(config: dict[str, Any] | None = None) -> dict[str, Any]:

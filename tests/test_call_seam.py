@@ -10,9 +10,9 @@ breaker apply uniformly.  These tests verify the previously-bypassed paths
 from __future__ import annotations
 
 import pytest
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
-from forge_council.engine import CouncilEngine
+from forge_council.engine import CouncilEngine, describe_proxy_failure
 from forge_council.models import AgentRole, DiscussionRound
 
 
@@ -321,6 +321,51 @@ class TestHealthCheck:
         assert engine._circuit_breaker.state == "open"
         # Breaker open → no probe; must not raise, just returns False.
         assert await engine.check_health() is False
+
+    @pytest.mark.asyncio
+    async def test_dead_proxy_reason_points_at_the_proxy(self) -> None:
+        engine = _failing_engine()
+        assert await engine.check_health() is False
+        assert "cannot reach the proxy" in engine.health_failure_reason
+
+    @pytest.mark.asyncio
+    async def test_upstream_rejection_is_not_called_unreachable(self) -> None:
+        """A 400 from the provider used to be reported as "the proxy is unreachable",
+        which sent the reader to check a proxy that was up and serving. 2026-10-02:
+        cc-switch's provider wanted an x-opencode-session header; the message cost an
+        hour of pointing at the wrong layer."""
+        import anthropic
+
+        response = MagicMock()
+        response.status_code = 400
+        engine = CouncilEngine()
+        engine.client = MagicMock()
+        engine.client.messages.create = AsyncMock(
+            side_effect=anthropic.APIStatusError(
+                "400 - Request is missing x-opencode-session", response=response, body=None
+            )
+        )
+        assert await engine.check_health() is False
+        reason = engine.health_failure_reason
+        assert "upstream rejected the request" in reason
+        assert "HTTP 400" in reason
+        assert "unreachable" not in reason
+
+    def test_describe_proxy_failure_covers_the_layers(self) -> None:
+        import anthropic
+
+        response = MagicMock()
+        response.status_code = 503
+        assert "cannot reach the proxy" in describe_proxy_failure(
+            ConnectionError("refused"), "http://127.0.0.1:15721"
+        )
+        assert "HTTP 503" in describe_proxy_failure(
+            anthropic.APIStatusError("bad gateway", response=response, body=None),
+            "http://127.0.0.1:15721",
+        )
+        assert "did not answer in time" in describe_proxy_failure(
+            TimeoutError("timed out"), "http://127.0.0.1:15721"
+        )
 
 
 class TestTruncationMarker:

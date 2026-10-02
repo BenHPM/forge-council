@@ -9,9 +9,8 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from anthropic import AsyncAnthropic
 
-from forge_council.config import _normalize_api_key
+from forge_council.config import _normalize_api_key, build_async_client
 from forge_council.engine import CouncilEngine
 from forge_council.json_utils import extract_json, extract_response_text
 from forge_council.memory import RoleMemory
@@ -97,7 +96,7 @@ class EvolutionEngine:
             self.client = client
         else:
             self.api_key = _normalize_api_key(api_key)
-            self.client = AsyncAnthropic(api_key=self.api_key, base_url=proxy_url)
+            self.client = build_async_client(proxy_url, self.api_key)
 
     async def evolve_role(
         self,

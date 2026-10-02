@@ -13,12 +13,16 @@
 
 | # | 东西 | 旧机位置 | 在仓库里？ | 新机器怎么办 |
 |---|------|---------|-----------|-------------|
-| 1 | 仓库本体 | `D:\ProgramData\Projects\ForgeCouncil` | ✅ | `git clone`，**路径必须一致** |
+| 1 | 仓库本体 | `D:\ProgramData\Projects\ForgeCouncil` | ✅ | `git clone`，**路径不必与旧机一致** |
 | 2 | Python 包（editable） | 系统 Python 3.13 site-packages | ✅ 源码 | `pip install -e .` |
 | 3 | cc-switch（模型来源） | `C:\Users\<user>\.cc-switch\` | ❌ 含密钥 | 整体复制目录 |
 | 4 | Claude Code 配置 | `C:\Users\<user>\.claude\` | ❌ | 见第 4 节（符号链接 + 若干本地文件） |
 | 5 | 评审数据与成长数据 | `C:\Users\<user>\.forge-council\` | ❌ | **必须复制**，见第 5 节 |
-| 6 | forge CLI（可选） | 未安装 | ❌ | 不装也行，见第 4 节说明 |
+| 6 | 本机引擎配置（`config.yaml`） | 仓库根目录 | ❌ gitignored | **手工重建**：provider 需要额外请求头时靠它，见第 3 节 |
+| 7 | forge CLI（可选） | 未安装 | ❌ | 不装也行，见第 4 节说明 |
+
+第 6 项是 2026-10-02 才浮出来的：`config.yaml` 既不在 git、也不进 `migration/` 载荷，
+漏了它的症状是"代理通、端口开、但评审全专家失败（HTTP 400）"。
 
 **最容易被漏掉、代价最大的是第 5 项**：那是跨项目积累的全部评审会话与 L1/L2/L3 成长数据，
 仓库里没有，丢了就是从头再来。
@@ -117,14 +121,38 @@ C:\Users\<user>\.cc-switch\          # 主要是 cc-switch.db（44 MB，含 23 �
 再在设置里确认 `enableLocalProxy = true`（本地代理开关，旧机为 true）。
 这样 provider 与密钥全部保留，不需要重新录入。
 
-### 当前映射快照（2026-09-23）
+### 当前映射快照（2026-09-23；provider 会变，见下）
 
 当前选中 provider：**Command Code**（`https://api.commandcode.ai/provider/v1`），
 四个 tier 全部映射到 `deepseek/deepseek-v4.1-flash`。
+（2026-10-02 实测时选中的是 **OpenCode Go** —— 同一套映射思路，但多一个请求头要求，
+见下。）
 
 ForgeCouncil 发送**裸 tier 名**（`haiku`/`fable`/`sonnet`/`opus`），
 由 cc-switch 通过 `ANTHROPIC_DEFAULT_*_MODEL` 映射——详见
 [model-call-conventions.md](model-call-conventions.md)。**不要**在代码里硬编码 Claude 版本 ID。
+
+### provider 兼容性：形状转换在 cc-switch，缺的请求头在引擎侧补（2026-10-02 实测）
+
+cc-switch 的 provider 可以是 OpenAI Chat Completions 形状（例如 **OpenCode Go**，
+DB 里 `meta.apiFormat = openai_chat`）——**形状转换由 cc-switch 完成**，引擎说 Anthropic
+是对的，不需要也不应该为此加协议层。
+
+但这类上游可能要求一个 Claude Code 客户端会带、裸 SDK 调用不带的请求头。OpenCode Go 要
+`x-opencode-session`，缺了就是 `400 MissingSessionID`，表现为"代理通、端口开、但全专家失败"。
+补法是本仓库根目录的 **`config.yaml`**（gitignored）：
+
+```yaml
+proxy_headers:
+  x-opencode-session: "{uuid}"
+```
+
+- 判定顺序：`curl -s http://127.0.0.1:15721/status` 看 `current_provider`；再跑一次
+  `forge-council discuss "连通性验证" -r SystemArchitect -n 1 -q`。引擎的健康检查会区分
+  "连不上"与"上游拒绝（HTTP 400）"，按提示定位。
+- 换 provider 后若报 400，先去掉 `proxy_headers` 再试（别的 provider 可能不需要）。
+- ⚠️ **`config.yaml` 不在任何迁移通道里**：它既不在 git（gitignored），也不在
+  `migration/` 载荷里。新机器上必须手工重建——这一步漏了，症状就是上面那个 400。
 
 provider 会随订阅切换而变，需要最新映射时重新导出（只读，密钥自动打码）：
 

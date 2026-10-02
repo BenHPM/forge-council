@@ -124,6 +124,59 @@ ForgeCouncil 必须发裸 tier 名让 cc-switch 按订阅映射。
 必须经 `resolve_model_id()` 解析默认模型**——它们曾各自硬编码
 `claude-sonnet-4-6`，绕过 tier-alias 约定（2026-09-09 修复）。
 
+## 核心约束 3：上游要的请求头用 `proxy_headers` 提供，不在引擎里加协议层
+
+### 失败模式
+
+2026-10-02：cc-switch 选中的 provider 是 **OpenCode Go**（OpenAI Chat Completions 形状，
+cc-switch 里 `meta.apiFormat = openai_chat`，四个 tier 都映射到 `deepseek-v4.1-flash`）。
+**形状转换是 cc-switch 在做**——引擎依旧只说 Anthropic。真正缺的是一个请求头：上游要求
+每次请求带 `x-opencode-session`，否则 400 `MissingSessionID`。Claude Code 客户端会带
+（所以它一切正常），裸 Anthropic SDK 调用不带（所以引擎全专家失败）。
+
+实测四个变体，定位得很干脆：
+
+| 变体 | 结果 |
+|------|------|
+| 裸调用（引擎当时的做法） | 400 MissingSessionID |
+| 带 `metadata.user_id` | 400（cc-switch 不会把它翻成该头） |
+| 带 `x-opencode-session` 头 | 成功，model 解析为 `deepseek-v4.1-flash` |
+| 两者都给 | 成功 |
+
+### 规则 R7：给引擎一个通用的额外请求头入口，不写死某个 provider
+
+`config.yaml`（gitignored）或环境变量：
+
+```yaml
+proxy_headers:
+  x-opencode-session: "{uuid}"
+```
+
+```sh
+FORGE_COUNCIL_PROXY_HEADERS="x-opencode-session={uuid}"
+```
+
+- `{uuid}` 每次解析生成一个 uuid4 hex：**一次运行内所有调用共用一个 id**（这就是上游语义里
+  的 session），下一个 client 换新 id。其他值原样发送。
+- 环境变量优先于 config.yaml；格式 `k=v,k2=v2`，畸形项跳过并告警。
+- 讨论、校准、进化、健康探测全部经 `config.build_async_client()` 建 client，所以这一套头
+  对所有调用生效（四个调用点各建一次 client 是最初漏掉它的原因）。
+- 直连 Anthropic 时配置留空即可（不发送这个 kwarg），不要把它变成硬编码。
+
+### 规则 R8：健康检查的失败文案必须指向正确的层
+
+`describe_proxy_failure()` 按异常分类，CLI 原样打印，并同时给出两条排查方向
+（代理没开 / provider 不兼容）：
+
+| 异常 | 文案 |
+|------|------|
+| `APIConnectionError` / `ConnectionError` / `OSError` | cannot reach the proxy at &lt;url&gt; |
+| HTTP 4xx/5xx | the proxy is up, but the upstream rejected the request (HTTP 400): … |
+| 超时 | the proxy did not answer in time |
+
+"代理不可达"与"代理答了但上游拒绝"是两个不同层的故障。此前一律报"unreachable"，把排查
+引向一个其实在正常服务（当时成功率 94.7%）的代理。
+
 ## 背景
 
 - 元评审层（L1）haiku→sonnet 修复、校准 `--all` 批量命令、进化产出落地、
@@ -139,4 +192,8 @@ ForgeCouncil 必须发裸 tier 名让 cc-switch 按订阅映射。
     `EVOLUTION_ERROR` + 原始输出；
   - `_build_outcome_summary` 头尾窗口包含末尾推荐；
   - 校准 prompt 不再含可回显的示例 notes。
+- R7/R8：`tests/test_comprehensive.py::TestConfig`（`proxy_headers` 的配置/环境变量优先级、
+  `{uuid}` 单次解析共用同一 id、畸形项跳过、`build_async_client` 只在有配置时带
+  `default_headers`）与 `tests/test_call_seam.py::TestHealthCheck`（上游 4xx 不得报成
+  "unreachable"、连不上/超时各自归位）。
 - 回归：`python -m pytest tests/`（全绿）。

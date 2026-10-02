@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sqlite3
 import sys
 from pathlib import Path
@@ -18,7 +19,9 @@ from forge_council.cli import cli
 from forge_council.config import (
     DEFAULT_TIER_MODELS,
     DEFAULT_PROXY_URL,
+    build_async_client,
     get_defaults,
+    get_proxy_headers,
     get_proxy_url,
     get_role_overrides,
     load_config,
@@ -848,6 +851,73 @@ class TestConfig:
         with patch("forge_council.config.CONFIG_PATH", config_file):
             result = load_config()
             assert result["proxy_url"] == "http://custom:8080"
+
+    # ─── Extra proxy headers ──────────────────────────────────────────────────
+    # Some gateways behind cc-switch reject the SDK's requests unless they carry a
+    # header the SDK never sends (OpenCode Go wants x-opencode-session; a 400
+    # MissingSessionID is what a bare call gets).  The knob is generic on purpose:
+    # the wire format is the proxy's business, a missing header is the client's.
+
+    def test_proxy_headers_empty_when_unconfigured(self):
+        with patch("forge_council.config.CONFIG_PATH") as mock_path:
+            mock_path.exists.return_value = False
+            assert get_proxy_headers() == {}
+
+    def test_proxy_headers_read_from_config(self, tmp_path):
+        config_file = tmp_path / "config.yaml"
+        config_file.write_text(
+            "proxy_headers:\n  x-opencode-session: a-fixed-value\n", encoding="utf-8"
+        )
+        with patch("forge_council.config.CONFIG_PATH", config_file):
+            assert get_proxy_headers() == {"x-opencode-session": "a-fixed-value"}
+
+    def test_proxy_headers_uuid_placeholder_is_one_id_per_run(self, tmp_path):
+        config_file = tmp_path / "config.yaml"
+        config_file.write_text(
+            'proxy_headers:\n  x-session: "{uuid}"\n  x-trace: "run-{uuid}-end"\n',
+            encoding="utf-8",
+        )
+        with patch("forge_council.config.CONFIG_PATH", config_file):
+            first = get_proxy_headers()
+        assert re.fullmatch(r"[0-9a-f]{32}", first["x-session"])
+        # One id shared by every header of one resolution (that is the session),
+        # a fresh one for the next client built.
+        assert first["x-trace"] == f"run-{first['x-session']}-end"
+        with patch("forge_council.config.CONFIG_PATH", config_file):
+            assert get_proxy_headers()["x-session"] != first["x-session"]
+
+    def test_proxy_headers_env_overrides_config(self, monkeypatch):
+        monkeypatch.setenv("FORGE_COUNCIL_PROXY_HEADERS", "x-one=1,x-two=2")
+        assert get_proxy_headers({"proxy_headers": {"x-ignored": "yes"}}) == {
+            "x-one": "1",
+            "x-two": "2",
+        }
+
+    def test_proxy_headers_env_skips_malformed_pairs(self, monkeypatch):
+        monkeypatch.setenv(
+            "FORGE_COUNCIL_PROXY_HEADERS", "good=1, garbage, =novalue, spaced = v "
+        )
+        assert get_proxy_headers({}) == {"good": "1", "spaced": "v"}
+
+    def test_proxy_headers_ignores_non_mapping_config(self):
+        assert get_proxy_headers({"proxy_headers": ["nope"]}) == {}
+
+    def test_build_async_client_carries_configured_headers(self, monkeypatch):
+        monkeypatch.setenv("FORGE_COUNCIL_PROXY_HEADERS", "x-session={uuid}")
+        with patch("forge_council.config.AsyncAnthropic") as client_cls:
+            build_async_client("http://127.0.0.1:15721", "PROXY_MANAGED")
+        kwargs = client_cls.call_args.kwargs
+        assert kwargs["base_url"] == "http://127.0.0.1:15721"
+        assert kwargs["api_key"] == "x"  # sentinels still normalised
+        assert re.fullmatch(r"[0-9a-f]{32}", kwargs["default_headers"]["x-session"])
+
+    def test_build_async_client_omits_headers_when_unconfigured(self, monkeypatch):
+        monkeypatch.delenv("FORGE_COUNCIL_PROXY_HEADERS", raising=False)
+        with patch("forge_council.config.AsyncAnthropic") as client_cls, patch(
+            "forge_council.config.get_proxy_headers", return_value={}
+        ):
+            build_async_client("http://127.0.0.1:15721")
+        assert "default_headers" not in client_cls.call_args.kwargs
 
 
 # ─── Config Defaults Tests ────────────────────────────────────────────────────
