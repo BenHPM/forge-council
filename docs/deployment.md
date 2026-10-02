@@ -33,7 +33,7 @@
 | 脚本 | 作用 | 详见 |
 |------|------|------|
 | `scripts/link-skills.ps1` | 把 agents + 7 个 council 技能挂到 `~/.claude`（Junction） | 第 4.1 节 |
-| `scripts/restore-migration.ps1` | **新机器**：校验并恢复 `migration/` 载荷（数据 + `~/.claude` 非仓库部分 + `settings.json` 合并） | 第 5 节 |
+| `scripts/restore-migration.ps1` | **新机器**：校验载荷 → 按 session id 合并数据（默认并集）→ 恢复 `~/.claude` 非仓库部分 → 合并 `settings.json` | 第 5 节 |
 | `scripts/verify-deployment.ps1` | **新机器**：一条命令跑完第 6 节的全部检查，带 PASS/FAIL 与退出码 | 第 6 节 |
 | `scripts/backup-data.ps1` | **旧机器**：备份 `~/.forge-council` + 持久记忆 | 第 5 节 |
 | `scripts/pack-migration.ps1` | **旧机器**：把上面两样打包进 `migration/` 走 git 过去 | 第 5 节 |
@@ -305,7 +305,7 @@ pack 侧现在整棵重建，挡住了"重新打包又把旧的带回来"，但"
 
 | 载荷内容 | 范围 | 理由 |
 |---------|------|------|
-| `forge-council/`（会话层 + `growth/`） | 全部项目 | 评审历史本身，跨项目都要带走 |
+| `forge-council/`（会话层 + `growth/`） | 全部项目 | 评审历史本身，跨项目都要带走；库副本 VACUUM、不带 `reports/` |
 | `config.yaml`（仓库根） | 本机一份 | gitignored，载荷是它唯一的自动通道；provider 要额外请求头时靠它 |
 | `claude-home/projects/*/memory/` | **只带本项目**（`-AllProjectMemory` 放宽），且以**项目名**为键 | 各项目的持久记忆互相独立 |
 | `claude-home/skills/*` | 不带任何 council 技能 | 那 7 个由仓库经 `link-skills.ps1` 提供 |
@@ -360,6 +360,32 @@ git pull
 `verify-deployment.ps1` 在 `payload scope` 段把「载荷里出现别家项目的 memory」或「出现
 council 技能副本」记为 **FAIL**：看到就说明手上这份载荷是重打之前的旧版本，不是本机部署
 出了问题。
+
+#### 会话数据按 id 合并，不按文件覆盖
+
+会话的"身份"是它的 **id**，不是文件名或路径。所以还原不再把载荷的目录树覆盖过来，而是
+**按 id 合并**（`scripts/lib/merge_sessions.py`），三种语义各自显式：
+
+| 模式 | 语义 | 什么时候用 |
+|------|------|-----------|
+| 默认 | **并集**：载荷里有的、本机没有的会话被加入（含逐字稿），本机已有的原样保留；跑两次不会重复 | 平时。多机都写过也不会丢东西 |
+| `-Prune` | 载荷是权威：本机有、载荷里没有的会话被删除，连同它的逐字稿与**经验**（data-hygiene R5） | 交班/归零，确认载荷已覆盖全部历史之后 |
+| `-Force` | 用载荷整棵树替换 `~/.forge-council`（先备份成 `.bak-<时间戳>`） | 从已知良好快照做一次彻底重置 |
+
+只有 `-Prune` 会删东西，所以它是显式开关：**"源端删掉的"与"这台机器从来没有过"在默认
+模式下不会混为一谈**——这正是旧的文件级复制永远表达不了、导致 2026-09-28 那次 427 条
+已删会话复活的原因。另：**载荷里没有对应归档的本机项目会保留并报告**（`not in the
+payload - kept as-is`），因为"打包机没有这个项目"不等于"这个项目被删了"。
+
+成长层（`growth/`）不走这套：它有自己的并集通道（`growth-import` + 文本基线），所以载荷里的
+`growth/experiences.db` 只在**本机没有**时才放，绝不覆盖（覆盖会丢掉还没进基线的本地经验）。
+
+#### 载荷不带什么东西（派生品与已删内容）
+
+| 不带 | 为什么 | 怎么拿回来 |
+|------|--------|-----------|
+| `reports/*.md`（1.24 MB / 16 个） | 同一场会话的**渲染稿**，与 `sessions/*.md` 内容重复 | `forge-council report --id <session-id>`（写回 `<数据目录>/reports/`） |
+| SQLite 自由页 | `auto_vacuum=0` 时删除的行不会归还给文件——**已删会话的内容会物理留在库里并随载荷走**（实测曾占 2.0 MB / 7.2 MB） | pack 对载荷里的库副本执行 `VACUUM`（WAL 也会被 checkpoint 进主文件） |
 
 ### 成长层通道：`growth/`（`git pull` 即升级）
 
@@ -417,7 +443,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify-deployment.ps
 
 它检查：仓库与分支、Python ≥ 3.10、editable 安装、8 个 Junction 指向本仓库、
 `settings.json` 关键键、`~/.forge-council` 与成长文件、**每个项目的会话数与载荷基线是否吻合**、
-**载荷范围**（第 5 节）、**数据卫生**（R3 空壳 WARN / R5 孤儿 FAIL，见 data-hygiene.md）、
+**载荷范围**（第 5 节）、**数据卫生**（R3 空壳 WARN / R5 孤儿 FAIL / L2 待校准队列 WARN /
+可回收空间 WARN，见 data-hygiene.md）、
 cc-switch 代理端口、git hooks。加 `-WithTests` 才跑 pytest。
 
 「载荷范围」这几条是对 `migration/` 本身的断言，不看本机状态：载荷里出现其他项目的

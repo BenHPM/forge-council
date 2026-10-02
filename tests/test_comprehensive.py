@@ -913,7 +913,43 @@ class TestConfig:
         assert kwargs["api_key"] == "x"  # sentinels still normalised
         assert re.fullmatch(r"[0-9a-f]{32}", kwargs["default_headers"]["x-session"])
 
-    # -- output ceilings ------------------------------------------------------
+    # -- report re-render -----------------------------------------------------
+# Reports are derived output and no longer travel in the payload, so the
+# regeneration path is part of the contract: any stored session must be able to
+# produce its report again.
+
+    def test_report_regenerates_from_the_store(self, tmp_path, session_with_rounds):
+        from forge_council.store import DiscussionStore
+
+        store = DiscussionStore(db_path=tmp_path / "forge_council.db")
+        store.save(session_with_rounds)
+        out = tmp_path / "rendered.md"
+        result = CliRunner().invoke(cli, ["report", "--id", session_with_rounds.id,
+                                          "--data-dir", str(tmp_path), "-o", str(out)])
+        assert result.exit_code == 0, result.output
+        text = out.read_text(encoding="utf-8")
+        assert text.startswith("# ForgeCouncil Discussion Report")
+        assert "## Round 1" in text and "## Synthesis" in text
+        assert "Agreed on modular monolith approach" in text
+
+    def test_report_without_output_writes_into_reports_dir(self, tmp_path, session_with_rounds):
+        from forge_council.store import DiscussionStore
+
+        store = DiscussionStore(db_path=tmp_path / "forge_council.db")
+        store.save(session_with_rounds)
+        result = CliRunner().invoke(cli, ["report", "--id", session_with_rounds.id,
+                                          "--data-dir", str(tmp_path)])
+        assert result.exit_code == 0, result.output
+        assert len(list((tmp_path / "reports").glob(f"*_{session_with_rounds.id}.md"))) == 1
+
+    def test_report_unknown_id_fails(self, tmp_path):
+        result = CliRunner().invoke(cli, ["report", "--id", "doesnotexist",
+                                          "--data-dir", str(tmp_path)])
+        assert result.exit_code == 1
+        assert "not found" in result.output
+
+
+# -- output ceilings ------------------------------------------------------
     # A ceiling nobody can raise leaves the truncation marker as the only remedy
     # (2026-10-02: 7/7 members and 7/7 summaries hit theirs on one upstream).
 

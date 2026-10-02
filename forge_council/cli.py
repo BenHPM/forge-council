@@ -2177,6 +2177,34 @@ def history(limit: int, discussion_id: str | None, data_dir: str | None, as_json
     console.print("\n[dim]Use 'forge-council history --id <id>' to view a discussion.[/dim]")
 
 
+@cli.command(name="report")
+@click.option("--id", "discussion_id", required=True, help="Discussion ID to re-render.")
+@click.option("--out", "-o", "output", type=click.Path(dir_okay=False),
+              help="Where to write it. Defaults to <data>/reports/<date>_<id>.md")
+@click.option("--data-dir", "data_dir", type=click.Path(file_okay=False, dir_okay=True),
+              help="Directory for ForgeCouncil data. Defaults to ~/.forge-council/projects/<project-name>/.")
+def report(discussion_id: str, output: str | None, data_dir: str | None):
+    """Re-render a discussion's Markdown report from the store.
+
+    A report is derived output - the same session rendered again - so the migration
+    payload stopped carrying reports/*.md (they were 1.2 MB of the 12.5 MB session
+    layer, duplicating sessions/*.md in a different layout). This is how one comes
+    back: after a restore, or for a session that was stored without an --output.
+    """
+    store = _get_store(data_dir)
+    session = store.load(discussion_id)
+    if session is None:
+        console.print(f"[red]Discussion '{discussion_id}' not found.[/red]")
+        sys.exit(1)
+    if not output:
+        report_dir = resolve_data_dir(data_dir) / "reports"
+        report_dir.mkdir(parents=True, exist_ok=True)
+        output = str(report_dir / f"{session.created_at.strftime('%Y%m%d')}_{session.id}.md")
+    Path(output).parent.mkdir(parents=True, exist_ok=True)
+    _save_report(session, Path(output))
+    console.print(f"[green]Report written:[/green] {output}")
+
+
 @cli.command(name="scan")
 @click.argument("project_path", type=click.Path(exists=True))
 @click.option("--tool", "-t", type=click.Choice(["auto", "tach", "basic"]), default="auto",

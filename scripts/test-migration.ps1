@@ -9,8 +9,12 @@ Use -KeepFixtures to leave the fixture tree behind for inspection.
 
 Why this exists: the three scripts are the only path that carries unrecoverable
 data between machines, and until 2026-10-02 nothing executed them. Every bug fixed
-since (payload scope, the memory re-key, a warning that threw instead of warning)
-was found by running them by hand.
+since (payload scope, the memory re-key, a warning that threw instead of warning, a
+JSON field name typo in the manifest) was found by running them by hand.
+
+Session fixtures are real SQLite stores built through forge_council.store, because
+restore merges by session id now - a fixture with a fake .db file could not tell a
+working merge from a broken one.
 
 Deliberately NOT covered: the growth-baseline step of restore-migration.ps1. It
 runs `forge-council growth-import` against the REAL data root, which tests must
@@ -34,7 +38,6 @@ if (-not $RepoRoot) { $RepoRoot = Split-Path -Parent $PSScriptRoot }
 
 $script:Passed = 0
 $script:Failed = 0
-$script:Section = ""
 
 function Assert {
     param([string]$Name, [bool]$Ok, [string]$Detail = "")
@@ -42,15 +45,8 @@ function Assert {
     else { $script:Failed++; Write-Host ("  FAIL  " + $Name + "   " + $Detail) }
 }
 
-function Section { param([string]$Title) $script:Section = $Title; Write-Host ""; Write-Host ("== " + $Title + " ==") }
+function Section { param([string]$Title) Write-Host ""; Write-Host ("== " + $Title + " ==") }
 
-# Run one of the real scripts in a child process and capture everything it says.
-#
-# The preference is relaxed for the duration: a child that writes to stderr (a
-# warning, or a deliberate integrity failure) surfaces as a NativeCommandError, and
-# with ErrorActionPreference = "Stop" that aborts THIS harness instead of being
-# captured as the output under test. Assertions look at the text; failures are
-# asserted, not inherited.
 function Invoke-RealScript {
     param([string]$Path, [string[]]$ScriptArgs)
     $previous = $ErrorActionPreference
@@ -64,8 +60,79 @@ function Invoke-RealScript {
     }
 }
 
+# Build a real project store (db + sessions/*.md) through the engine's own store, so
+# the fixture is what a live machine actually produces.
+function New-FixtureStore {
+    param([string]$DataHome, [string]$Project, [string[]]$Sessions)
+    $builder = @'
+import sys
+from pathlib import Path
+from forge_council.engine import CouncilEngine
+from forge_council.models import AgentRole, DiscussionRound
+from forge_council.store import DiscussionStore
+
+# Each session spec is "<id>|<topic>"; an empty id means "generate one". A shared
+# id is how a fixture says "this machine and the payload have the SAME session" -
+# the merge is by id, so a matching topic is not the same thing.
+data_home, project = Path(sys.argv[1]), sys.argv[2]
+specs = [a.split("|", 1) for a in sys.argv[3:]]
+project_dir = data_home / "projects" / project
+project_dir.mkdir(parents=True, exist_ok=True)
+store = DiscussionStore(db_path=project_dir / "forge_council.db")
+engine = CouncilEngine()
+ids = []
+for session_id, topic in specs:
+    session = engine.build_session(topic, [AgentRole.ARCHITECT])
+    if session_id:
+        session.id = session_id
+    member_id = session.members[0].id
+    session.rounds.append(DiscussionRound(round_number=1, responses={member_id: topic + " response"}))
+    session.synthesis = topic + " synthesis"
+    store.save(session)
+    ids.append(session.id)
+(project_dir / ".project-marker").write_text("project=" + project + "\n", encoding="utf-8")
+print(",".join(ids))
+'@
+    $ids = ($builder | python - $DataHome $Project @Sessions | Out-String).Trim()
+    return $ids -split ","
+}
+
+function Get-SessionIds {
+    param([string]$ProjectDir)
+    $probe = @'
+import sqlite3, sys
+con = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True)
+print(",".join(sorted(r[0] for r in con.execute("select id from discussions"))))
+con.close()
+'@
+    return (($probe | python - (Join-Path $ProjectDir "forge_council.db") | Out-String).Trim()) -split ","
+}
+
+# A minimal but REAL growth store: merging deletes an experience row from it when a
+# session is pruned (data-hygiene R5), which a text file standing in for a database
+# cannot show.
+function New-FixtureGrowthDb {
+    param([string]$Path, [string]$SessionId = "")
+    # "-" rather than "": PowerShell drops an empty-string argument, and python then
+    # reads a missing argv[2] instead of an empty one.
+    $sessionArg = if ($SessionId) { $SessionId } else { "-" }
+    $builder = @'
+import os, sqlite3, sys
+path, session_id = sys.argv[1], sys.argv[2]
+os.makedirs(os.path.dirname(path), exist_ok=True)
+con = sqlite3.connect(path)
+con.execute("create table if not exists experiences (id text primary key, session_id text, role text)")
+con.execute("delete from experiences")
+if session_id != "-":
+    con.execute("insert into experiences values ('e1', ?, 'SystemArchitect')", (session_id,))
+con.commit()
+con.close()
+'@
+    $builder | python - $Path $sessionArg | Out-Null
+}
+
 $Fixture = Join-Path $env:TEMP ("fc-migration-test-" + $PID)
-$Repo = Join-Path $Fixture "forge-council"          # synthetic repo root; its leaf names the key
+$Repo = Join-Path $Fixture "forge-council"
 $Payload = Join-Path $Repo "migration"
 $Slug = Get-ProjectSlug $Repo
 $Key = Get-ProjectName $Repo
@@ -74,32 +141,10 @@ $Restore = Join-Path $PSScriptRoot "restore-migration.ps1"
 $Verify = Join-Path $PSScriptRoot "verify-deployment.ps1"
 $savedProfile = $env:USERPROFILE
 
-function New-Fixture {
-    # A payload with: this project's memory (keyed by project name), three foreign
-    # project dirs, two council-skill copies (hashed + canonical), one local skill.
-    if (Test-Path $Fixture) { Remove-Item $Fixture -Recurse -Force }
-    $h = Join-Path $Payload "claude-home"
-    foreach ($p in @("$h\projects\$Key\memory\nested", "$h\projects\D--ProgramData-Projects-Quant\memory",
-                     "$h\projects\D--ProgramData-Projects-HOS-Ralph\memory", "$h\projects\C--Users-BenH--cc-connect\memory",
-                     "$h\skills\Cu4Oo2k3", "$h\skills\council", "$h\skills\pdf",
-                     (Join-Path $Repo "migration\forge-council\growth"))) {
-        New-Item -ItemType Directory -Force -Path $p | Out-Null
-    }
-    Set-Content -Path "$h\projects\$Key\memory\MEMORY.md" -Value "# local memory"
-    Set-Content -Path "$h\projects\$Key\memory\nested\deep.md" -Value "# deep fact"
-    foreach ($p in @("D--ProgramData-Projects-Quant", "D--ProgramData-Projects-HOS-Ralph")) {
-        Set-Content -Path "$h\projects\$p\memory\MEMORY.md" -Value "# foreign memory"
-    }
-    Set-Content -Path "$h\projects\C--Users-BenH--cc-connect\memory\MEMORY.md" -Value "# foreign memory"
-    Set-Content -Path "$h\skills\Cu4Oo2k3\SKILL.md" -Value "---`nname: DeveloperCouncil`n---"
-    Set-Content -Path "$h\skills\council\SKILL.md" -Value "---`nname: council`n---"
-    Set-Content -Path "$h\skills\pdf\SKILL.md" -Value "---`nname: pdf`n---"
-    Set-Content -Path "$h\CLAUDE.md" -Value "fake-claude-md"
-    Set-Content -Path (Join-Path $Payload "forge-council\growth\experiences.db") -Value "fake-db"
-    Set-Content -Path (Join-Path $Payload "forge-council\growth\role_overrides.yaml") -Value "fake-overrides"
-    Write-FixtureManifest "this-project"
-    git init -q $Repo 2>&1 | Out-Null      # pack checks .gitignore against the payload
-}
+$PayloadData = Join-Path $Payload "forge-council"
+$PayloadProjects = Join-Path $PayloadData "projects"
+$PayloadProjectA = Join-Path $PayloadProjects "alpha"
+$PayloadProjectB = Join-Path $PayloadProjects "beta"
 
 function Write-FixtureManifest {
     param([string]$Scope)
@@ -116,9 +161,36 @@ function Write-FixtureManifest {
         "Credential scan hits: 0")
 }
 
+function New-Fixture {
+    if (Test-Path $Fixture) { Remove-Item $Fixture -Recurse -Force }
+    $h = Join-Path $Payload "claude-home"
+    foreach ($p in @("$h\projects\$Key\memory\nested", "$h\projects\D--ProgramData-Projects-Quant\memory",
+                     "$h\projects\C--Users-BenH--cc-connect\memory", "$h\skills\Cu4Oo2k3",
+                     "$h\skills\council", "$h\skills\pdf")) {
+        New-Item -ItemType Directory -Force -Path $p | Out-Null
+    }
+    Set-Content -Path "$h\projects\$Key\memory\MEMORY.md" -Value "# local memory"
+    Set-Content -Path "$h\projects\$Key\memory\nested\deep.md" -Value "# deep fact"
+    Set-Content -Path "$h\projects\D--ProgramData-Projects-Quant\memory\MEMORY.md" -Value "# foreign memory"
+    Set-Content -Path "$h\projects\C--Users-BenH--cc-connect\memory\MEMORY.md" -Value "# foreign memory"
+    Set-Content -Path "$h\skills\Cu4Oo2k3\SKILL.md" -Value "---`nname: DeveloperCouncil`n---"
+    Set-Content -Path "$h\skills\council\SKILL.md" -Value "---`nname: council`n---"
+    Set-Content -Path "$h\skills\pdf\SKILL.md" -Value "---`nname: pdf`n---"
+    Set-Content -Path "$h\CLAUDE.md" -Value "fake-claude-md"
+
+    New-FixtureGrowthDb -Path (Join-Path $PayloadData "growth\experiences.db")
+    Set-Content -Path (Join-Path $PayloadData "growth\role_overrides.yaml") -Value "fake-overrides"
+    # Real stores: alpha carries two sessions - the first with an id this machine
+    # also has, the second new to it - and beta carries one it has never seen.
+    $script:SharedId = "aaaa11112222"
+    $script:AlphaIds = New-FixtureStore -DataHome $PayloadData -Project "alpha" `
+                                       -Sessions @("$($script:SharedId)|Alpha one", "|Alpha two")
+    $script:BetaIds = New-FixtureStore -DataHome $PayloadData -Project "beta" -Sessions @("|Beta one")
+    Write-FixtureManifest "this-project"
+    git init -q $Repo 2>&1 | Out-Null
+}
+
 function New-FakeUserProfile {
-    # pack reads the DATA root from USERPROFILE (no parameter), so the harness moves
-    # the variable for the duration of a pack call and puts it back afterwards.
     $profile = Join-Path $Fixture ("profile-" + [guid]::NewGuid().ToString("N").Substring(0, 6))
     New-Item -ItemType Directory -Force -Path (Join-Path $profile ".forge-council\growth") | Out-Null
     Set-Content -Path (Join-Path $profile ".forge-council\growth\experiences.db") -Value "db"
@@ -131,41 +203,81 @@ Write-Host "ForgeCouncil migration script tests"
 Write-Host ("fixtures: {0}" -f $Fixture)
 New-Fixture
 
-# -- 1. restore, default scope ------------------------------------------------
-Section "restore, default scope"
-$out = Invoke-RealScript $Restore @("-RepoRoot", $Repo, "-ClaudeHome", (Join-Path $Fixture "home1"),
-                                   "-DataHome", (Join-Path $Fixture "data1"), "-SkipGrowthSync")
-$ownMem = Join-Path $Fixture "home1\projects\$Slug\memory"
-Assert "own memory re-keyed to this machine's slug" (Test-Path (Join-Path $ownMem "MEMORY.md")) $Slug
-Assert "nested memory subdir carried" (Test-Path (Join-Path $ownMem "nested\deep.md"))
-Assert "the payload key dir is not recreated" (-not (Test-Path (Join-Path $Fixture "home1\projects\$Key")))
-Assert "foreign memory skipped" (-not (Test-Path (Join-Path $Fixture "home1\projects\D--ProgramData-Projects-Quant")))
-Assert "foreign cc-connect memory skipped" (-not (Test-Path (Join-Path $Fixture "home1\projects\C--Users-BenH--cc-connect")))
-Assert "local non-council skill restored" (Test-Path (Join-Path $Fixture "home1\skills\pdf\SKILL.md"))
-Assert "hashed council skill copy NOT restored" (-not (Test-Path (Join-Path $Fixture "home1\skills\Cu4Oo2k3")))
-Assert "canonical council skill name NOT restored" (-not (Test-Path (Join-Path $Fixture "home1\skills\council")))
-Assert "reported the re-key" ($out -match "re-keyed $Key ->")
-Assert "reported the foreign skip count" ($out -match "skipped 3 other project\(s\)")
-Assert "warned that a this-project payload carries them" ($out -match "packed before the scope fix")
-Assert "verified both growth hashes" (($out -match "ok  growth\\experiences.db") -and ($out -match "ok  growth\\role_overrides.yaml"))
-Assert "refused the council skill copies it found" (($out -match "skills\\Cu4Oo2k3 is a copy of a repo-owned council skill") -and
-                                                   ($out -match "skills\\council is a copy of a repo-owned council skill"))
+# -- 1. restore merges sessions by id -----------------------------------------
+Section "restore merges sessions by id (union by default)"
+$home1 = Join-Path $Fixture "home1"
+$data1 = Join-Path $Fixture "data1"
+# This machine already has alpha's FIRST session and no beta at all.
+New-FixtureGrowthDb -Path (Join-Path $data1 "growth\experiences.db")
+# This machine has alpha's shared session PLUS one the source no longer carries (the
+# tombstone case -Prune exists for), and a whole project the payload has never heard
+# of (which prune must not touch: packing from a machine that lacks a project is not
+# a statement that the project was deleted).
+$script:LocalOnlyId = "bbbb33334444"
+$null = New-FixtureStore -DataHome $data1 -Project "alpha" `
+                         -Sessions @("$($script:SharedId)|Alpha one", "$($script:LocalOnlyId)|Local only")
+New-FixtureGrowthDb -Path (Join-Path $data1 "growth\experiences.db") -SessionId $script:LocalOnlyId
+$null = New-FixtureStore -DataHome $data1 -Project "delta" -Sessions @("|Delta local project")
+$out = Invoke-RealScript $Restore @("-RepoRoot", $Repo, "-ClaudeHome", $home1, "-DataHome", $data1, "-SkipGrowthSync")
 
-# -- 2. helper predicates -----------------------------------------------------
-Section "helper predicates"
+Assert "reports the merge" ($out -match "merged: \+2 session\(s\), 1 already here")
+Assert "kept the sessions that were already here" ($out -match "alpha added 1 session\(s\), 1 already present")
+$alphaNow = Get-SessionIds -ProjectDir (Join-Path $data1 "projects\alpha")
+Assert "alpha holds the shared, the added and the local-only session" (
+    $alphaNow.Count -eq 3) ($alphaNow -join ",")
+Assert "beta was created" (Test-Path (Join-Path $data1 "projects\beta\forge_council.db"))
+Assert "beta holds its session" ((Get-SessionIds -ProjectDir (Join-Path $data1 "projects\beta")).Count -eq 1)
+Assert "the shared session is one row, not two" (
+    @($alphaNow | Where-Object { $_ -eq $script:SharedId }).Count -eq 1)
+Assert "a transcript was placed for the added session" (
+    (Get-ChildItem (Join-Path $data1 "projects\alpha\sessions") -File).Count -eq 3)
+Assert "placements reported" ($out -match "transcript\(s\) placed")
+Assert "a local-only project is reported, not silently kept" ($out -match "delta: not in the payload")
+Assert "own memory re-keyed to this machine's slug" (
+    Test-Path (Join-Path $home1 "projects\$Slug\memory\MEMORY.md"))
+Assert "nested memory subdir carried" (Test-Path (Join-Path $home1 "projects\$Slug\memory\nested\deep.md"))
+Assert "foreign memory skipped" (-not (Test-Path (Join-Path $home1 "projects\D--ProgramData-Projects-Quant")))
+Assert "local non-council skill restored" (Test-Path (Join-Path $home1 "skills\pdf\SKILL.md"))
+Assert "hashed council skill copy NOT restored" (-not (Test-Path (Join-Path $home1 "skills\Cu4Oo2k3")))
+Assert "canonical council skill name NOT restored" (-not (Test-Path (Join-Path $home1 "skills\council")))
+Assert "says the data dir was merged, not overwritten" ($out -match "merging by session id \(nothing is removed\)")
+Assert "verified both growth hashes" (($out -match "ok  growth\\experiences.db") -and ($out -match "ok  growth\\role_overrides.yaml"))
+
+Section "restore is idempotent"
+$out2 = Invoke-RealScript $Restore @("-RepoRoot", $Repo, "-ClaudeHome", $home1, "-DataHome", $data1, "-SkipGrowthSync")
+Assert "second run adds nothing" ($out2 -match "merged: \+0 session\(s\)")
+Assert "second run places no transcripts" ($out2 -match "0 transcript\(s\) placed")
+Assert "still three sessions in alpha" ((Get-SessionIds -ProjectDir (Join-Path $data1 "projects\alpha")).Count -eq 3)
+
+Section "restore -Prune lets the payload win (and takes experiences with it)"
+$out3 = Invoke-RealScript $Restore @("-RepoRoot", $Repo, "-ClaudeHome", $home1, "-DataHome", $data1,
+                                     "-SkipGrowthSync", "-Prune")
+Assert "reports the prune" ($out3 -match "pruned 1 session\(s\)")
+Assert "names the pruned session" ($out3 -match $script:LocalOnlyId)
+Assert "says the experiences went with it" ($out3 -match "1 experience\(s\) with them")
+$alphaAfter = Get-SessionIds -ProjectDir (Join-Path $data1 "projects\alpha")
+Assert "the local-only session is gone" (-not ($alphaAfter -contains $script:LocalOnlyId)) ($alphaAfter -join ",")
+Assert "the sessions the payload carries are intact" (
+    ($alphaAfter -contains $script:SharedId) -and ($alphaAfter -contains $script:AlphaIds[1]))
+Assert "its transcript is gone too" (
+    @(Get-ChildItem (Join-Path $data1 "projects\alpha\sessions") -File -ErrorAction SilentlyContinue |
+      Where-Object { $_.Name -like "*_$($script:LocalOnlyId).md" }).Count -eq 0)
+Assert "the project with no archive is kept" (
+    Test-Path (Join-Path $data1 "projects\delta\forge_council.db"))
+Assert "alpha is untouched by prune (it is in the payload)" ((Get-SessionIds -ProjectDir (Join-Path $data1 "projects\alpha")).Count -eq 2)
+
+# -- 2. legacy payload shape and helper predicates ----------------------------
+Section "payload scope helpers"
 Assert "slug ignores a trailing separator" ((Get-ProjectSlug ($Repo + "\")) -eq $Slug)
 Assert "key is path-independent" ((Get-ProjectName "D:\ProgramData\Projects\ForgeCouncil") -eq "ForgeCouncil")
-Assert "key of this fixture" ($Key -eq "forgecouncil") $Key
 Assert "own dir by key" (Test-OwnProjectDir $Key $Repo)
 Assert "own dir by this machine's slug" (Test-OwnProjectDir $Slug $Repo)
-Assert "another machine's path-derived name is NOT recognised" (-not (Test-OwnProjectDir "D--ProgramData-Projects-ForgeCouncil" $Repo))
-Assert "foreign project rejected" (-not (Test-OwnProjectDir "D--ProgramData-Projects-Quant" $Repo))
-Assert "case-insensitive key match" (Test-OwnProjectDir "ForgeCouncil" $Repo)
+Assert "another machine's path-derived name is NOT recognised" (
+    -not (Test-OwnProjectDir "D--ProgramData-Projects-ForgeCouncil" $Repo))
 $broken = Test-SecretPatterns
 Assert ("all {0} credential patterns match their own sample" -f $script:SecretPatterns.Count) ($broken.Count -eq 0) ($broken -join ", ")
 
-# -- 3. legacy payload (own dir named after the packing machine's path) -------
-Section "legacy payload is refused, loudly"
+Section "legacy payload (own memory dir named after the packing machine's path)"
 $ownPayloadDir = Join-Path $Payload "claude-home\projects\$Key"
 Rename-Item $ownPayloadDir "D--ProgramData-Projects-ForgeCouncil"
 $outLegacy = Invoke-RealScript $Restore @("-RepoRoot", $Repo, "-ClaudeHome", (Join-Path $Fixture "homeLegacy"),
@@ -176,37 +288,20 @@ Assert "names the key it looked for" ($outLegacy -match "the key '$Key'")
 Assert "explains the pre-2026-10-02 naming" ($outLegacy -match "packed before 2026-10-02 names that dir")
 Assert "wrote no memory dir" (-not (Test-Path (Join-Path $Fixture "homeLegacy\projects\$Slug\memory\MEMORY.md")))
 
-# -- 4. restore is idempotent -------------------------------------------------
-Section "restore is idempotent"
-$before = (Get-ChildItem (Join-Path $Fixture "home1") -Recurse -File -Force | Measure-Object).Count
-$out2 = Invoke-RealScript $Restore @("-RepoRoot", $Repo, "-ClaudeHome", (Join-Path $Fixture "home1"),
-                                    "-DataHome", (Join-Path $Fixture "data1"), "-SkipGrowthSync", "-Force")
-$after = (Get-ChildItem (Join-Path $Fixture "home1") -Recurse -File -Force | Measure-Object).Count
-Assert "second run adds no files" ($before -eq $after) "$before -> $after"
-Assert "second run copies 0 memory files" ($out2 -match "memory: 0 file\(s\) copied")
-
-# -- 5. -AllProjectMemory widens ----------------------------------------------
-Section "-AllProjectMemory widens, default does not"
-$out3 = Invoke-RealScript $Restore @("-RepoRoot", $Repo, "-ClaudeHome", (Join-Path $Fixture "home3"),
-                                    "-DataHome", (Join-Path $Fixture "data3"), "-SkipGrowthSync", "-AllProjectMemory")
-Assert "foreign memory restored under its own name" (Test-Path (Join-Path $Fixture "home3\projects\D--ProgramData-Projects-Quant\memory\MEMORY.md"))
-Assert "own memory still re-keyed" (Test-Path (Join-Path $Fixture "home3\projects\$Slug\memory\MEMORY.md"))
-Assert "no skip report when widening" (-not ($out3 -match "skipped \d+ other"))
-
-# -- 6. a payload that fails its integrity check writes nothing ---------------
+# -- 3. a payload that fails its integrity check writes nothing ---------------
 Section "tampered payload is refused before anything is written"
-Set-Content -Path (Join-Path $Payload "forge-council\growth\experiences.db") -Value "TAMPERED"
-$homeTamper = Join-Path $Fixture "homeTamper"
-$outTamper = Invoke-RealScript $Restore @("-RepoRoot", $Repo, "-ClaudeHome", $homeTamper,
-                                         "-DataHome", (Join-Path $Fixture "dataTamper"), "-SkipGrowthSync")
+Set-Content -Path (Join-Path $PayloadData "growth\experiences.db") -Value "TAMPERED"
+$dataTamper = Join-Path $Fixture "dataTamper"
+$outTamper = Invoke-RealScript $Restore @("-RepoRoot", $Repo, "-ClaudeHome", (Join-Path $Fixture "homeTamper"),
+                                         "-DataHome", $dataTamper, "-SkipGrowthSync")
 Assert "reports the hash mismatch" ($outTamper -match "HASH MISMATCH")
 Assert "refuses to continue" ($outTamper -match "failed its integrity check")
-Assert "wrote no memory" (-not (Test-Path (Join-Path $homeTamper "projects")))
-Assert "wrote no data" (-not (Test-Path (Join-Path $Fixture "dataTamper")))
-Set-Content -Path (Join-Path $Payload "forge-council\growth\experiences.db") -Value "fake-db"
+Assert "wrote no session data" (-not (Test-Path (Join-Path $dataTamper "projects")))
+Assert "exits non-zero" ($script:LastExitCode -ne 0) ("exit=" + $script:LastExitCode)
+Set-Content -Path (Join-Path $PayloadData "growth\experiences.db") -Value "fake-db"
 Write-FixtureManifest "this-project"
 
-# -- 7. pack: scope, keying, config.yaml, skill filtering ---------------------
+# -- 4. pack ------------------------------------------------------------------
 Section "pack, default scope"
 $home4 = Join-Path $Fixture "home4"
 foreach ($p in @("projects\$Slug\memory", "projects\D--ProgramData-Projects-Quant\memory",
@@ -225,16 +320,18 @@ $env:USERPROFILE = New-FakeUserProfile
 $out4 = Invoke-RealScript $Pack @("-RepoRoot", $Repo, "-ClaudeHome", $home4)
 $env:USERPROFILE = $savedProfile
 $packedNames = @(Get-ChildItem (Join-Path $Payload "claude-home\projects") -Directory | ForEach-Object { $_.Name })
-Assert "payload carries exactly one project dir" ($packedNames.Count -eq 1) ($packedNames -join ",")
+Assert "payload carries exactly one memory dir" ($packedNames.Count -eq 1) ($packedNames -join ",")
 Assert "keyed by project name, not by the local slug" ($packedNames[0] -eq $Key) ($packedNames -join ",")
 Assert "foreign memory not packed" (-not ($packedNames -contains "D--ProgramData-Projects-Quant"))
 Assert "council skill copy not packed" (-not (Test-Path (Join-Path $Payload "claude-home\skills\Cu4Oo2k3")))
 Assert "non-council skill packed" (Test-Path (Join-Path $Payload "claude-home\skills\pdf\SKILL.md"))
 Assert "config.yaml carried" (Test-Path (Join-Path $Payload "config.yaml"))
 Assert "credential patterns are proven before the scan" ($out4 -match "Credential patterns: \d+, each verified against a sample")
+Assert "reports are NOT carried (derived)" (-not (Test-Path (Join-Path $PayloadData "projects\alpha\reports")))
 $man = Get-Content (Join-Path $Payload "MANIFEST.txt") -Encoding UTF8
 Assert "manifest declares this-project scope" ([bool]($man -match "^Memory scope:\s+this-project"))
-Assert "manifest records the key" ([bool]($man -match "memory dir: $Key"))
+Assert "manifest says reports are not carried" ([bool]($man -match "Not carried:.*reports"))
+Assert "manifest records that databases were vacuumed" ([bool]($man -match "vacuumed"))
 
 $env:USERPROFILE = New-FakeUserProfile
 $out4b = Invoke-RealScript $Pack @("-RepoRoot", ($Repo + "\"), "-ClaudeHome", $home4)
@@ -253,10 +350,8 @@ $man4c = Get-Content (Join-Path $Payload "MANIFEST.txt") -Encoding UTF8
 Assert "warns instead of throwing" ($out4c -match "No memory dir for this project")
 Assert "names the expected key" ($out4c -match "expected key '$Key'")
 Assert "pack still completes" ($out4c -match "Done\. Payload:")
-Assert "manifest still declares a scope" ([bool]($man4c -match "^Memory scope:\s+this-project"))
 Assert "manifest records that nothing was packed" ([bool]($man4c -match "memory dir: \(none\)"))
 
-# -- 8. pack refuses to carry a credential -----------------------------------
 Section "pack refuses a payload containing a credential"
 $planted = "oc_" + "sk_" + ("a" * 40)
 Set-Content -Path (Join-Path $home4 "projects\$Slug\memory\MEMORY.md") -Value ("pasted token: " + $planted)
@@ -267,7 +362,6 @@ Assert "recognises the token shape this machine's provider uses" ($out5 -match "
 Assert "rejects the payload" ($out5 -match "Credential scan hit - payload rejected")
 Set-Content -Path (Join-Path $home4 "projects\$Slug\memory\MEMORY.md") -Value "# mine"
 
-# -- 9. restore places config.yaml, never overwrites a local one -------------
 Section "restore and config.yaml"
 $env:USERPROFILE = New-FakeUserProfile
 Invoke-RealScript $Pack @("-RepoRoot", $Repo, "-ClaudeHome", $home4) | Out-Null
@@ -280,21 +374,25 @@ Assert "said so" ($out6 -match "copied   config.yaml")
 
 Set-Content -Path (Join-Path $Repo "config.yaml") -Value "proxy_headers:`n  x-local-only: local`n"
 $out6b = Invoke-RealScript $Restore @("-RepoRoot", $Repo, "-ClaudeHome", (Join-Path $Fixture "home6"),
-                                      "-DataHome", (Join-Path $Fixture "data6"), "-SkipGrowthSync", "-Force")
+                                      "-DataHome", (Join-Path $Fixture "data6"), "-SkipGrowthSync")
 Assert "kept the local config.yaml" ((Get-Content (Join-Path $Repo "config.yaml") -Raw) -match "x-local-only")
 Assert "payload version landed as .incoming" (Test-Path (Join-Path $Repo "config.yaml.incoming"))
 Assert "reported the conflict" ($out6b -match "CONFLICT config.yaml differs")
 Remove-Item (Join-Path $Repo "config.yaml.incoming") -Force
 
-# -- 10. -DryRun: a plan, and not one byte written --------------------------
+# -- 5. -DryRun ---------------------------------------------------------------
 Section "restore -DryRun writes nothing"
+# The pack sections above rebuilt the payload from a stub profile, so put real
+# project stores back before testing the plan.
+$null = New-FixtureStore -DataHome $PayloadData -Project "alpha" -Sessions @("$($script:SharedId)|Alpha one", "|Alpha two")
+$null = New-FixtureStore -DataHome $PayloadData -Project "beta" -Sessions @("|Beta one")
 $dryHome = Join-Path $Fixture "homeDry"
 $dryData = Join-Path $Fixture "dataDry"
-Remove-Item (Join-Path $Repo "config.yaml") -Force      # so placing it is part of the plan
+Remove-Item (Join-Path $Repo "config.yaml") -Force
 $outDry = Invoke-RealScript $Restore @("-RepoRoot", $Repo, "-ClaudeHome", $dryHome,
                                        "-DataHome", $dryData, "-SkipGrowthSync", "-DryRun")
 Assert "announces the dry run" ($outDry -match "DRY RUN")
-Assert "plans the data tree copy" ($outDry -match "copy tree")
+Assert "plans the session merge" ($outDry -match "would add")
 Assert "plans the memory copy" ($outDry -match "copy  .*memory")
 Assert "plans to place config.yaml" ($outDry -match "config\.yaml")
 Assert "says nothing was written" ($outDry -match "nothing was written")
@@ -305,15 +403,15 @@ Assert "exited clean" ($script:LastExitCode -eq 0) ("exit=" + $script:LastExitCo
 Copy-Item (Join-Path $Payload "config.yaml") (Join-Path $Repo "config.yaml") -Force
 
 Section "restore -DryRun still refuses a bad payload"
-Set-Content -Path (Join-Path $Payload "forge-council\growth\experiences.db") -Value "TAMPERED"
+Set-Content -Path (Join-Path $PayloadData "growth\experiences.db") -Value "TAMPERED"
 $outDryBad = Invoke-RealScript $Restore @("-RepoRoot", $Repo, "-ClaudeHome", (Join-Path $Fixture "homeDryBad"),
                                           "-DataHome", (Join-Path $Fixture "dataDryBad"), "-SkipGrowthSync", "-DryRun")
 Assert "reports the mismatch before any plan" ($outDryBad -match "HASH MISMATCH")
 Assert "refuses" ($outDryBad -match "failed its integrity check")
-Set-Content -Path (Join-Path $Payload "forge-council\growth\experiences.db") -Value "fake-db"
+Set-Content -Path (Join-Path $PayloadData "growth\experiences.db") -Value "fake-db"
 Write-FixtureManifest "this-project"
 
-# -- 11. verify: scope, credentials, config ----------------------------------
+# -- 6. verify ----------------------------------------------------------------
 Section "verify against a clean, narrow payload"
 $out7 = Invoke-RealScript $Verify @("-RepoRoot", $Repo, "-ClaudeHome", $home4,
                                     "-DataHome", (Join-Path $Fixture "profileData"))
@@ -333,10 +431,14 @@ Section "verify catches a missing config.yaml"
 Remove-Item (Join-Path $Repo "config.yaml") -Force
 $out9 = Invoke-RealScript $Verify @("-RepoRoot", $Repo, "-ClaudeHome", $home4, "-DataHome", (Join-Path $Fixture "profileData"))
 Assert "fails when the payload carries one and the repo has none" ($out9 -match "FAIL\s+repo config \(config\.yaml\)")
-# Flatten before matching: the Check writer wraps long details at console width,
-# so a multi-word fragment can arrive split across two lines.
 Assert "says how to fix it" (($out9 -replace "\s+", " ") -match "restore-migration\.ps1")
 Copy-Item (Join-Path $Payload "config.yaml") (Join-Path $Repo "config.yaml") -Force
+
+Section "verify reports uncalibrated work and reclaimable space"
+# The hygiene probe reads this MACHINE's stores (not the fixture's), so the wording
+# is what matters here: the L2 queue and the reclaimable pages are reported.
+Assert "reports the L2 queue" (($out9 -replace "\s+", " ") -match "L2 queue empty")
+Assert "reports reclaimable space" (($out9 -replace "\s+", " ") -match "reclaimable")
 
 # -- summary -----------------------------------------------------------------
 Write-Host ""

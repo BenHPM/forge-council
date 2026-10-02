@@ -135,7 +135,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\restore-migration.ps
 
 **合并策略是不覆盖用户的东西**，读它的输出：
 
-- `~/.forge-council` 已有数据 → 脚本**停下不覆盖**并报告；确认该覆盖才加 `-Force`（会先备份）
+- `~/.forge-council` 的会话**按 id 合并**（默认并集：只加不减、跑两次不重复）；`-Prune`
+  让载荷成为权威（删掉本机有、载荷没有的会话与其经验，R5）；`-Force` 用载荷整棵树替换
+  （先备份成 `.bak-<时间戳>`）。载荷里没有对应项目的本机项目一律保留并报告
+- `reports/*.md` 不进载荷（派生品）：`forge-council report --id <session-id>` 随时重渲染
 - 本地文件与载荷不同 → 载荷版本落成 `<名字>.incoming`，本地文件保留
 - `skills/<名字>` 本地已有真实目录 → 跳过并报告
 

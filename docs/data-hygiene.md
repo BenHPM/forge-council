@@ -66,6 +66,19 @@ R3 与 R5 不再只靠人记得：`scripts/verify-deployment.ps1` 的 `data hygi
 |------|------|------|
 | 空壳（R3） | 任一项目库 `discussions.rounds_count = 0` | **WARN** + 打印 id（provider 故障后出现属正常，清掉即可） |
 | 孤儿经验（R5） | 成长层 `experiences.session_id` 不在任何库的 discussions 里 | **FAIL**（说明删会话时没同步删经验，直接污染 L2/L3 底册） |
+| L2 队列（R6） | 成长层 `experiences.calibrated_at is null` 的条数 | **WARN** + 条数（待校准是工作量不是缺陷；但**迁移前应先校准**，否则会话一旦被 `-Prune` 掉，证据就没了） |
+| 已删内容残留（R7） | 各库 `freelist_count x page_size` | **WARN** + MB（>512 KB 才报） |
+
+### R7：删除要真的消失（VACUUM）
+
+`auto_vacuum=0`（本仓库默认）下，删除行只在逻辑上消失：页面留在文件里、**内容也还在**，
+并会随载荷迁到新机器。实测 2026-10-02：7.2 MB 的库里有 **2.0 MB** 是已删会话的残留
+（quant 库 44%）。三条纪律：
+
+1. **pack 对载荷里的库副本做 `VACUUM`**——顺带把 WAL checkpoint 进主文件，否则未
+   checkpoint 的已提交页面根本不在 .db 里，拷过去就丢；
+2. 本机库按需 `VACUUM`（先备份；只重写文件，不改变可见数据）；
+3. 删除会话时同步删经验（R5），并把所在库回收掉——否则刚删的内容又留在文件里。
 
 R4（重复话题保留最完整一条）仍是人工判断，没有自动化——它需要语义判断，规则化会误伤。
 

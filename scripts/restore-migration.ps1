@@ -6,7 +6,8 @@ Run this on the NEW machine, from the repo root. Idempotent: safe to re-run.
 What it does
   1. Verifies the payload against migration/MANIFEST.txt (SHA256 of the two
      growth files) BEFORE copying anything.
-  2. Restores ~/.forge-council  (review history + L1/L2/L3 growth data).
+  2. Merges ~/.forge-council by session id (union by default, -Prune to let the
+     payload win; review history + L1/L2/L3 growth data).
   3. Restores the non-repo parts of ~/.claude (CLAUDE.md, play-sound.ps1, mp3
      hooks, skills/, projects/*/memory/, settings.json).
   4. Places the payload's config.yaml as <repo>/config.yaml when this machine has
@@ -32,9 +33,14 @@ Dry run
   so a restore plan can be reviewed before it touches a machine.
 
 Merge policy - never silently destroys local work
-  - ~/.forge-council: restored only when absent/empty. If it already holds data
-    the script stops and reports; pass -Force to overwrite (target is backed up
-    to <target>.bak-<timestamp> first).
+  - ~/.forge-council sessions: merged BY ID. The default is a union - every session
+    the payload has and this store lacks is added, nothing local is removed, and
+    running it twice adds nothing. -Prune makes the payload authoritative instead
+    (local sessions it lacks are deleted, with their transcripts and experiences);
+    -Force replaces the whole data tree with the payload's, after backing it up to
+    <target>.bak-<timestamp>.
+  - growth/: the payload's snapshot is placed only when this machine has none - the
+    repo's growth/ text baseline is the union channel (growth-import, below).
   - ~/.claude files: copied when absent. When a local file differs, the payload
     version lands next to it as <name>.incoming instead of overwriting.
   - ~/.claude/skills/<name>: a local REAL directory is never replaced; the
@@ -59,7 +65,11 @@ param(
     # Print what a restore would do and write nothing. Named -DryRun rather than
     # -WhatIf: this script does not implement ShouldProcess, and a -WhatIf that
     # behaves like a normal switch is a trap.
-    [switch]$DryRun
+    [switch]$DryRun,
+    # Treat the payload as authoritative for sessions: delete local ones it does not
+    # carry, together with their transcripts and their experiences (data-hygiene R5).
+    # Off by default because it deletes; the default is a union.
+    [switch]$Prune
 )
 
 $ErrorActionPreference = "Stop"
@@ -259,15 +269,44 @@ if (-not $SkipHashCheck -and (Test-Path $manifestPath)) {
 # ---- 2. ForgeCouncil data ----------------------------------------------------
 Report ""
 Report "=== ~/.forge-council ==="
+
+# Session merging is by id, in scripts/lib/merge_sessions.py. A session's identity
+# is its id, so "the source deleted it" and "this machine never had it" stop looking
+# the same - which is what the old file-by-file copy could never express, and why a
+# session deleted on one machine came back on the next restore.
+#
+#   default        union: add what this store lacks, remove nothing
+#   -Prune         the payload is authoritative: delete local sessions it does not
+#                  carry, with their transcripts and their experiences (R5)
+#   -Force         replace the whole ~/.forge-council tree with the payload's
+#                  (backed up first) - for a deliberate reset, not for a merge
+$MergeHelper = Join-Path $PSScriptRoot "lib\merge_sessions.py"
+$GrowthDb = Join-Path $DataHome "growth\experiences.db"
+
+function Invoke-SessionMerge {
+    param([string]$ArchiveDir, [string]$LiveDir, [switch]$PruneSessions, [switch]$Plan)
+    $mergeArgs = @($MergeHelper, "--archive", $ArchiveDir, "--live", $LiveDir)
+    if ($PruneSessions) { $mergeArgs += "--prune" }
+    if ($Plan) { $mergeArgs += "--dry-run" }
+    if (Test-Path $GrowthDb) { $mergeArgs += @("--growth-db", $GrowthDb) }
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"   # the helper reports failures as JSON
+    try {
+        $raw = (& python @mergeArgs 2>&1 | Out-String)
+        $code = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $previous
+    }
+    $parsed = $null
+    try { $parsed = ($raw | ConvertFrom-Json) } catch { $parsed = $null }
+    return @{ Code = $code; Raw = $raw.Trim(); Data = $parsed }
+}
+
 $targetHasData = (Test-Path $DataHome) -and
                  ((Get-ChildItem -Path $DataHome -Recurse -File -Force -ErrorAction SilentlyContinue |
                    Measure-Object).Count -gt 0)
 
-if ($targetHasData -and -not $Force) {
-    $n = (Get-ChildItem -Path $DataHome -Recurse -File -Force | Measure-Object).Count
-    Warn ("  {0} already holds {1} file(s) - NOT overwriting.`n" +
-          "  Review it, then re-run with -Force if the payload should win." -f $DataHome, $n)
-} else {
+if ($Force) {
     if ($targetHasData) {
         $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
         $backup = "$DataHome.bak-$stamp"
@@ -275,14 +314,111 @@ if ($targetHasData -and -not $Force) {
         robocopy $DataHome $backup /E /COPY:DAT /R:1 /W:1 /NFL /NDL /NP | Out-Null
         if ($LASTEXITCODE -ge 8) { throw "backup failed (exit $LASTEXITCODE)" }
     }
-    robocopy $PayloadData $DataHome /E /COPY:DAT /R:2 /W:1 /NFL /NDL /NP | Out-Null
-    if ($LASTEXITCODE -ge 8) { throw "restore failed (exit $LASTEXITCODE): $PayloadData" }
-    $restored = (Get-ChildItem -Path $DataHome -Recurse -File -Force | Measure-Object).Count
-    Report ("  restored {0} file(s)" -f $restored)
+    if (-not $DryRun) {
+        robocopy $PayloadData $DataHome /E /COPY:DAT /R:2 /W:1 /NFL /NDL /NP | Out-Null
+        if ($LASTEXITCODE -ge 8) { throw "restore failed (exit $LASTEXITCODE): $PayloadData" }
+    }
+    $restored = if (Test-Path $DataHome) {
+        (Get-ChildItem -Path $DataHome -Recurse -File -Force | Measure-Object).Count } else { 0 }
+    Report ("  -Force: replaced the data tree from the payload ({0} file(s))" -f $restored)
+} else {
+    if ($targetHasData) {
+        Report ("  {0} already holds data - merging by session id (nothing is removed)" -f $DataHome)
+    }
+    if (-not $DryRun -and -not (Test-Path $DataHome)) {
+        New-Item -ItemType Directory -Path $DataHome -Force | Out-Null
+    }
 
-    $growth = Join-Path $DataHome "growth"
+    $payloadProjects = Join-Path $PayloadData "projects"
+    $added = 0; $kept = 0; $pruned = 0; $mdPlaced = 0
+    if (Test-Path $payloadProjects) {
+        foreach ($project in (Get-ChildItem -Path $payloadProjects -Directory | Sort-Object Name)) {
+            if (-not (Test-Path (Join-Path $project.FullName "forge_council.db"))) {
+                # A project can be registered without ever having run a discussion
+                # (only a .project-marker). Nothing to merge, and not a problem.
+                Report ("  {0:<24} no store in the payload - nothing to merge" -f $project.Name)
+                continue
+            }
+            $liveDir = Join-Path (Join-Path $DataHome "projects") $project.Name
+            $res = Invoke-SessionMerge -ArchiveDir $project.FullName -LiveDir $liveDir `
+                                       -PruneSessions:$Prune -Plan:$DryRun
+            if ($res.Code -ne 0 -or $null -eq $res.Data -or $res.Data.error) {
+                $detail = if ($res.Data.error) { $res.Data.error } else { $res.Raw }
+                Warn ("  {0}: merge failed (exit {1}): {2}" -f $project.Name, $res.Code, $detail)
+                continue
+            }
+            $nAdded = @($res.Data.added).Count
+            $nPruned = @($res.Data.pruned).Count
+            $added += $nAdded; $kept += [int]$res.Data.kept
+            $pruned += $nPruned; $mdPlaced += [int]$res.Data.markdown_placed
+            $verb = if ($DryRun) { "would add" } else { "added" }
+            Report ("  {0:<24} {1} {2} session(s), {3} already present, {4} transcript(s) placed" -f
+                    $project.Name, $verb, $nAdded, [int]$res.Data.kept, [int]$res.Data.markdown_placed)
+            if ($nPruned -gt 0) {
+                $verb = if ($DryRun) { "would prune" } else { "pruned" }
+                Report ("  {0:<24}   {1} {2} session(s): {3}" -f $project.Name, $verb, $nPruned,
+                        ((@($res.Data.pruned) | Select-Object -First 5) -join ", "))
+                if ([int]$res.Data.pruned_experiences -gt 0) {
+                    Report ("  {0:<24}   and {1} experience(s) with them (R5)" -f
+                            $project.Name, [int]$res.Data.pruned_experiences)
+                }
+            }
+        }
+        # A local project with no counterpart in the payload is KEPT and reported:
+        # packing from a machine that happens not to have that project is not a
+        # statement that the project was deleted, and -Prune must not turn one
+        # machine's narrower view into another machine's data loss.
+        $liveProjectsDir = Join-Path $DataHome "projects"
+        if (Test-Path $liveProjectsDir) {
+            $payloadNames = @(Get-ChildItem -Path $payloadProjects -Directory | ForEach-Object { $_.Name })
+            foreach ($liveProject in (Get-ChildItem -Path $liveProjectsDir -Directory | Sort-Object Name)) {
+                if ($payloadNames -contains $liveProject.Name) { continue }
+                Warn ("  {0}: not in the payload - kept as-is (prune is per project)" -f $liveProject.Name)
+            }
+        }
+        $headline = if ($DryRun) { "would merge" } else { "merged" }
+        Report ("  {0}: +{1} session(s), {2} already here, {3} transcript(s), {4} pruned" -f
+                $headline, $added, $kept, $mdPlaced, $pruned)
+    } else {
+        Warn "  payload has no projects/ - no session data to merge"
+    }
+
+    # The growth layer has its own union channel: the repo's growth/ text baseline,
+    # absorbed by growth-import below. So the payload's snapshot is only placed when
+    # this machine has none - overwriting a live growth db would drop local history
+    # that no text baseline has seen yet.
+    $payloadGrowth = Join-Path $PayloadData "growth"
+    $liveGrowth = Join-Path $DataHome "growth"
+    if (Test-Path $payloadGrowth) {
+        if (-not $DryRun -and -not (Test-Path $liveGrowth)) {
+            New-Item -ItemType Directory -Path $liveGrowth -Force | Out-Null
+        }
+        foreach ($f in @("experiences.db", "role_overrides.yaml")) {
+            $src = Join-Path $payloadGrowth $f
+            $dst = Join-Path $liveGrowth $f
+            if (-not (Test-Path $src)) { continue }
+            if (Test-Path $dst) {
+                Report ("  growth\{0}: kept local (the text baseline is the union channel)" -f $f)
+            } elseif ($DryRun) {
+                Report ("  DRY      would place growth\{0}" -f $f)
+            } else {
+                Copy-Item $src -Destination $dst -Force
+                Report ("  placed   growth\{0}" -f $f)
+            }
+        }
+    }
+
+    # Stray root files of the data dir (context dumps from past reviews) - additive,
+    # never overwritten.
+    foreach ($src in (Get-ChildItem -Path $PayloadData -File -Force -ErrorAction SilentlyContinue)) {
+        $dst = Join-Path $DataHome $src.Name
+        if (Test-Path $dst) { continue }
+        if ($DryRun) { Report ("  DRY      would place {0}" -f $src.Name) }
+        else { Copy-Item $src.FullName -Destination $dst -Force; Report ("  placed   {0}" -f $src.Name) }
+    }
+
     foreach ($f in @("experiences.db", "role_overrides.yaml")) {
-        $p = Join-Path $growth $f
+        $p = Join-Path $liveGrowth $f
         if (Test-Path $p) {
             Report ("  ok  growth\{0} ({1:N0} bytes)" -f $f, (Get-Item $p).Length)
         } else {

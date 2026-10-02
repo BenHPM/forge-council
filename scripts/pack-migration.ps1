@@ -56,11 +56,13 @@ $transientCaches = @("*.pyc", "*.pyo")
 $transientCacheDirs = @("__pycache__")
 
 function Copy-Tree {
-    param([string]$Source, [string]$Target, [string[]]$ExcludeFiles)
+    param([string]$Source, [string]$Target, [string[]]$ExcludeFiles, [string[]]$ExcludeDirs)
     New-Item -ItemType Directory -Path $Target -Force | Out-Null
     $xf = $transientCaches
     if ($ExcludeFiles) { $xf = $xf + $ExcludeFiles }
-    robocopy $Source $Target /E /COPY:DAT /R:2 /W:1 /NFL /NDL /NP /XD $transientCacheDirs /XF $xf | Out-Null
+    $xd = $transientCacheDirs
+    if ($ExcludeDirs) { $xd = $xd + $ExcludeDirs }
+    robocopy $Source $Target /E /COPY:DAT /R:2 /W:1 /NFL /NDL /NP /XD $xd /XF $xf | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "robocopy failed (exit $LASTEXITCODE): $Source" }
 }
 
@@ -84,7 +86,43 @@ foreach ($sub in @("forge-council", "claude-home", "config.yaml")) {
 }
 
 Write-Host "Packing ForgeCouncil data..."
-Copy-Tree -Source $dataRoot -Target (Join-Path $Destination "forge-council") -ExcludeFiles ($transientDbFiles + $transientBackups)
+# reports/*.md are the same session rendered again (cli._save_report) - 1.2 MB of
+# the 12.5 MB session layer, duplicating sessions/*.md in another layout. They are
+# dropped and regenerated on demand with `forge-council report --id <id>`.
+Copy-Tree -Source $dataRoot -Target (Join-Path $Destination "forge-council") `
+          -ExcludeFiles ($transientDbFiles + $transientBackups) -ExcludeDirs @("reports")
+
+# VACUUM every database copy. Three reasons, all of which have bitten:
+#   1. a store in WAL mode keeps committed pages in <db>-wal until a checkpoint,
+#      and the sidecars are deliberately not payload - so a plain file copy can
+#      ship a .db that is missing its newest sessions;
+#   2. freed pages are never returned by default (auto_vacuum=0), so a session
+#      deleted at the source stayed in the file and travelled anyway - 2.0 MB of
+#      the 7.2 MB of stores was deleted-but-still-there;
+#   3. VACUUM rewrites the file compactly, which is most of the size win.
+Write-Host "Vacuuming payload databases..."
+$vacuumProbe = @'
+import glob, os, sqlite3, sys
+total_before = total_after = 0
+for db in sorted(glob.glob(sys.argv[1], recursive=True)):
+    before = os.path.getsize(db)
+    try:
+        con = sqlite3.connect(db)
+        con.execute("vacuum")
+        con.close()
+    except sqlite3.Error as exc:
+        print("  !! {}: {}".format(db, exc))
+        continue
+    after = os.path.getsize(db)
+    total_before += before
+    total_after += after
+    if before != after:
+        print("  {:<24} {:>8.0f} KB -> {:>8.0f} KB".format(
+            os.path.basename(os.path.dirname(db)), before / 1024, after / 1024))
+print("  reclaimed {:.1f} MB".format((total_before - total_after) / 1024 / 1024))
+'@
+$vacuumProbe | python - (Join-Path $Destination "forge-council\*.db")
+$vacuumProbe | python - (Join-Path $Destination "forge-council\*\*.db")
 
 foreach ($f in @("growth\experiences.db", "growth\role_overrides.yaml")) {
     $p = Join-Path $Destination "forge-council\$f"
@@ -301,6 +339,8 @@ $lines.Add("Source:  " + $env:USERPROFILE)
 $lines.Add("")
 
 $lines.Add("Memory scope:  " + $memoryScope)
+$lines.Add("Not carried:   reports/*.md (derived - regenerate with 'forge-council report --id <id>')")
+$lines.Add("Databases:     vacuumed (WAL checkpointed; freed pages reclaimed)")
 foreach ($d in $memoryDirs) { $lines.Add("  memory dir: " + $d) }
 if ($memoryDirs.Count -eq 0) { $lines.Add("  memory dir: (none)") }
 $lines.Add("")

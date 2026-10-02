@@ -284,13 +284,31 @@ for db in glob.glob(os.path.join(home, ".forge-council", "projects", "*", "forge
     except Exception:
         pass
 orphans = []
+uncalibrated = 0
 gdb = os.path.join(home, ".forge-council", "growth", "experiences.db")
 if os.path.exists(gdb):
     con = sqlite3.connect("file:" + gdb + "?mode=ro", uri=True)
     orphans = [s for (s,) in con.execute("select distinct session_id from experiences")
                if s and s not in ids]
+    uncalibrated = con.execute(
+        "select count(*) from experiences where calibrated_at is null").fetchone()[0]
     con.close()
-print(json.dumps({"sessions": len(ids), "shells": shells, "orphans": orphans}))
+
+# Freed pages are never returned by default (auto_vacuum=0), so a store keeps the
+# sessions that were deleted from it. pack vacuums its own copies; this reports what
+# the LIVE stores are still carrying around.
+reclaimable_kb = 0
+for db in glob.glob(os.path.join(home, ".forge-council", "projects", "*", "forge_council.db")):
+    try:
+        con = sqlite3.connect("file:" + db + "?mode=ro", uri=True)
+        page = con.execute("pragma page_size").fetchone()[0]
+        free = con.execute("pragma freelist_count").fetchone()[0]
+        con.close()
+        reclaimable_kb += page * free // 1024
+    except Exception:
+        pass
+print(json.dumps({"sessions": len(ids), "shells": shells, "orphans": orphans,
+                  "uncalibrated": uncalibrated, "reclaimable_kb": reclaimable_kb}))
 '@
 $hygiene = $null
 try { $hygiene = ($hygieneProbe | python - 2>$null | Out-String) | ConvertFrom-Json } catch { $hygiene = $null }
@@ -311,6 +329,21 @@ if (-not $hygiene) {
         "orphan experiences reference deleted sessions (R5): " + ((@($hygiene.orphans) | Select-Object -First 3) -join ", ")
     }
     Check "no orphan experiences" (@($hygiene.orphans).Count -eq 0) $orphanDetail
+
+    # Pending work, not a defect: uncalibrated experiences are L2's queue. It is
+    # worth saying out loud before a migration, because a session that never got
+    # calibrated loses its evidence if it is ever pruned.
+    $uncal = [int]$hygiene.uncalibrated
+    $uncalDetail = if ($uncal -eq 0) { "all calibrated" } else {
+        "{0} experience(s) awaiting L2 - run: forge-council calibrate --all" -f $uncal }
+    Check "L2 queue empty" ($uncal -eq 0) $uncalDetail -WarnOnly
+
+    # Threshold, not zero: a store is allowed to have some free pages. 512 KB across
+    # every project is where it stops being noise (~25% of the live stores).
+    $reclaimKb = [int]$hygiene.reclaimable_kb
+    $reclaimDetail = if ($reclaimKb -lt 512) { "{0} KB reclaimable" -f $reclaimKb } else {
+        "{0:N0} KB of deleted rows still in the store files - VACUUM them (pack already vacuums its payload copies)" -f $reclaimKb }
+    Check "reclaimable store space" ($reclaimKb -lt 512) $reclaimDetail -WarnOnly
 }
 
 # ---- 5. growth baseline ------------------------------------------------------

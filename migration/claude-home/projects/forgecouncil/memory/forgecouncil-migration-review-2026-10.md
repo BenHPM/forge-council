@@ -29,12 +29,19 @@ pack 扫描前先证网、verify 新增 `no credentials in payload`；
 ③ `scripts/test-migration.ps1` 端到端测试台进仓库（含"故意破坏必须 FAIL"用例）；
 ④ 顺带修：restore 校验不等即中止（原来只警告然后照拷）、pack 在非 git 仓库不再中断。
 
+**已落地（batch 2 + 3）**：
+- 输出上限可配（`output_max_tokens`，默认 4096/256/16384）+ **截断聚合到会话层**
+  （`partial_reasons` + `completion=partial`）——实测那套上游 7/7 成员与 7/7 摘要全员打满；
+- 元评审**模板回显防护**（`is_template_echo`：全 `...` 或 attribution 全是 `RoleN` → 视作解析失败走修复重试）；
+- `growth/` 导出改 LF（消除 Windows 上每次导出都整文件 CRLF diff）；
+- verify 新增 `data hygiene` 段（R3 空壳 WARN + id / R5 孤儿 FAIL）；
+- restore 新增 `-DryRun`：**写原语被替换成记录器**所以物理上写不了（不是逐处判标志位），
+  校验仍在前、坏载荷不给计划；已知边界写进文档：**restore 只增不删**（墓碑/-Prune 待决策）。
+- 提交：`6069c62`（引擎三件）、`b042d8e`（干跑）。三关全绿：pytest 461、脚本测试 76、verify ALL CHECKS PASSED。
+
 **待办**：
-- 引擎侧三件：成员/摘要 `max_tokens` 可配（现在 4096/256 在这套上游全员打满）、
-  元评审**模板回显防护**（本轮存进库的 covered/skipped/gaps 全是 `"..."`、`covered_by=["Role1"]`，
-  因为 prompt 模板就长这样而解析器照收）、输出完整性进 verify/CI。
-- 迁移通道大改：restore 墓碑语义、`restore -WhatIf` 干跑清单、`migration/` 移出源码树
-  （现在靠 `testpaths=["tests"]` 打补丁挡 135 个外来测试）。
+- 迁移通道剩余大改：墓碑语义/`-Prune`（删源端删掉的）、`migration/` 移出源码树
+  （现在靠 `testpaths=["tests"]` 打补丁挡 135 个外来测试）、载荷换载体（release artifact/OCI）。
 - 决策项：会话层到底迁不迁（见上）、`growth/` 是否要来源签名（SecurityArchitect vs SoftwareDeveloper 分歧）。
 
 相关：[[forgecouncil-payload-scope-2026-10]]、[[forgecouncil-migration-payload-2026-09]]。

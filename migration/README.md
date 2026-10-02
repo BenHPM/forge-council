@@ -37,12 +37,22 @@ deleted on purpose (2026-10-02: 13 project memory dirs, 12 of them other project
 plus 8 skill copies).
 `scripts/verify-deployment.ps1` asserts both rules against this directory.
 
-Merge policy: it never silently destroys local work. Existing `~/.forge-council`
-data stops the restore unless `-Force` is passed (target is backed up first);
-differing local files keep their copy and take the payload version as
-`<name>.incoming`; a local real directory under `~/.claude/skills/` is never
-replaced. `settings.json` is merged key-by-key rather than overwritten, and
-`C:\Users\<old>` paths are retargeted to the new machine's profile.
+Merge policy: it never silently destroys local work. Sessions are merged **by id** -
+the default is a union (add what this store lacks, remove nothing, idempotent);
+`-Prune` makes the payload authoritative and deletes local sessions it does not
+carry, with their transcripts and experiences; `-Force` replaces the whole data
+tree from the payload after backing it up. A local project with no archive in the
+payload is kept and reported. Differing local files keep their copy and take the
+payload version as `<name>.incoming`; a local real directory under
+`~/.claude/skills/` is never replaced. `settings.json` is merged key-by-key rather
+than overwritten, and `C:\Users\<old>` paths are retargeted to the new machine's
+profile.
+
+Derived output is not carried: `reports/*.md` are the same sessions rendered again
+(`forge-council report --id <session-id>` regenerates one). Database copies are
+vacuumed at pack time, which both shrinks them and makes content deleted at the
+source genuinely disappear - with `auto_vacuum=0` the bytes of deleted sessions
+otherwise travel along.
 
 Then: `pip install -e .` → `scripts\link-skills.ps1` → `scripts\verify-deployment.ps1`.
 
