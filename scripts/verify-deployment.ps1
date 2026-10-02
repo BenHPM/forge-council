@@ -148,6 +148,16 @@ if ($brokenPatterns.Count -gt 0) {
     Check "no credentials in payload" ($secretHits.Count -eq 0) $secretDetail
 }
 
+# SQLite sidecars are transient by design (-wal holds uncommitted pages, -shm is a
+# shared-memory index) and pack excludes them, but ANY read-only connection to a WAL
+# database recreates them - including a person inspecting the payload by hand. If
+# one is committed, a restore from the .db alone can be missing its newest rows.
+$sidecars = @(Get-ChildItem -Path (Join-Path $RepoRoot "migration") -Recurse -File -Force -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -like "*.db-shm" -or $_.Name -like "*.db-wal" -or $_.Name -like "*.db-journal" })
+$sidecarDetail = if ($sidecars.Count -eq 0) { "none" } else {
+    "delete them before committing: " + (($sidecars | Select-Object -First 3 | ForEach-Object { $_.Name }) -join ", ") }
+Check "no SQLite sidecars in payload" ($sidecars.Count -eq 0) $sidecarDetail
+
 # config.yaml is gitignored, so the payload is its only channel. A machine that
 # pulled the payload and did not get it will fail every model call with HTTP 400
 # from a provider that wants an extra header - while every other check is green.

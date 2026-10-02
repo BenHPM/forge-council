@@ -434,6 +434,14 @@ Assert "fails when the payload carries one and the repo has none" ($out9 -match 
 Assert "says how to fix it" (($out9 -replace "\s+", " ") -match "restore-migration\.ps1")
 Copy-Item (Join-Path $Payload "config.yaml") (Join-Path $Repo "config.yaml") -Force
 
+Section "verify catches a SQLite sidecar in the payload"
+$sidecarPath = "$PayloadData/projects/alpha/forge_council.db-wal"
+Set-Content -Path $sidecarPath -Value "leftover"
+$out11 = Invoke-RealScript $Verify @("-RepoRoot", $Repo, "-ClaudeHome", $home4, "-DataHome", (Join-Path $Fixture "profileData"))
+Assert "fails the sidecar check" ($out11 -match "FAIL\s+no SQLite sidecars in payload")
+Assert "names the file to delete" ($out11 -match "forge_council.db-wal")
+Remove-Item -Path $sidecarPath -Force
+
 Section "verify reports uncalibrated work and reclaimable space"
 # The hygiene probe reads this MACHINE's stores (not the fixture's), so the wording
 # is what matters here: the L2 queue and the reclaimable pages are reported.
