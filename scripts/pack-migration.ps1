@@ -8,7 +8,10 @@ codepage, and non-ASCII breaks string literals at parse time.
 [CmdletBinding()]
 param(
     [string]$RepoRoot,
-    [string]$ClaudeHome
+    [string]$ClaudeHome,
+    # Carry EVERY project's memory (default: only this project's -- see the scope note
+    # in the Claude-home section further down for why the default is deliberately narrow).
+    [switch]$AllProjectMemory
 )
 
 $ErrorActionPreference = "Stop"
@@ -21,6 +24,22 @@ $councilSkills = @(
     "council", "DebateCouncil", "DeveloperCouncil", "HiringCouncil",
     "KnowledgeCouncil", "ProductCouncil", "ResearchCouncil"
 )
+
+# The canonical dirs are junctions named after the skill, but Claude Code can ALSO
+# install hashed duplicates of the same skills (e.g. "Cu4Oo2k3") whose SKILL.md
+# frontmatter still says "name: DeveloperCouncil". Carrying those in the payload makes
+# them reappear on every restore -- a copy that will never track the repo. Identify them
+# by the declared name, not by the directory name.
+function Test-CouncilSkill([string]$SkillDir) {
+    $md = Join-Path $SkillDir "SKILL.md"
+    if (-not (Test-Path $md)) { return $false }
+    foreach ($line in (Get-Content $md -TotalCount 12)) {
+        if ($line -match '^name:\s*"?([^"\r\n]+?)"?\s*$') {
+            return ($councilSkills -contains $Matches[1].Trim())
+        }
+    }
+    return $false
+}
 
 # Never migrate secrets. A key in git history is forever: deleting the file
 # later does not remove it, so this class of file must be excluded at pack time.
@@ -137,22 +156,43 @@ if (-not (Test-Path $ClaudeHome)) {
     $skillsSrc = Join-Path $ClaudeHome "skills"
     if (Test-Path $skillsSrc) {
         Get-ChildItem -Path $skillsSrc -Directory |
-            Where-Object { $councilSkills -notcontains $_.Name } | ForEach-Object {
+            Where-Object { $councilSkills -notcontains $_.Name -and
+                           -not (Test-CouncilSkill $_.FullName) } |
+            ForEach-Object {
                 Copy-Tree -Source $_.FullName -Target (Join-Path $packed "skills\$($_.Name)") -ExcludeFiles $secretFiles
                 Write-Host ("  ok  skills\{0}" -f $_.Name)
             }
     }
 
     # memory/ only - the sibling .jsonl transcripts are gigabytes and are not payload.
+    #
+    # SCOPE: only THIS project's memory by default. Packing every project's memory is
+    # how deleted memories come back from the dead: the payload is a *snapshot*, and
+    # restore re-materialises whatever it holds -- so anything deleted after the last
+    # pack returns on the next restore, on a machine that never had it. That happened
+    # for real on 2026-10-02: 13 other projects' memory dirs reappeared on the new
+    # machine after a restore, and the user had deleted them on purpose.
+    # Pass -AllProjectMemory only when this machine is the single source of truth for
+    # every project's memory and you mean to carry all of them.
     $projSrc = Join-Path $ClaudeHome "projects"
     if (Test-Path $projSrc) {
+        # Claude Code names a project's memory dir after the project's absolute path,
+        # with every non-alphanumeric character replaced by '-'. Comparison is
+        # case-insensitive (-eq), because the stored dir may differ in drive-letter case.
+        $ownSlug = ($RepoRoot -replace '[^A-Za-z0-9]', '-')
         $count = 0
-        Get-ChildItem -Path $projSrc -Directory | ForEach-Object {
-            $mem = Join-Path $_.FullName "memory"
-            if (Test-Path $mem) {
-                Copy-Tree -Source $mem -Target (Join-Path $packed "projects\$($_.Name)\memory")
-                $count++
+        Get-ChildItem -Path $projSrc -Directory |
+            Where-Object { $AllProjectMemory -or $_.Name -eq $ownSlug } |
+            ForEach-Object {
+                $mem = Join-Path $_.FullName "memory"
+                if (Test-Path $mem) {
+                    Copy-Tree -Source $mem -Target (Join-Path $packed "projects\$($_.Name)\memory")
+                    $count++
+                }
             }
+        if (-not $AllProjectMemory -and $count -eq 0) {
+            Write-Warning ("No memory dir for this project (expected slug: {0}). Use " -f $ownSlug +
+                           "-AllProjectMemory to pack every project's memory instead.")
         }
         Write-Host ("  ok  projects\*/memory ({0} project(s))" -f $count)
     }

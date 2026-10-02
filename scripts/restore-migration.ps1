@@ -34,7 +34,10 @@ param(
     [string]$DataHome,
     [switch]$Force,
     [switch]$SkipHashCheck,
-    [switch]$SkipGrowthSync
+    [switch]$SkipGrowthSync,
+    # Restore EVERY project's memory found in the payload (default: only this project's
+    # -- see the scope note in step 3c for why the default is deliberately narrow).
+    [switch]$AllProjectMemory
 )
 
 $ErrorActionPreference = "Stop"
@@ -53,6 +56,22 @@ $councilSkills = @(
     "council", "DebateCouncil", "DeveloperCouncil", "HiringCouncil",
     "KnowledgeCouncil", "ProductCouncil", "ResearchCouncil"
 )
+
+# The canonical dirs are junctions named after the skill, but Claude Code can ALSO install
+# hashed duplicates of the same skills (e.g. "Cu4Oo2k3") whose SKILL.md frontmatter still
+# says "name: DeveloperCouncil". Those must never be restored from the payload: they are
+# copies that will not track the repo, and once restored they keep coming back on every
+# later restore (real incident 2026-10-02). Identify them by the declared name.
+function Test-CouncilSkill([string]$SkillDir) {
+    $md = Join-Path $SkillDir "SKILL.md"
+    if (-not (Test-Path $md)) { return $false }
+    foreach ($line in (Get-Content $md -TotalCount 12)) {
+        if ($line -match '^name:\s*"?([^"\r\n]+?)"?\s*$') {
+            return ($councilSkills -contains $Matches[1].Trim())
+        }
+    }
+    return $false
+}
 
 $script:Problems = 0
 function Report { param([string]$Message) Write-Host $Message }
@@ -253,8 +272,8 @@ if (-not (Test-Path $PayloadClaude)) {
     if (Test-Path $ps) {
         $copied = 0; $skipped = 0
         Get-ChildItem -Path $ps -Directory | Sort-Object Name | ForEach-Object {
-            if ($councilSkills -contains $_.Name) {
-                Warn ("  skills\{0} is in the payload but must come from the repo - skipped" -f $_.Name)
+            if ($councilSkills -contains $_.Name -or (Test-CouncilSkill $_.FullName)) {
+                Warn ("  skills\{0} is a copy of a repo-owned council skill - skipped (the repo supplies it)" -f $_.Name)
                 return
             }
             $dest = Join-Path (Join-Path $ClaudeHome "skills") $_.Name
@@ -271,10 +290,27 @@ if (-not (Test-Path $PayloadClaude)) {
     }
 
     # 3c. persistent memory
+    #
+    # SCOPE: only THIS project's memory by default. The payload is a *snapshot* of the
+    # packing machine at pack time, so restoring every memory dir it happens to contain
+    # re-creates memories the user deliberately deleted -- on a machine that never had
+    # them. Real incident, 2026-10-02: 13 other projects' memory dirs reappeared on the
+    # new machine after a restore. Pass -AllProjectMemory to restore the whole set.
     $pp = Join-Path $PayloadClaude "projects"
     if (Test-Path $pp) {
-        $memCopied = 0; $memConflict = 0
+        # The payload dir name was derived from the OLD machine's absolute path, so it
+        # will NOT equal this machine's slug. Match on the normalised project name
+        # instead: both "D--ProgramData-Projects-ForgeCouncil" and this machine's
+        # "D:\Projects\forge-council" normalise to something ending in "forgecouncil".
+        $ownName = (Split-Path -Leaf $RepoRoot) -replace '[^A-Za-z0-9]', ''
+        $memCopied = 0; $memConflict = 0; $memSkipped = @()
         Get-ChildItem -Path $pp -Directory | ForEach-Object {
+            $norm = ($_.Name -replace '[^A-Za-z0-9]', '')
+            if (-not $AllProjectMemory -and
+                -not $norm.ToLower().EndsWith($ownName.ToLower())) {
+                $memSkipped += $_.Name
+                return
+            }
             $src = Join-Path $_.FullName "memory"
             if (-not (Test-Path $src)) { return }
             $dest = Join-Path (Join-Path (Join-Path $ClaudeHome "projects") $_.Name) "memory"
@@ -292,6 +328,9 @@ if (-not (Test-Path $PayloadClaude)) {
             }
         }
         Report ("  memory: {0} file(s) copied, {1} conflict(s) written as .incoming" -f $memCopied, $memConflict)
+        if ($memSkipped.Count -gt 0) {
+            Report ("  memory: skipped {0} other project(s) in the payload -- pass -AllProjectMemory to restore them" -f $memSkipped.Count)
+        }
     }
 }
 
