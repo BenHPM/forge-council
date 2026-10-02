@@ -37,6 +37,15 @@
 > 这不是洁癖：robocopy `/E` 只合并不删除，不清空的话，源端已经清理掉的污染数据
 > 会在下一次打包时"复活"进载荷（2026-09-28 实际发生过一次，427 个 pytest 泄漏会话被重新带回）。
 
+同一条教训的第二个面：**载荷的范围本身也是默认收窄的**。载荷是**快照**，还原会把里面
+有的东西全部落回 `~/.claude`，所以「上次打包之后删掉的记忆」会在下一次还原时复活，
+而且是落在一台从来没有过它们的机器上。默认范围与 `-AllProjectMemory` 的语义、
+以及 2026-10-02 那次 13 个项目目录（12 个属于别的项目）+ 8 个技能副本的事故，见第 5 节。
+
+三个迁移脚本共用的判定（council 技能识别、项目 slug 与归属）集中在
+`scripts/lib/payload-common.ps1`：**别单独复制某个 .ps1 文件**，它们按同目录相对路径
+加载这个库，只有整份 `scripts/` 一起才跑得起来。
+
 ## 1. 路径约定
 
 旧机仓库固定在：
@@ -193,9 +202,14 @@ hooks：`PermissionRequest` 与 `Stop`（调用 `~/.claude/play-sound.ps1` 播�
 | `~/.claude/CLAUDE.md` | 全局约定（含识图能力走 vision 技能） | 手写，需复制 |
 | `~/.claude/play-sound.ps1` + `Little_Crystal.mp3` / `Naughty.mp3` | hooks 提示音 | 需复制，否则 hook 报错 |
 | `~/.claude/skills/vision/` | 全局识图技能（无原生识图时使用） | 需复制 |
-| `~/.claude/projects/*/memory/` | 各项目的持久记忆（`MEMORY.md` + 事实文件） | 需复制，见第 5 节 |
+| `~/.claude/projects/*/memory/` | 各项目的持久记忆（`MEMORY.md` + 事实文件） | 走载荷时**默认只带本项目**，见第 5 节 |
 | `~/.claude/skills/{lark-*,docx,pdf,pptx,...}` | 其余本地技能（非本仓库） | 各自来源，另行迁移 |
 | `~/.claude/keybindings.json`、`config.json` | 界面偏好 | 可选 |
+
+> `pack-migration.ps1` 的载荷只带 `CLAUDE.md`、`play-sound.ps1`、`settings.json` 与
+> `~/.claude/*.mp3`，加上 `skills/`（剔除 council 系列）与 `projects/*/memory/`。
+> 上表里标「可选」的 `keybindings.json` / `config.json`、以及任何本地
+> `agents/`、`commands/` **都不在载荷里**，需要就手工复制。
 
 `~/.claude/skills/` 下**只有** council 系列是符号链接，其余是真实目录，
 不能靠克隆本仓库恢复。
@@ -233,6 +247,55 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\restore-migration.ps
 载荷版本落成 `<名字>.incoming`。所以它在同一台机器上重跑也安全。脚本最后还会执行
 `forge-council growth-import`，把仓库的成长基线并进本机（见下）。
 
+#### 载荷范围：默认只带本项目
+
+`migration/` 里三类东西的范围是**刻意区分**的：
+
+| 载荷内容 | 范围 | 理由 |
+|---------|------|------|
+| `forge-council/`（会话层 + `growth/`） | 全部项目 | 评审历史本身，跨项目都要带走 |
+| `claude-home/projects/*/memory/` | **只带本项目**（`-AllProjectMemory` 放宽） | 各项目的持久记忆互相独立 |
+| `claude-home/skills/*` | 不带任何 council 技能 | 那 7 个由仓库经 `link-skills.ps1` 提供 |
+
+为什么默认收窄：**载荷是快照**。`restore-migration.ps1` 会把载荷里有的东西落回
+`~/.claude`，所以「上次打包之后删掉的记忆」会在下一次还原时复活，还落在一台从来没有过
+它们的机器上。2026-10-02 新机部署时真实发生过一次：载荷里 13 个项目目录（12 个属于别的
+项目）与 8 个哈希命名的技能副本被一次性带回，而这个用户此前在老机上**已经特意删过**它们。
+技能副本按目录名认不出来（形如 `Cu4Oo2k3`），要靠 SKILL.md 里的 `name: DeveloperCouncil`
+判定，所以脚本读 frontmatter 而不是目录名。
+
+`-AllProjectMemory` 是唯一的放宽开关（打包与还原各一个同名参数），语义是「这台机器是
+所有项目记忆的唯一来源，我就是要全部带走」。默认不要加。
+
+**记忆的落点会被改写**：载荷目录名由**打包机**的绝对路径推出
+（`D--ProgramData-Projects-ForgeCouncil`），而 Claude Code 只读
+`~/.claude/projects/<本机 slug>/memory/`（`D--Projects-forge-council`）。脚本按项目名
+匹配（两边归一化后后缀相同即算同一项目），再**改写到本机 slug**——否则文件是还原了，
+助手读的却是另一个目录，等于没还原（这正是 2026-10-02 事后要手工修的一件事，
+`~/.claude/projects_orphan_backup_20261002/` 就是那次的手工残留）。
+
+载荷把范围声明写进 `MANIFEST.txt`（`Memory scope:  this-project` / `all-projects`），
+`verify-deployment.ps1` 据此断言。2026-10-02 之前打的载荷没有这一行，按「未声明」处理：
+未声明不等于允许全带。
+
+⚠️ **仓库里现在这份载荷仍是旧范围**（打包于 2026-09-28 10:12，主机 `SURFACEPRO`）：
+13 个项目目录 + 8 个技能副本。收窄只能由**持有数据的那台机器**执行——顺序是：
+
+```powershell
+# 老机：先拉到修好的脚本（清空 + 范围判定都在这一版里），再重新打包
+git pull
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\pack-migration.ps1
+git add migration && git commit -m "chore: refresh migration payload" && git push
+
+# 新机：再拉一次
+git pull
+```
+
+不要手工删载荷里的 `Cu*` 目录或那几个 memory 目录：下一次打包会**整棵清空**
+`claude-home/` 重建，手工删只会制造一个「任何脚本都不会再产生」的中间状态，
+而且 `MANIFEST.txt` 的计数会与内容对不上，反而不利于核对。
+在此之前，`verify-deployment.ps1` 会把这两条记为 **FAIL**——那是如实报告，不是误报。
+
 ### 成长层通道：`growth/`（`git pull` 即升级）
 
 `migration/` 走的是**一台机器**的状态快照。成长层另有一条文本基线：仓库 `growth/` 下的
@@ -260,6 +323,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\backup-data.ps1 -Des
 robocopy "E:\migration\forge-council\.forge-council" "$env:USERPROFILE\.forge-council" /E
 ```
 
+这条通道的口径与 `migration/` 载荷**不同**，别混用：`backup-data.ps1` 是**本机全量备份**——
+除 `~/.forge-council` 之外，它还**整棵**复制 `~/.claude\projects`，各项目的 `.jsonl`
+会话流水也在其中（可达 GB 级；`-SkipMemory` 是跳过整棵，不是只跳记忆文件）。
+所以手工还原记忆时要**只挑本项目的那个目录**复制回去：
+
+```powershell
+# 只还原本项目的持久记忆（<slug> 换成 ~/.claude\projects 下属于本项目的目录名）
+robocopy "E:\migration\forge-council\.claude\projects\<slug>" "$env:USERPROFILE\.claude\projects\<slug>" /E
+```
+
+理由与载荷范围同源：多带一个目录，就是把已经删掉的记忆复活一次——包括复活的落点
+写错（见上一节「记忆的落点会被改写」）。
+
 不迁移的后果：
 - `forge-council history` 空
 - `calibrate --all` / `evolve --auto` 没有数据，L2/L3 直接停摆（门槛是 `--min-sessions`）
@@ -276,7 +352,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify-deployment.ps
 
 它检查：仓库与分支、Python ≥ 3.10、editable 安装、8 个 Junction 指向本仓库、
 `settings.json` 关键键、`~/.forge-council` 与成长文件、**每个项目的会话数与载荷基线是否吻合**、
-cc-switch 代理端口、git hooks。加 `-WithTests` 才跑 pytest。
+**载荷范围**（第 5 节）、cc-switch 代理端口、git hooks。加 `-WithTests` 才跑 pytest。
+
+「载荷范围」这两条是对 `migration/` 本身的断言，不看本机状态：载荷里出现其他项目的
+memory 目录、或出现任何 council 技能副本，都记 **FAIL**（载荷声明了 `-AllProjectMemory`
+即 `all-projects` 时前者跳过）。修法不是在现场删目录，而是让持有数据的机器重新打包。
 
 退出码 0 = 全过；1 = 有 FAIL（WARN 不失败）。不开 `-WithTests` 时几秒出结果。
 
@@ -333,6 +413,10 @@ powershell -NoProfile -Command "(Get-Item \"$env:USERPROFILE\.claude\skills\coun
   含密钥与 44 MB 二进制库，靠本文档的复制步骤迁移即可。
 - 旧机备份文件（2026-09-09 数据清理产物）在 `%TEMP%\*-backup*-20260909.db`，
   确认新机器数据无误后可删。
+- **载荷是快照，范围默认收窄**：越界的 `migration/` 会把已删的记忆与技能副本"复活"到
+  新机器上（2026-10-02 实测：13 个项目目录，其中 12 个属于别的项目，外加 8 个技能副本），
+  且记忆的落点还要改写到本机 slug 才会被读到。范围、`-AllProjectMemory` 语义与收窄顺序
+  见第 5 节「载荷范围」。
 
 ## 8. 上游生态：forge-cli 与 forge-core 是什么
 

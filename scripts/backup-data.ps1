@@ -10,8 +10,13 @@
     None of it is in git. Losing it means L2/L3 calibration has no data and every
     expert falls back to its factory perspective.
 
-    Also copies ~/.claude/projects/<project>/memory/ (persistent memory files) by
-    default, since those are equally unrecoverable.
+    Also copies the whole ~/.claude/projects tree by default - every project's
+    memory/ AND every project's .jsonl transcripts (those run to gigabytes).
+    -SkipMemory leaves that entire tree out. This is a local, whole-machine backup
+    and is deliberately wider than the git payload, which carries this project's
+    memory only (scripts/pack-migration.ps1, docs/deployment.md section 5). Copying
+    a project back out of this backup is a *restore*: only take the directory that
+    belongs to the project, or deleted memories come back.
 
     Copy is done with robocopy (mirror-free, /E = include empty dirs, no /MIR so the
     destination is never deleted). SQLite files are copied with their -wal/-shm

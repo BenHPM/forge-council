@@ -20,7 +20,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify-deployment.ps
 
 完成标准：
 
-- [ ] `scripts/verify-deployment.ps1` 无 FAIL
+- [ ] `scripts/verify-deployment.ps1` 无 FAIL（`payload scope` 两条的 FAIL 归因于**载荷范围**，
+      见 B5 —— 那是待持有数据的机器重新打包，不是本机部署问题）
 - [ ] `forge-council history` 能看到 6 个项目的会话（不是空的）
 - [ ] `~/.forge-council/growth/` 下 `experiences.db` 与 `role_overrides.yaml` 都在
 - [ ] `forge-council growth-status` 的 `pull would add` 为 0（仓库基线已吸收）
@@ -117,6 +118,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\restore-migration.ps
 4. 合并 `settings.json`（只补本地缺的键，并把旧机的 `C:\Users\<旧用户名>` 改成新机的）
 5. 吸收仓库里的**成长基线** `growth/`（`forge-council growth-import`，纯并集，不会删本地东西）
 
+**默认范围是收窄的，不要放宽**：载荷是快照，越界的载荷会把已删的记忆带回新机器。
+
+- 持久记忆**只还原本项目**（按项目名匹配、并把落点改写到本机 slug；载荷目录名来自旧机路径，
+  不是本机 slug）。其他项目的目录会被跳过并打印条数，除非显式传 `-AllProjectMemory`。
+- council 系列技能**一律不从载荷还原**（含 `Cu4Oo2k3` 这类哈希命名副本）——它们由仓库经
+  B4 的 `link-skills.ps1` 提供。
+- 脚本若打印 `packed before the scope fix`，说明载荷是旧范围的，报告用户：需要**持有数据的那台
+  机器**重新跑 `scripts\pack-migration.ps1` 并 push，不要在新机器上手工删载荷目录。
+  之后 `scripts\verify-deployment.ps1` 的 `payload scope` 两条会因此记 FAIL，属如实报告。
+
 **合并策略是不覆盖用户的东西**，读它的输出：
 
 - `~/.forge-council` 已有数据 → 脚本**停下不覆盖**并报告；确认该覆盖才加 `-Force`（会先备份）
@@ -172,7 +183,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify-deployment.ps
 ```
 
 它会检查：仓库、Python、editable 安装、8 个 junction、`settings.json` 关键键、
-数据根与成长文件、**每个项目的会话数与载荷基线是否吻合**、代理端口、git hooks，并跑一遍 pytest。
+数据根与成长文件、**每个项目的会话数与载荷基线是否吻合**、**载荷范围**（`payload scope`）、
+代理端口、git hooks，并跑一遍 pytest。
+
+`payload scope` 两条断言的是 `migration/` 载荷本身（只应带本项目的 memory、不应含
+council 技能副本），不看本机状态：载荷是旧范围时它们会 FAIL，处置见 B5。
 
 最后再做一次**真实模型调用**（这一步才会暴露 provider/密钥问题）：
 

@@ -2,6 +2,14 @@
 Packs ~/.forge-council plus the non-repo parts of ~/.claude into <repo>\migration
 so they can travel to another machine through git.
 Run on the machine that currently HOLDS the data.
+
+SCOPE: a payload is a *snapshot*, and a restore re-materialises whatever it holds,
+so every default here is deliberately narrow - it carries THIS project's persistent
+memory, and never a copy of the seven council skills (those arrive by git). Widen
+with -AllProjectMemory only when this machine is the single source of truth for
+every project's memory. The scope is written into MANIFEST.txt, and
+verify-deployment.ps1 asserts against it. See docs/deployment.md section 5.
+
 Keep this file pure ASCII - Windows PowerShell 5.1 reads .ps1 as the system ANSI
 codepage, and non-ASCII breaks string literals at parse time.
 #>
@@ -19,27 +27,10 @@ if (-not $RepoRoot) { $RepoRoot = Split-Path -Parent $PSScriptRoot }
 if (-not $ClaudeHome) { $ClaudeHome = Join-Path $env:USERPROFILE ".claude" }
 $Destination = Join-Path $RepoRoot "migration"
 
-# These already live in the repo under skills/ and arrive by git - never copy them.
-$councilSkills = @(
-    "council", "DebateCouncil", "DeveloperCouncil", "HiringCouncil",
-    "KnowledgeCouncil", "ProductCouncil", "ResearchCouncil"
-)
-
-# The canonical dirs are junctions named after the skill, but Claude Code can ALSO
-# install hashed duplicates of the same skills (e.g. "Cu4Oo2k3") whose SKILL.md
-# frontmatter still says "name: DeveloperCouncil". Carrying those in the payload makes
-# them reappear on every restore -- a copy that will never track the repo. Identify them
-# by the declared name, not by the directory name.
-function Test-CouncilSkill([string]$SkillDir) {
-    $md = Join-Path $SkillDir "SKILL.md"
-    if (-not (Test-Path $md)) { return $false }
-    foreach ($line in (Get-Content $md -TotalCount 12)) {
-        if ($line -match '^name:\s*"?([^"\r\n]+?)"?\s*$') {
-            return ($councilSkills -contains $Matches[1].Trim())
-        }
-    }
-    return $false
-}
+# Council-skill detection and the "is this our project?" predicate are shared with
+# restore-migration.ps1 and verify-deployment.ps1 -- see that file for why the
+# payload scope must be defined in exactly one place.
+. (Join-Path $PSScriptRoot "lib\payload-common.ps1")
 
 # Never migrate secrets. A key in git history is forever: deleting the file
 # later does not remove it, so this class of file must be excluded at pack time.
@@ -131,6 +122,13 @@ if (Test-Path $projectsDir) {
 Write-Host ("  {0} marker(s) changed" -f $markerCount)
 
 # ---- Claude home extras ------------------------------------------------------
+# The memory scope is recorded in MANIFEST.txt so the payload states its own scope:
+# restore-migration.ps1 reports it, verify-deployment.ps1 asserts against it, and a
+# reader can tell a wide payload from a narrow one without running anything. That is
+# what makes "the payload only carries this project" a checkable claim.
+$memoryScope = if ($AllProjectMemory) { "all-projects" } else { "this-project" }
+$memoryDirs = New-Object System.Collections.Generic.List[string]
+
 if (-not (Test-Path $ClaudeHome)) {
     Write-Warning "Not found (skipping): $ClaudeHome"
 } else {
@@ -170,31 +168,41 @@ if (-not (Test-Path $ClaudeHome)) {
     # how deleted memories come back from the dead: the payload is a *snapshot*, and
     # restore re-materialises whatever it holds -- so anything deleted after the last
     # pack returns on the next restore, on a machine that never had it. That happened
-    # for real on 2026-10-02: 13 other projects' memory dirs reappeared on the new
-    # machine after a restore, and the user had deleted them on purpose.
+    # for real on 2026-10-02: 13 project memory dirs (12 of them other projects)
+    # reappeared on the new machine after a restore, and the user had deleted them
+    # on purpose.
     # Pass -AllProjectMemory only when this machine is the single source of truth for
     # every project's memory and you mean to carry all of them.
     $projSrc = Join-Path $ClaudeHome "projects"
     if (Test-Path $projSrc) {
-        # Claude Code names a project's memory dir after the project's absolute path,
-        # with every non-alphanumeric character replaced by '-'. Comparison is
-        # case-insensitive (-eq), because the stored dir may differ in drive-letter case.
-        $ownSlug = ($RepoRoot -replace '[^A-Za-z0-9]', '-')
-        $count = 0
+        # Test-OwnProjectDir accepts this machine's own slug as well as the same
+        # project's name at another path (see lib\payload-common.ps1).
         Get-ChildItem -Path $projSrc -Directory |
-            Where-Object { $AllProjectMemory -or $_.Name -eq $ownSlug } |
+            Where-Object { $AllProjectMemory -or (Test-OwnProjectDir $_.Name $RepoRoot) } |
             ForEach-Object {
                 $mem = Join-Path $_.FullName "memory"
                 if (Test-Path $mem) {
                     Copy-Tree -Source $mem -Target (Join-Path $packed "projects\$($_.Name)\memory")
-                    $count++
+                    [void]$memoryDirs.Add($_.Name)
                 }
             }
-        if (-not $AllProjectMemory -and $count -eq 0) {
-            Write-Warning ("No memory dir for this project (expected slug: {0}). Use " -f $ownSlug +
-                           "-AllProjectMemory to pack every project's memory instead.")
+        foreach ($d in $memoryDirs) { Write-Host ("  ok  projects\{0}\memory" -f $d) }
+        Write-Host ("  ok  projects\*/memory ({0} project(s), scope: {1})" -f
+                    $memoryDirs.Count, $memoryScope)
+        if ($memoryDirs.Count -eq 0) {
+            if ($AllProjectMemory) {
+                Write-Warning "No project with a memory dir found under $projSrc"
+            } else {
+                # Both message parts are parenthesised into ONE argument on purpose:
+                # "Write-Warning (expr) + 'more'" binds the '+' as a second argument and
+                # throws a ParameterBindingException instead of ever printing (and with
+                # ErrorActionPreference Stop it aborts the pack). This is the branch that
+                # fires precisely when the slug does not line up, so it has to work.
+                Write-Warning ((("No memory dir for this project (expected {0}, or a name ending in {1}). " -f
+                                 (Get-ProjectSlug $RepoRoot), (Get-ProjectName $RepoRoot)) +
+                                "Use -AllProjectMemory to pack every project's memory instead."))
+            }
         }
-        Write-Host ("  ok  projects\*/memory ({0} project(s))" -f $count)
     }
 }
 
@@ -262,6 +270,11 @@ $lines.Add("ForgeCouncil migration payload")
 $lines.Add("Packed:  " + (Get-Date -Format "yyyy-MM-dd HH:mm:ss"))
 $lines.Add("Host:    " + $env:COMPUTERNAME)
 $lines.Add("Source:  " + $env:USERPROFILE)
+$lines.Add("")
+
+$lines.Add("Memory scope:  " + $memoryScope)
+foreach ($d in $memoryDirs) { $lines.Add("  memory dir: " + $d) }
+if ($memoryDirs.Count -eq 0) { $lines.Add("  memory dir: (none)") }
 $lines.Add("")
 
 $totalFiles = 0

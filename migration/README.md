@@ -16,6 +16,20 @@ growth files) *before* copying, then restores:
 | `forge-council/` | `~/.forge-council/` — review history + L1/L2/L3 growth data |
 | `claude-home/` | `~/.claude/` — `CLAUDE.md`, sound hooks, `skills/`, `projects/*/memory/`, `settings.json` |
 
+Scope — a payload is a snapshot, and a restore re-materialises whatever it holds,
+so the default is deliberately narrow:
+
+- `projects/*/memory/` carries **this project only** unless it was packed with
+  `-AllProjectMemory` (then `MANIFEST.txt` says `Memory scope:  all-projects`).
+  The own-project memory is re-keyed on restore to the *restoring* machine's
+  project slug, because Claude Code only reads `~/.claude/projects/<that slug>/`.
+- no copy of the seven council skills, under any directory name.
+
+A payload that carries another project's memory brings back memories that were
+deleted on purpose (2026-10-02: 13 project memory dirs, 12 of them other projects,
+plus 8 skill copies).
+`scripts/verify-deployment.ps1` asserts both rules against this directory.
+
 Merge policy: it never silently destroys local work. Existing `~/.forge-council`
 data stops the restore unless `-Force` is passed (target is backed up first);
 differing local files keep their copy and take the payload version as

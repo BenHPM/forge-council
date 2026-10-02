@@ -13,6 +13,16 @@ What it does
      clone also carries the growth published by other machines. Skip with
      -SkipGrowthSync. Needs 'pip install -e .' to have run already.
 
+Payload scope
+  A payload is a snapshot of the packing machine, and a restore re-materialises
+  whatever it holds, so the narrow default matters. Two rules:
+    - persistent memory: only THIS project's, unless -AllProjectMemory is passed.
+    - the seven council skills: never, whatever the payload holds (they come from
+      the repo through link-skills.ps1).
+  The own-project memory is also re-keyed to this machine's project slug, because
+  Claude Code only reads ~/.claude/projects/<this machine's slug>/memory/ and the
+  payload's directory is named after the packing machine's path.
+
 Merge policy - never silently destroys local work
   - ~/.forge-council: restored only when absent/empty. If it already holds data
     the script stops and reports; pass -Force to overwrite (target is backed up
@@ -50,28 +60,11 @@ $Payload = Join-Path $RepoRoot "migration"
 $PayloadData = Join-Path $Payload "forge-council"
 $PayloadClaude = Join-Path $Payload "claude-home"
 
-# The seven council skills come from the repo through link-skills.ps1, not from
-# the payload; if they show up here they are stale copies and must not be used.
-$councilSkills = @(
-    "council", "DebateCouncil", "DeveloperCouncil", "HiringCouncil",
-    "KnowledgeCouncil", "ProductCouncil", "ResearchCouncil"
-)
-
-# The canonical dirs are junctions named after the skill, but Claude Code can ALSO install
-# hashed duplicates of the same skills (e.g. "Cu4Oo2k3") whose SKILL.md frontmatter still
-# says "name: DeveloperCouncil". Those must never be restored from the payload: they are
-# copies that will not track the repo, and once restored they keep coming back on every
-# later restore (real incident 2026-10-02). Identify them by the declared name.
-function Test-CouncilSkill([string]$SkillDir) {
-    $md = Join-Path $SkillDir "SKILL.md"
-    if (-not (Test-Path $md)) { return $false }
-    foreach ($line in (Get-Content $md -TotalCount 12)) {
-        if ($line -match '^name:\s*"?([^"\r\n]+?)"?\s*$') {
-            return ($councilSkills -contains $Matches[1].Trim())
-        }
-    }
-    return $false
-}
+# Council-skill detection and the "is this our project?" predicate are shared with
+# pack-migration.ps1 and verify-deployment.ps1 -- see that file for why the payload
+# scope must be defined in exactly one place. The seven council skills come from the
+# repo through link-skills.ps1, never from the payload.
+. (Join-Path $PSScriptRoot "lib\payload-common.ps1")
 
 $script:Problems = 0
 function Report { param([string]$Message) Write-Host $Message }
@@ -163,10 +156,12 @@ if (-not (Test-Path $Payload)) {
 # ---- 1. Payload integrity ----------------------------------------------------
 $manifestPath = Join-Path $Payload "MANIFEST.txt"
 $sourceProfile = $null
+$payloadMemoryScope = $null      # 'this-project' / 'all-projects' / $null on older payloads
 if (Test-Path $manifestPath) {
     $manifest = Get-Content -Path $manifestPath -Encoding UTF8
     foreach ($line in $manifest) {
         if ($line -match '^Source:\s+(\S.*)$') { $sourceProfile = $Matches[1].Trim() }
+        if ($line -match '^Memory scope:\s+(\S+)') { $payloadMemoryScope = $Matches[1].Trim() }
     }
 }
 
@@ -294,29 +289,55 @@ if (-not (Test-Path $PayloadClaude)) {
     # SCOPE: only THIS project's memory by default. The payload is a *snapshot* of the
     # packing machine at pack time, so restoring every memory dir it happens to contain
     # re-creates memories the user deliberately deleted -- on a machine that never had
-    # them. Real incident, 2026-10-02: 13 other projects' memory dirs reappeared on the
-    # new machine after a restore. Pass -AllProjectMemory to restore the whole set.
+    # them. Real incident, 2026-10-02: 13 project memory dirs reappeared on the new
+    # machine after a restore, 12 of them belonging to other projects.
+    # Pass -AllProjectMemory to restore the whole set.
     $pp = Join-Path $PayloadClaude "projects"
     if (Test-Path $pp) {
-        # The payload dir name was derived from the OLD machine's absolute path, so it
-        # will NOT equal this machine's slug. Match on the normalised project name
-        # instead: both "D--ProgramData-Projects-ForgeCouncil" and this machine's
-        # "D:\Projects\forge-council" normalise to something ending in "forgecouncil".
-        $ownName = (Split-Path -Leaf $RepoRoot) -replace '[^A-Za-z0-9]', ''
-        $memCopied = 0; $memConflict = 0; $memSkipped = @()
-        Get-ChildItem -Path $pp -Directory | ForEach-Object {
-            $norm = ($_.Name -replace '[^A-Za-z0-9]', '')
-            if (-not $AllProjectMemory -and
-                -not $norm.ToLower().EndsWith($ownName.ToLower())) {
+        # The payload dir name was derived from the OLD machine's absolute path, which
+        # raises two separate problems:
+        #  1. It does not equal this machine's slug even for this same project
+        #     ("D--ProgramData-Projects-ForgeCouncil" vs "D--Projects-forge-council").
+        #     Test-OwnProjectDir matches on the project name for that reason.
+        #  2. That name must NOT be reused as the destination. Claude Code reads memory
+        #     from ~/.claude/projects/<this machine's slug>/memory/, so copying into the
+        #     payload's name puts the files in a directory nothing ever reads: the
+        #     memory is on disk and the assistant still starts blank. That is what
+        #     happened on 2026-10-02 and had to be fixed by hand afterwards -- so the
+        #     own-project memory is re-keyed to this machine's slug.
+        $localSlug = Get-ProjectSlug $RepoRoot
+        $destRoot = Join-Path $ClaudeHome "projects"
+        $existing = Get-ChildItem -Path $destRoot -Directory -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Name -eq $localSlug } | Select-Object -First 1
+        if ($existing) { $localSlug = $existing.Name }   # keep the case Claude Code used
+
+        $memCopied = 0; $memConflict = 0; $memMatched = 0; $memSkipped = @()
+        Get-ChildItem -Path $pp -Directory | Sort-Object Name | ForEach-Object {
+            $own = Test-OwnProjectDir $_.Name $RepoRoot
+            if (-not $AllProjectMemory -and -not $own) {
                 $memSkipped += $_.Name
                 return
             }
             $src = Join-Path $_.FullName "memory"
             if (-not (Test-Path $src)) { return }
-            $dest = Join-Path (Join-Path (Join-Path $ClaudeHome "projects") $_.Name) "memory"
+            $memMatched++
+
+            $destName = if ($own) { $localSlug } else { $_.Name }
+            if ($destName -ne $_.Name) {
+                Report ("  memory: re-keyed {0} -> {1} (this machine's memory dir)" -f $_.Name, $destName)
+            }
+            $dest = Join-Path (Join-Path $destRoot $destName) "memory"
             New-Item -ItemType Directory -Path $dest -Force | Out-Null
-            Get-ChildItem -Path $src -File -Force | ForEach-Object {
-                $d = Join-Path $dest $_.Name
+
+            # -Recurse: pack copies the memory tree whole, so restoring only its top
+            # level would drop anything below it.
+            Get-ChildItem -Path $src -File -Recurse -Force | ForEach-Object {
+                $rel = $_.FullName.Substring($src.Length).TrimStart('\', '/')
+                $d = Join-Path $dest $rel
+                $parent = Split-Path -Parent $d
+                if (-not (Test-Path $parent)) {
+                    New-Item -ItemType Directory -Path $parent -Force | Out-Null
+                }
                 if (-not (Test-Path $d)) {
                     Copy-Item $_.FullName -Destination $d -Force
                     $memCopied++
@@ -328,8 +349,17 @@ if (-not (Test-Path $PayloadClaude)) {
             }
         }
         Report ("  memory: {0} file(s) copied, {1} conflict(s) written as .incoming" -f $memCopied, $memConflict)
+        if ($memMatched -eq 0 -and -not $AllProjectMemory) {
+            Warn ("  memory: nothing in the payload belongs to this project - expected a dir named " +
+                  "like '{0}'. Was this payload packed for another project?" -f $localSlug)
+        }
         if ($memSkipped.Count -gt 0) {
             Report ("  memory: skipped {0} other project(s) in the payload -- pass -AllProjectMemory to restore them" -f $memSkipped.Count)
+            if ($payloadMemoryScope -eq "this-project") {
+                Warn ("  memory: yet the payload declares 'Memory scope: this-project', so those dirs " +
+                      "should not be there - it was packed before the scope fix. Re-pack on the source " +
+                      "machine (see docs/deployment.md section 5).")
+            }
         }
     }
 }

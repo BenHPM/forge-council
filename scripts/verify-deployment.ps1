@@ -9,6 +9,12 @@ Run from the repo root:
 Exit code 0 = every check passed. Exit code 1 = at least one FAIL (warnings do
 not fail the run). Pass -WithTests to also run the pytest suite (slow).
 
+Besides the live machine, this also asserts the committed payload's scope (section
+"payload scope"): that migration/ carries this project's memory and no copy of a
+repo-owned council skill. That scope is what restore-migration.ps1 enforces, and a
+violation is fixed by re-packing on the source machine - see docs/deployment.md
+section 5.
+
 Keep this file pure ASCII - Windows PowerShell 5.1 reads .ps1 as the system
 ANSI codepage and non-ASCII breaks string literals at parse time.
 #>
@@ -24,6 +30,11 @@ $ErrorActionPreference = "Continue"
 if (-not $RepoRoot) { $RepoRoot = Split-Path -Parent $PSScriptRoot }
 if (-not $ClaudeHome) { $ClaudeHome = Join-Path $env:USERPROFILE ".claude" }
 if (-not $DataHome) { $DataHome = Join-Path $env:USERPROFILE ".forge-council" }
+
+# Council-skill detection and the "is this our project?" predicate are shared with
+# pack-migration.ps1 and restore-migration.ps1, so the scope this script asserts is
+# the very scope those two enforce.
+. (Join-Path $PSScriptRoot "lib\payload-common.ps1")
 
 $script:Fails = 0
 $script:Warns = 0
@@ -53,6 +64,61 @@ Check "git branch" ($branch -eq "main") "$branch"
 
 $dirty = (& git -C $RepoRoot status --porcelain 2>$null | Measure-Object).Count
 Check "working tree clean" ($dirty -eq 0) "$dirty change(s)" -WarnOnly
+
+# ---- 1b. payload scope ------------------------------------------------------
+# The payload is committed to git and is a *snapshot*: whatever it holds is
+# re-materialised by every restore, on every machine. So its scope is asserted here
+# rather than trusted. A payload carrying another project's memory, or a copy of a
+# repo-owned council skill, is exactly the 2026-10-02 failure: one restore brought
+# back 13 memory dirs and 8 skill copies that had been deleted on purpose.
+Section "payload scope"
+$payloadClaude = Join-Path $RepoRoot "migration\claude-home"
+
+# pack-migration.ps1 writes the payload's scope into MANIFEST.txt, so a wide payload
+# is distinguishable from a narrow one without running anything. No line at all means
+# the payload predates the declaration (packed before 2026-10-02) - which is not a
+# licence to carry everything, so it is asserted like any other scope.
+$declaredScope = $null
+$manifestPath = Join-Path $RepoRoot "migration\MANIFEST.txt"
+if (Test-Path $manifestPath) {
+    foreach ($line in (Get-Content $manifestPath -Encoding UTF8)) {
+        if ($line -match '^Memory scope:\s+(\S+)') { $declaredScope = $Matches[1].Trim() }
+    }
+}
+
+$ownSlug = Get-ProjectSlug $RepoRoot
+$payloadProjects = Join-Path $payloadClaude "projects"
+$ownMem = @(); $foreignMem = @()
+if (Test-Path $payloadProjects) {
+    foreach ($d in (Get-ChildItem -Path $payloadProjects -Directory | Sort-Object Name)) {
+        if (Test-OwnProjectDir $d.Name $RepoRoot) { $ownMem += $d.Name } else { $foreignMem += $d.Name }
+    }
+}
+
+if ($declaredScope -eq "all-projects") {
+    Check "memory scope" $true ("declared all-projects - {0} dir(s) carried by design" -f $foreignMem.Count)
+} elseif ($foreignMem.Count -eq 0) {
+    $label = if ($declaredScope) { $declaredScope } else { "not declared" }
+    Check "memory scope" $true ("{0} - {1} dir(s), all this project" -f $label, $ownMem.Count)
+} else {
+    Check "memory scope" $false ("{0} other project(s) ({1}) - re-pack on the source machine" -f
+                                 $foreignMem.Count, (($foreignMem | Select-Object -First 3) -join ", "))
+}
+
+Check "payload carries this project" ($ownMem.Count -gt 0) "expected a dir named like $ownSlug" -WarnOnly
+
+# A council skill copy here is never legitimate: the repo supplies all seven through
+# link-skills.ps1, and a payload copy is a fork that stops tracking the repo.
+$payloadSkills = Join-Path $payloadClaude "skills"
+$skillCopies = @()
+if (Test-Path $payloadSkills) {
+    $skillCopies = @(Get-ChildItem -Path $payloadSkills -Directory |
+        Where-Object { ($councilSkills -contains $_.Name) -or (Test-CouncilSkill $_.FullName) } |
+        Sort-Object Name)
+}
+$skillDetail = if ($skillCopies.Count -eq 0) { "none" } else {
+    "re-pack on the source machine - " + (($skillCopies | Select-Object -First 3) -join ", ") }
+Check "no council skill copies in payload" ($skillCopies.Count -eq 0) $skillDetail
 
 # ---- 2. python --------------------------------------------------------------
 Section "python"
