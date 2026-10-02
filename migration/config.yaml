@@ -1,0 +1,10 @@
+# Local overrides for this machine. Gitignored, so the migration payload is its only
+# automatic channel: pack copies it to migration/config.yaml and restore places it
+# where a machine has none (a local file is never overwritten).
+#
+# proxy_headers: extra headers for every request to the cc-switch proxy. The
+# selected provider here is "OpenCode Go", which rejects any request without
+# x-opencode-session (HTTP 400 MissingSessionID) - Claude Code sends one, a plain
+# Anthropic SDK client does not. "{uuid}" is one fresh id per run.
+proxy_headers:
+  x-opencode-session: "{uuid}"

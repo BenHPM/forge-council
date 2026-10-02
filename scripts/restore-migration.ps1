@@ -9,7 +9,10 @@ What it does
   2. Restores ~/.forge-council  (review history + L1/L2/L3 growth data).
   3. Restores the non-repo parts of ~/.claude (CLAUDE.md, play-sound.ps1, mp3
      hooks, skills/, projects/*/memory/, settings.json).
-  4. Absorbs the repo's growth/ baseline (forge-council growth-import), so the
+  4. Places the payload's config.yaml as <repo>/config.yaml when this machine has
+     none (it is gitignored, so the payload is its only channel; a local file is
+     never overwritten - the payload version lands as config.yaml.incoming).
+  5. Absorbs the repo's growth/ baseline (forge-council growth-import), so the
      clone also carries the growth published by other machines. Skip with
      -SkipGrowthSync. Needs 'pip install -e .' to have run already.
 
@@ -169,6 +172,7 @@ if (-not $SkipHashCheck -and (Test-Path $manifestPath)) {
     Report "Verifying payload against MANIFEST.txt..."
     $inHashes = $false
     $checked = 0
+    $hashFailures = 0
     foreach ($line in $manifest) {
         if ($line -match 'Critical file hashes') { $inHashes = $true; continue }
         if (-not $inHashes) { continue }
@@ -176,15 +180,24 @@ if (-not $SkipHashCheck -and (Test-Path $manifestPath)) {
             $rel = $Matches[1].Replace('\', [IO.Path]::DirectorySeparatorChar)
             $want = $Matches[2].ToUpper()
             $file = Join-Path $PayloadData $rel
-            if (-not (Test-Path $file)) { Warn "  MISSING in payload: $rel"; continue }
+            if (-not (Test-Path $file)) { Warn "  MISSING in payload: $rel"; $hashFailures++; continue }
             $got = (Get-FileHash -Path $file -Algorithm SHA256).Hash
             if ($got -ne $want) {
                 Warn "  HASH MISMATCH: $rel`n    expected $want`n    actual   $got"
+                $hashFailures++
             } else {
                 Report ("  ok  {0}" -f $rel)
                 $checked++
             }
         }
+    }
+    if ($hashFailures -gt 0) {
+        # Stop here, before anything is written: "verify before copying, and do not
+        # touch the target if the payload is bad" is what this script promises, and
+        # a warning that then copies anyway is not that promise. -SkipHashCheck is
+        # the documented way to override deliberately.
+        throw ("Payload failed its integrity check ({0} file(s) missing or altered). " -f $hashFailures) +
+              "Nothing was written. Re-pack on the machine that holds the data, or pass -SkipHashCheck to override."
     }
     if ($checked -eq 0 -and $script:Problems -eq 0) {
         Warn "  no hashes parsed from MANIFEST.txt - payload may be malformed"
@@ -362,7 +375,34 @@ if (-not (Test-Path $PayloadClaude)) {
     }
 }
 
-# ---- 4. Growth baseline ------------------------------------------------------
+# ---- 4. Repo-local engine config ---------------------------------------------
+# config.yaml is gitignored, so the payload is the only channel that can bring it
+# across. Never overwrite a local one: it is machine-specific (which provider this
+# box uses, what headers it needs) and a wrong one is worse than none.
+Report ""
+Report "=== repo config (config.yaml) ==="
+$payloadConfig = Join-Path $Payload "config.yaml"
+if (-not (Test-Path $payloadConfig)) {
+    Report "  payload has no config.yaml - nothing to place"
+} else {
+    $targetConfig = Join-Path $RepoRoot "config.yaml"
+    if (-not (Test-Path $targetConfig)) {
+        Copy-Item $payloadConfig -Destination $targetConfig -Force
+        Report "  copied   config.yaml (local engine config from the payload)"
+    } else {
+        $same = (Get-FileHash $payloadConfig -Algorithm SHA256).Hash -eq
+                (Get-FileHash $targetConfig -Algorithm SHA256).Hash
+        if ($same) {
+            Report "  ok       config.yaml (identical)"
+        } else {
+            Copy-Item $payloadConfig -Destination "$targetConfig.incoming" -Force
+            Report "  CONFLICT config.yaml differs -> wrote config.yaml.incoming, kept local"
+            Report "           (the payload's provider/header settings may be what this machine needs; diff before replacing)"
+        }
+    }
+}
+
+# ---- 5. Growth baseline ------------------------------------------------------
 # The repo's growth/ directory is a published baseline: the L1 experiences and
 # L3 role overrides of every machine that ran growth-export. Absorbing it is
 # what makes a clone an upgrade rather than a restore - the payload carries one
@@ -391,7 +431,7 @@ if ($SkipGrowthSync) {
     }
 }
 
-# ---- 5. Summary --------------------------------------------------------------
+# ---- 6. Summary --------------------------------------------------------------
 Report ""
 if ($script:Problems -gt 0) {
     Write-Warning ("Restore finished with {0} warning(s) - read them before continuing." -f $script:Problems)

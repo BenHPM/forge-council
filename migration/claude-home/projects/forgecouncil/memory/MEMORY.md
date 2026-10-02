@@ -19,5 +19,5 @@
 - [ForgeCouncil数据清理2026-09](forgecouncil-data-cleanup-2026-09.md) - 374 pytest泄漏+调试残留+渲染测试全删+quant去重(20→11)；真实底册6项目28会话/83经验全calibrated/0孤儿；守则沉淀docs/data-hygiene.md并推送GitHub
 - [ForgeCouncil机器部署面2026-09](forgecouncil-machine-deployment-2026-09.md) - 仓库路径固定/技能靠Junction挂载/make+forge+cmd均不可用/PS5.1读ps1为GBK；cc-switch与~/.forge-council不可再生；迁移手册docs/deployment.md+两个脚本
 - [迁移载荷2026-09](forgecouncil-migration-payload-2026-09.md) - migration/已推私有仓库(3e42263)；427个pytest泄漏会话与.md.tmp残留已于09-28清掉
-- [载荷范围2026-10](forgecouncil-payload-scope-2026-10.md) - 载荷已在本机重打(a632486)：12个别家memory+8个技能副本消失、verify转绿；映射只为迁就Claude的绝对路径slug，方向待定
+- [载荷范围2026-10](forgecouncil-payload-scope-2026-10.md) - 载荷记忆改用项目名作键(4e2f980)、落点仍改写到本机slug；越界载荷+坏还原残留已清；载荷已在本机重打
 - [迁移密钥处理守则](migration-secret-handling-policy.md) - 扫描命中就打包期排除.env类文件，不放宽规则、不脱敏后提交

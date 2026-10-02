@@ -1,11 +1,11 @@
 ---
 name: forgecouncil-payload-scope-2026-10
-description: 载荷已在本机按新范围重打(2026-10-02)；映射存在的唯一理由是 Claude Code 用绝对路径 slug 存 memory
+description: 载荷记忆改用项目名作键(与路径无关)、落点仍改写到本机slug；越界载荷与坏还原残留已清、载荷已在本机重打
 metadata:
   node_type: memory
   type: project
   originSessionId: 843a23e5-5ad8-45a6-b716-806eebbe0730
-  modified: 2026-10-02T12:51:03.514Z
+  modified: 2026-10-02T13:00:55.822Z
 ---
 
 2026-10-02 新机（`D:\Projects`）部署时，`restore-migration.ps1` 把 13 个项目目录
@@ -20,17 +20,20 @@ metadata:
 427 个 pytest 泄漏会话同源）；留下的 5 个正好对应 5 个真实 session。旧载荷仍在 git 历史里
 （`3e42263` / `771f15c` / `d0fdef9`）。
 
-**映射存在的唯一理由**：Claude Code 把持久记忆按**绝对 cwd 的 slug** 存
-（`~/.claude/projects/d--Projects-forge-council/memory/`），所以载荷里那份记忆落在打包机的
-slug 名下、换个路径就没人读——这才需要"按项目名认出它 + 改写到本机 slug"。**路径一变，
-映射就重新变成歧义来源**，用户已就此提问，方向待定：
-（A）记忆权威副本进项目、Claude 目录用 Junction 投影（有被真目录顶掉的风险，Quant 的
-工具已记录过同类失效）；（B）载荷改用**项目名**作键、去掉猜后缀，只保留一次确定性改写；
-（C）维持现状。三个脚本共用 `scripts/lib/payload-common.ps1` 里的判定，动哪个都从那里改。
+**映射这件事的结论**（2026-10-02 用户拍板）：Claude Code 把持久记忆按**绝对 cwd 的 slug** 存
+（`~/.claude/projects/d--Projects-forge-council/memory/`），那是它唯一会读的位置，所以
+"落点改写到本机 slug" 这一步省不掉；但"认出哪个目录是本项目"不必靠猜。载荷现在把本项目
+记忆固定存成 `claude-home/projects/<项目名>/memory`（本项目即 `projects/forgecouncil/memory`），
+与路径无关、精确相等即认，后缀猜测已删（`4e2f980`）。**记：仓库路径一变 slug 就变，凡是拿
+slug 当标识的地方都会重新变成歧义来源。**
+
+同理已清掉的残留：`~/.claude/projects_orphan_backup_20261002/`（224 文件 1.5MB，坏还原的产物；
+Quant/NoteForge 两份先逐文件比对确认是本机副本的重复，其余只剩 git 历史）与
+`~/.forge-council/projects/.trae`（Trae 编辑器目录被注册成项目，下次在里面跑还会再生）。
 
 **两个反直觉的点**（代码注释里有，但容易再次踩）：
-1. 光收窄范围不够：不把落点改写到本机 slug，文件在盘上而助手照样空白。本机残留
-   `~/.claude/projects_orphan_backup_20261002/`（11 个旧名目录）就是那次手工修的产物。
+1. 光收窄范围不够：不把落点改写到本机 slug，文件在盘上而助手照样空白——2026-10-02 那次就是
+   手工修的这一步。
 2. `pack-migration.ps1` 的 `-RepoRoot` 若带尾部分隔符（PowerShell 补全会自动加），
    推出的 slug 匹配不到任何目录，而那条"没找到本项目记忆"的警告本身是畸形写法
    （`Write-Warning (expr) + "text"`），在 `ErrorActionPreference Stop` 下抛

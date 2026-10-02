@@ -9,11 +9,12 @@ Run from the repo root:
 Exit code 0 = every check passed. Exit code 1 = at least one FAIL (warnings do
 not fail the run). Pass -WithTests to also run the pytest suite (slow).
 
-Besides the live machine, this also asserts the committed payload's scope (section
-"payload scope"): that migration/ carries this project's memory and no copy of a
-repo-owned council skill. That scope is what restore-migration.ps1 enforces, and a
-violation is fixed by re-packing on the source machine - see docs/deployment.md
-section 5.
+Besides the live machine, this also asserts the committed payload (section
+"payload scope"): that migration/ carries this project's memory, no copy of a
+repo-owned council skill, no credential the scan can recognise, and - if it
+carries one - that this machine actually received its config.yaml. That scope is
+what restore-migration.ps1 enforces, and a violation is fixed by re-packing on the
+source machine - see docs/deployment.md section 5.
 
 Keep this file pure ASCII - Windows PowerShell 5.1 reads .ps1 as the system
 ANSI codepage and non-ASCII breaks string literals at parse time.
@@ -35,6 +36,7 @@ if (-not $DataHome) { $DataHome = Join-Path $env:USERPROFILE ".forge-council" }
 # pack-migration.ps1 and restore-migration.ps1, so the scope this script asserts is
 # the very scope those two enforce.
 . (Join-Path $PSScriptRoot "lib\payload-common.ps1")
+. (Join-Path $PSScriptRoot "lib\secret-patterns.ps1")
 
 $script:Fails = 0
 $script:Warns = 0
@@ -119,6 +121,53 @@ if (Test-Path $payloadSkills) {
 $skillDetail = if ($skillCopies.Count -eq 0) { "none" } else {
     "re-pack on the source machine - " + (($skillCopies | Select-Object -First 3) -join ", ") }
 Check "no council skill copies in payload" ($skillCopies.Count -eq 0) $skillDetail
+
+# A payload is committed to git, so a credential that got in is in history for
+# good. pack-migration.ps1 refuses to pack a hit; this re-checks what is already
+# committed, on the machine that pulled it.
+$brokenPatterns = Test-SecretPatterns
+if ($brokenPatterns.Count -gt 0) {
+    Check "credential patterns" $false ("pattern(s) fail their own sample: " + ($brokenPatterns -join ", "))
+} else {
+    $payloadRoot = Join-Path $RepoRoot "migration"
+    $latin1 = [System.Text.Encoding]::GetEncoding(28591)
+    $secretHits = @()
+    $scannedFiles = 0
+    Get-ChildItem -Path $payloadRoot -Recurse -File -Force -ErrorAction SilentlyContinue | ForEach-Object {
+        if ($_.Length -gt 64MB) { return }
+        $scannedFiles++
+        foreach ($name in (Get-SecretHits ([System.IO.File]::ReadAllText($_.FullName, $latin1)))) {
+            $secretHits += ("{0} in {1}" -f $name, $_.FullName.Substring($payloadRoot.Length).TrimStart(''))
+        }
+    }
+    $secretDetail = if ($secretHits.Count -eq 0) {
+        "{0} file(s) scanned, {1} pattern(s)" -f $scannedFiles, $script:SecretPatterns.Count
+    } else {
+        "re-pack WITHOUT the file(s): " + (($secretHits | Select-Object -First 2) -join "; ")
+    }
+    Check "no credentials in payload" ($secretHits.Count -eq 0) $secretDetail
+}
+
+# config.yaml is gitignored, so the payload is its only channel. A machine that
+# pulled the payload and did not get it will fail every model call with HTTP 400
+# from a provider that wants an extra header - while every other check is green.
+$payloadConfig = Join-Path $RepoRoot "migration\config.yaml"
+$localConfig = Join-Path $RepoRoot "config.yaml"
+if (-not (Test-Path $payloadConfig)) {
+    Check "repo config (config.yaml)" $true "payload carries none (nothing to place)"
+} elseif (-not (Test-Path $localConfig)) {
+    Check "repo config (config.yaml)" $false ("payload carries one but <repo>\config.yaml is missing - " +
+        "run scripts/restore-migration.ps1, or copy it: " +
+        "Copy-Item migration\config.yaml config.yaml")
+} else {
+    $sameConfig = (Get-FileHash $payloadConfig -Algorithm SHA256).Hash -eq
+                  (Get-FileHash $localConfig -Algorithm SHA256).Hash
+    # The detail is printed on PASS as well as FAIL, so it has to read correctly
+    # both ways.
+    $configDetail = if ($sameConfig) { "identical to the payload" } else {
+        "differs from the payload - provider/header settings may differ (payload version is at migration/config.yaml)" }
+    Check "repo config (config.yaml)" $sameConfig $configDetail -WarnOnly
+}
 
 # ---- 2. python --------------------------------------------------------------
 Section "python"

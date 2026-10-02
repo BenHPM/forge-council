@@ -31,6 +31,9 @@ $Destination = Join-Path $RepoRoot "migration"
 # restore-migration.ps1 and verify-deployment.ps1 -- see that file for why the
 # payload scope must be defined in exactly one place.
 . (Join-Path $PSScriptRoot "lib\payload-common.ps1")
+# Credential patterns are shared with verify-deployment.ps1; each one carries a
+# sample it must match, asserted before any scan is trusted.
+. (Join-Path $PSScriptRoot "lib\secret-patterns.ps1")
 
 # Never migrate secrets. A key in git history is forever: deleting the file
 # later does not remove it, so this class of file must be excluded at pack time.
@@ -72,7 +75,7 @@ if (-not (Test-Path $dataRoot)) {
 # since been cleaned up at the source. Purge the two payload subtrees first so
 # the payload mirrors the source rather than accumulating history. MANIFEST.txt
 # and README.md sit at the payload root and are untouched.
-foreach ($sub in @("forge-council", "claude-home")) {
+foreach ($sub in @("forge-council", "claude-home", "config.yaml")) {
     $p = Join-Path $Destination $sub
     if (Test-Path $p) {
         Write-Host "Purging stale payload: $sub"
@@ -218,20 +221,35 @@ if (-not (Test-Path $ClaudeHome)) {
     }
 }
 
+# ---- Repo-local engine config ------------------------------------------------
+# config.yaml (gitignored) is part of THIS deployment, not of git: it holds the
+# proxy URL and any extra request headers the selected provider needs. It is the
+# one setting whose absence is invisible to every other check - 2026-10-02, a
+# machine whose verify-deployment ran green failed every council call with
+# HTTP 400 because cc-switch's provider wanted x-opencode-session.
+$repoConfig = Join-Path $RepoRoot "config.yaml"
+if (Test-Path $repoConfig) {
+    Copy-Item $repoConfig -Destination (Join-Path $Destination "config.yaml") -Force
+    Write-Host "  ok  config.yaml (local engine config)"
+} else {
+    Write-Host "  --  config.yaml: not present on this machine (nothing to carry)"
+}
+
 # ---- Credential scan ---------------------------------------------------------
 # Review sessions embed the project context that was injected into them. A token
 # pasted into a reviewed project's file ends up verbatim in the .db and the .md,
 # and once pushed it is in git history for good.
-$patterns = @(
-    @{ Name = "Anthropic/OpenAI-style key"; Rx = "sk-[A-Za-z0-9_\-]{20,}" },
-    @{ Name = "GitHub token";               Rx = "gh[pousr]_[A-Za-z0-9]{20,}" },
-    @{ Name = "GitHub fine-grained PAT";    Rx = "github_pat_[A-Za-z0-9_]{20,}" },
-    @{ Name = "AWS access key id";          Rx = "AKIA[0-9A-Z]{16}" },
-    @{ Name = "Slack token";                Rx = "xox[baprs]-[A-Za-z0-9\-]{10,}" },
-    @{ Name = "Google API key";             Rx = "AIza[0-9A-Za-z_\-]{30,}" },
-    @{ Name = "Private key block";          Rx = "BEGIN [A-Z ]*PRIVATE KEY" },
-    @{ Name = "Authorization: Bearer";      Rx = "Bearer\s+[A-Za-z0-9_\-\.]{20,}" }
-)
+#
+# The pattern list lives in lib\secret-patterns.ps1, shared with
+# verify-deployment.ps1, and every pattern carries a sample it must match. Prove
+# the net can catch what it claims BEFORE trusting a clean scan - a pattern that
+# silently matches nothing is indistinguishable from a payload with no secrets.
+$brokenPatterns = Test-SecretPatterns
+if ($brokenPatterns.Count -gt 0) {
+    throw ("Credential patterns failed their own positive control: {0}. " -f ($brokenPatterns -join ", ") +
+           "Fix scripts\lib\secret-patterns.ps1 before packing.")
+}
+Write-Host ("Credential patterns: {0}, each verified against a sample" -f $script:SecretPatterns.Count)
 
 # Belt and braces: no env-style file survives into the payload, whatever its folder.
 Get-ChildItem -Path $Destination -Recurse -File -Force |
@@ -266,11 +284,9 @@ Get-ChildItem -Path $Destination -Recurse -File -Force | ForEach-Object {
     if ($_.Length -gt 64MB) { return }
     $text = [System.IO.File]::ReadAllText($_.FullName, $latin1)
     $scanned++
-    foreach ($p in $patterns) {
-        if ($text -match $p.Rx) {
-            $hits++
-            Write-Warning ("Possible secret [{0}] in {1}" -f $p.Name, $_.FullName)
-        }
+    foreach ($name in (Get-SecretHits $text)) {
+        $hits++
+        Write-Warning ("Possible secret [{0}] in {1}" -f $name, $_.FullName)
     }
 }
 Write-Host ("  scanned {0} file(s), {1} hit(s)" -f $scanned, $hits)
@@ -333,13 +349,26 @@ Write-Host ("  {0} file(s), {1:N0} bytes total" -f $totalFiles, $totalBytes)
 # A payload silently swallowed by .gitignore is exactly the failure this whole
 # exercise exists to prevent, so check rather than assume.
 Write-Host "Checking .gitignore against the payload..."
-$ignored = & git -C $RepoRoot status --porcelain --ignored -- migration 2>$null |
-    Where-Object { $_ -like "!!*" }
-if ($ignored) {
-    Write-Warning "These payload paths are IGNORED and would NOT be committed:"
-    $ignored | ForEach-Object { Write-Warning ("  " + $_) }
+# Advisory check, and it must stay advisory: a native command that writes to stderr
+# becomes a terminating error under ErrorActionPreference=Stop, which turned
+# "RepoRoot is not a git work tree" into an aborted pack.
+if (-not (Test-Path (Join-Path $RepoRoot ".git"))) {
+    Write-Host "  --  not a git work tree - skipping the .gitignore check"
 } else {
-    Write-Host "  ok  nothing under migration/ is ignored"
+    $previousPreference = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $ignored = & git -C $RepoRoot status --porcelain --ignored -- migration 2>$null |
+            Where-Object { $_ -like "!!*" }
+    } finally {
+        $ErrorActionPreference = $previousPreference
+    }
+    if ($ignored) {
+        Write-Warning "These payload paths are IGNORED and would NOT be committed:"
+        $ignored | ForEach-Object { Write-Warning ("  " + $_) }
+    } else {
+        Write-Host "  ok  nothing under migration/ is ignored"
+    }
 }
 
 Write-Host ""

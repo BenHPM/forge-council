@@ -18,11 +18,12 @@
 | 3 | cc-switch（模型来源） | `C:\Users\<user>\.cc-switch\` | ❌ 含密钥 | 整体复制目录 |
 | 4 | Claude Code 配置 | `C:\Users\<user>\.claude\` | ❌ | 见第 4 节（符号链接 + 若干本地文件） |
 | 5 | 评审数据与成长数据 | `C:\Users\<user>\.forge-council\` | ❌ | **必须复制**，见第 5 节 |
-| 6 | 本机引擎配置（`config.yaml`） | 仓库根目录 | ❌ gitignored | **手工重建**：provider 需要额外请求头时靠它，见第 3 节 |
+| 6 | 本机引擎配置（`config.yaml`） | 仓库根目录 | ❌ gitignored，**但随载荷走** | 由 `migration/config.yaml` 放回（本地已有则不覆盖，落成 `.incoming`），见第 5 节 |
 | 7 | forge CLI（可选） | 未安装 | ❌ | 不装也行，见第 4 节说明 |
 
-第 6 项是 2026-10-02 才浮出来的：`config.yaml` 既不在 git、也不进 `migration/` 载荷，
-漏了它的症状是"代理通、端口开、但评审全专家失败（HTTP 400）"。
+第 6 项是 2026-10-02 才浮出来的：`config.yaml` 不在 git，漏了它的症状是"代理通、端口开、
+但评审全专家失败（HTTP 400）"。现在它进载荷（载荷是它唯一的自动通道），
+`verify-deployment.ps1` 也会在"载荷有、本机没有"时记 FAIL。
 
 **最容易被漏掉、代价最大的是第 5 项**：那是跨项目积累的全部评审会话与 L1/L2/L3 成长数据，
 仓库里没有，丢了就是从头再来。
@@ -36,6 +37,7 @@
 | `scripts/verify-deployment.ps1` | **新机器**：一条命令跑完第 6 节的全部检查，带 PASS/FAIL 与退出码 | 第 6 节 |
 | `scripts/backup-data.ps1` | **旧机器**：备份 `~/.forge-council` + 持久记忆 | 第 5 节 |
 | `scripts/pack-migration.ps1` | **旧机器**：把上面两样打包进 `migration/` 走 git 过去 | 第 5 节 |
+| `scripts/test-migration.ps1` | **任何机器**：这三个脚本的端到端测试（合成夹具 + 故意破坏用例，退出码即结论） | 第 5 节 |
 
 > `pack-migration.ps1` 打包前会**清空** `migration/` 下的两个子目录。
 > 这不是洁癖：robocopy `/E` 只合并不删除，不清空的话，源端已经清理掉的污染数据
@@ -46,9 +48,9 @@
 而且是落在一台从来没有过它们的机器上。默认范围与 `-AllProjectMemory` 的语义、
 以及 2026-10-02 那次 13 个项目目录（12 个属于别的项目）+ 8 个技能副本的事故，见第 5 节。
 
-三个迁移脚本共用的判定（council 技能识别、项目 slug 与归属）集中在
-`scripts/lib/payload-common.ps1`：**别单独复制某个 .ps1 文件**，它们按同目录相对路径
-加载这个库，只有整份 `scripts/` 一起才跑得起来。
+三个迁移脚本共用的判定（council 技能识别、项目 slug 与归属、密钥模式）集中在
+`scripts/lib/`（`payload-common.ps1` + `secret-patterns.ps1`）：**别单独复制某个 .ps1 文件**，
+它们按同目录相对路径加载这两个库，只有整份 `scripts/` 一起才跑得起来。
 
 ## 1. 路径约定
 
@@ -151,8 +153,10 @@ proxy_headers:
   `forge-council discuss "连通性验证" -r SystemArchitect -n 1 -q`。引擎的健康检查会区分
   "连不上"与"上游拒绝（HTTP 400）"，按提示定位。
 - 换 provider 后若报 400，先去掉 `proxy_headers` 再试（别的 provider 可能不需要）。
-- ⚠️ **`config.yaml` 不在任何迁移通道里**：它既不在 git（gitignored），也不在
-  `migration/` 载荷里。新机器上必须手工重建——这一步漏了，症状就是上面那个 400。
+- `config.yaml` 不在 git（gitignored），所以**载荷是它唯一的自动通道**：pack 把它抄进
+  `migration/config.yaml`，restore 在本地没有时放回（本地已有则不覆盖，载荷版本落成
+  `config.yaml.incoming`），verify 在"载荷有、本机没有"时记 FAIL。
+  换 provider 后若报了 400 又不想动这个文件，也可以临时用环境变量覆盖。
 
 provider 会随订阅切换而变，需要最新映射时重新导出（只读，密钥自动打码）：
 
@@ -287,6 +291,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\restore-migration.ps
 | 载荷内容 | 范围 | 理由 |
 |---------|------|------|
 | `forge-council/`（会话层 + `growth/`） | 全部项目 | 评审历史本身，跨项目都要带走 |
+| `config.yaml`（仓库根） | 本机一份 | gitignored，载荷是它唯一的自动通道；provider 要额外请求头时靠它 |
 | `claude-home/projects/*/memory/` | **只带本项目**（`-AllProjectMemory` 放宽），且以**项目名**为键 | 各项目的持久记忆互相独立 |
 | `claude-home/skills/*` | 不带任何 council 技能 | 那 7 个由仓库经 `link-skills.ps1` 提供 |
 
@@ -399,9 +404,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify-deployment.ps
 `settings.json` 关键键、`~/.forge-council` 与成长文件、**每个项目的会话数与载荷基线是否吻合**、
 **载荷范围**（第 5 节）、cc-switch 代理端口、git hooks。加 `-WithTests` 才跑 pytest。
 
-「载荷范围」这两条是对 `migration/` 本身的断言，不看本机状态：载荷里出现其他项目的
-memory 目录、或出现任何 council 技能副本，都记 **FAIL**（载荷声明了 `-AllProjectMemory`
-即 `all-projects` 时前者跳过）。修法不是在现场删目录，而是让持有数据的机器重新打包。
+「载荷范围」这几条是对 `migration/` 本身的断言，不看本机状态：载荷里出现其他项目的
+memory 目录、出现任何 council 技能副本、出现能识别的凭据，都记 **FAIL**（载荷声明了
+`-AllProjectMemory` 即 `all-projects` 时第一条跳过）；载荷带了 `config.yaml` 而本机没有，
+同样 **FAIL**。修法不是在现场删文件，而是让持有数据的机器重新打包。
 
 退出码 0 = 全过；1 = 有 FAIL（WARN 不失败）。不开 `-WithTests` 时几秒出结果。
 

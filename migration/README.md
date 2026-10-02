@@ -15,6 +15,7 @@ growth files) *before* copying, then restores:
 |---------|--------|
 | `forge-council/` | `~/.forge-council/` — review history + L1/L2/L3 growth data |
 | `claude-home/` | `~/.claude/` — `CLAUDE.md`, sound hooks, `skills/`, `projects/*/memory/`, `settings.json` |
+| `config.yaml` | `<repo>/config.yaml` — the local engine config, gitignored so this is its only channel; a local file is never overwritten |
 
 Scope — a payload is a snapshot, and a restore re-materialises whatever it holds,
 so the default is deliberately narrow:
