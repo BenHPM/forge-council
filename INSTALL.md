@@ -107,6 +107,8 @@ Junction 既不需要管理员权限也不需要开发者模式，改仓库源�
 ### B5. 恢复评审数据与成长数据
 
 ```sh
+# 先干跑：打印计划、一个字节都不写；确认后再执行
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\restore-migration.ps1 -DryRun
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\restore-migration.ps1
 ```
 

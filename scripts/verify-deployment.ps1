@@ -264,6 +264,55 @@ if ((Test-Path $manifestPath) -and (Test-Path $DataHome)) {
     }
 }
 
+# ---- 4b. data hygiene --------------------------------------------------------
+# docs/data-hygiene.md writes the rules down; nothing enforced them, so a machine
+# could carry 0-round shells (R3) or experiences whose session no longer exists
+# (R5) forever - and the payload carries both to the next machine.
+Section "data hygiene"
+$hygieneProbe = @'
+import glob, json, os, sqlite3
+home = os.path.expanduser("~")
+ids, shells = set(), []
+for db in glob.glob(os.path.join(home, ".forge-council", "projects", "*", "forge_council.db")):
+    try:
+        con = sqlite3.connect("file:" + db + "?mode=ro", uri=True)
+        for (sid,) in con.execute("select id from discussions"):
+            ids.add(sid)
+        for (sid,) in con.execute("select id from discussions where rounds_count = 0"):
+            shells.append(sid)
+        con.close()
+    except Exception:
+        pass
+orphans = []
+gdb = os.path.join(home, ".forge-council", "growth", "experiences.db")
+if os.path.exists(gdb):
+    con = sqlite3.connect("file:" + gdb + "?mode=ro", uri=True)
+    orphans = [s for (s,) in con.execute("select distinct session_id from experiences")
+               if s and s not in ids]
+    con.close()
+print(json.dumps({"sessions": len(ids), "shells": shells, "orphans": orphans}))
+'@
+$hygiene = $null
+try { $hygiene = ($hygieneProbe | python - 2>$null | Out-String) | ConvertFrom-Json } catch { $hygiene = $null }
+
+if (-not $hygiene) {
+    Check "data hygiene probe" $false "could not read the session stores" -WarnOnly
+} else {
+    # A shell is what a failed run leaves behind, so it is a WARN with the ids to
+    # clean (R3) - a provider outage is not a deployment defect. An orphan means a
+    # session was deleted without its experiences (R5), which corrupts the L2/L3
+    # baseline, so it fails.
+    $shellDetail = if (@($hygiene.shells).Count -eq 0) { "none" } else {
+        "clean them (R3): " + (@($hygiene.shells) | Select-Object -First 3) -join ", " }
+    Check "session shells (rounds=0)" (@($hygiene.shells).Count -eq 0) $shellDetail -WarnOnly
+    $orphanDetail = if (@($hygiene.orphans).Count -eq 0) {
+        "{0} session(s), no orphans" -f $hygiene.sessions
+    } else {
+        "orphan experiences reference deleted sessions (R5): " + ((@($hygiene.orphans) | Select-Object -First 3) -join ", ")
+    }
+    Check "no orphan experiences" (@($hygiene.orphans).Count -eq 0) $orphanDetail
+}
+
 # ---- 5. growth baseline ------------------------------------------------------
 # The repo's growth/ is a published union of every machine's growth. If this
 # machine has not absorbed it, the council runs on an older generation of

@@ -5,6 +5,8 @@ Produced by `scripts/pack-migration.ps1` on the machine that held the data.
 **Do not restore this by hand.** Run, from the repo root:
 
 ```powershell
+# -DryRun prints the whole plan and cannot write anything: try it first
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\restore-migration.ps1 -DryRun
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\restore-migration.ps1
 ```
 

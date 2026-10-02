@@ -277,7 +277,22 @@ git add migration && git commit -m "chore: refresh migration payload" && git pus
 
 # 新机器：恢复（校验 SHA256 -> 复制 -> 合并 settings.json）
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\restore-migration.ps1
+
+# 先看计划再动手：打印将要执行的每一次复制，且一个字节都不写
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\restore-migration.ps1 -DryRun
 ```
+
+`-DryRun` 打印将要执行的每一次复制与落点，且**写不了**任何东西——它把 `Copy-Item` /
+`robocopy` / `New-Item` 这三个写原语在本次运行里换成记录器（PowerShell 的函数优先于同名
+cmdlet 与外部命令），而不是在十几处调用点各判一次标志位：漏判一处就是"干跑却写了"，
+那比没有干跑更糟。两处不是 cmdlet 的写入（`settings.json` 的 `WriteAllText`、外部的
+`forge-council growth-import`）在各自的位置显式守卫。载荷校验在计划之前，所以坏载荷连
+计划都不会给。
+
+**已知边界（待决策）**：restore **只增不删**——本地已有、载荷里没有的文件原样保留。
+所以"源端删掉的数据"在目标端不会消失（这正是 2026-09-28 那次 427 条会话复活的机制；
+pack 侧现在整棵重建，挡住了"重新打包又把旧的带回来"，但"还原时不删"这一点没变）。
+让它生效需要显式的墓碑语义或 `-Prune`，属产品决策，先停在 `-DryRun`。
 
 `restore-migration.ps1` 的合并策略是**不覆盖用户的东西**：`~/.forge-council` 已有数据时
 停下不覆盖（要覆盖得显式 `-Force`，且会先备份）；本地文件与载荷不同时保留本地、

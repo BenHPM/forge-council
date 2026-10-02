@@ -26,6 +26,11 @@ Payload scope
   reads memory only from ~/.claude/projects/<this machine's slug>/memory/, while the
   payload stores it under a path-independent project key.
 
+Dry run
+  -DryRun prints every copy it would make and writes nothing - it replaces the
+  write primitives for the run instead of trusting each call site to check a flag,
+  so a restore plan can be reviewed before it touches a machine.
+
 Merge policy - never silently destroys local work
   - ~/.forge-council: restored only when absent/empty. If it already holds data
     the script stops and reports; pass -Force to overwrite (target is backed up
@@ -50,7 +55,11 @@ param(
     [switch]$SkipGrowthSync,
     # Restore EVERY project's memory found in the payload (default: only this project's
     # -- see the scope note in step 3c for why the default is deliberately narrow).
-    [switch]$AllProjectMemory
+    [switch]$AllProjectMemory,
+    # Print what a restore would do and write nothing. Named -DryRun rather than
+    # -WhatIf: this script does not implement ShouldProcess, and a -WhatIf that
+    # behaves like a normal switch is a trap.
+    [switch]$DryRun
 )
 
 $ErrorActionPreference = "Stop"
@@ -68,6 +77,40 @@ $PayloadClaude = Join-Path $Payload "claude-home"
 # scope must be defined in exactly one place. The seven council skills come from the
 # repo through link-skills.ps1, never from the payload.
 . (Join-Path $PSScriptRoot "lib\payload-common.ps1")
+
+# A dry run must be UNABLE to write, not merely careful. Rather than guard every
+# call site (thirteen of them, and the one nobody remembers is the bug), the write
+# primitives themselves are replaced for the run: PowerShell resolves a function
+# before a cmdlet of the same name, and before an external command, so the copies
+# below become reporters. Defined only in this branch, so the real path is untouched.
+#
+# Two writes are not cmdlets and are guarded where they are: settings.json is
+# written through [System.IO.File]::WriteAllText, and the growth baseline step
+# shells out to forge-council growth-import.
+$script:Planned = New-Object System.Collections.Generic.List[string]
+if ($DryRun) {
+    function Copy-Item {
+        param([Parameter(Position = 0)]$Path, [Parameter(Position = 1)]$Destination,
+              [switch]$Recurse, [switch]$Force)
+        [void]$script:Planned.Add(("copy  {0} -> {1}" -f $Path, $Destination))
+        Write-Host ("  DRY  copy  {0} -> {1}" -f $Path, $Destination)
+    }
+    function New-Item {
+        param([Parameter(Position = 0)]$Path, [string]$ItemType, [switch]$Force)
+        Write-Host ("  DRY  mkdir {0}" -f $Path)
+    }
+    function robocopy {
+        param([Parameter(Position = 0)]$Source, [Parameter(Position = 1)]$Destination,
+              [Parameter(ValueFromRemainingArguments = $true)]$Rest)
+        # The callers check $LASTEXITCODE right after; a function does not set it, so
+        # clear it explicitly or a stale value from an earlier native command trips
+        # the "robocopy failed" guard.
+        $global:LASTEXITCODE = 0
+        [void]$script:Planned.Add(("tree  {0} -> {1}" -f $Source, $Destination))
+        Write-Host ("  DRY  copy tree  {0} -> {1}" -f $Source, $Destination)
+    }
+    Write-Host "DRY RUN - nothing will be written. This is the plan:" -ForegroundColor Yellow
+}
 
 $script:Problems = 0
 function Report { param([string]$Message) Write-Host $Message }
@@ -135,6 +178,13 @@ function Merge-Settings {
 
     if ($existed -and $added.Count -eq 0) {
         Report "  ok       settings.json (local file already has every key)"
+        return
+    }
+
+    if ($DryRun) {
+        # Not a cmdlet call, so the shadow functions above cannot cover it.
+        $action = if ($existed) { "merge into" } else { "create" }
+        Report ("  DRY      would {0} settings.json (added: {1})" -f $action, ($added -join ", "))
         return
     }
 
@@ -417,6 +467,10 @@ if ($SkipGrowthSync) {
     Report ("  no baseline at {0} - nothing published yet, skipping" -f $growthBaseline)
 } else {
     $forge = Get-Command forge-council -ErrorAction SilentlyContinue
+    if ($DryRun) {
+        Report "  DRY    would run: forge-council growth-import"
+        $forge = $null
+    }
     if (-not $forge) {
         Warn ("  forge-council is not on PATH - cannot absorb the growth baseline. " +
               "Run 'pip install -e .' first, then: forge-council growth-import")
@@ -433,6 +487,13 @@ if ($SkipGrowthSync) {
 
 # ---- 6. Summary --------------------------------------------------------------
 Report ""
+if ($DryRun) {
+    Report ("DRY RUN complete: {0} copy action(s) planned, nothing was written." -f $script:Planned.Count)
+    foreach ($line in ($script:Planned | Select-Object -First 15)) { Report ("  " + $line) }
+    if ($script:Planned.Count -gt 15) { Report ("  ... and {0} more" -f ($script:Planned.Count - 15)) }
+    Report "Re-run without -DryRun to apply."
+    exit 0
+}
 if ($script:Problems -gt 0) {
     Write-Warning ("Restore finished with {0} warning(s) - read them before continuing." -f $script:Problems)
 } else {

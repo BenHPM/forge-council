@@ -286,7 +286,34 @@ Assert "payload version landed as .incoming" (Test-Path (Join-Path $Repo "config
 Assert "reported the conflict" ($out6b -match "CONFLICT config.yaml differs")
 Remove-Item (Join-Path $Repo "config.yaml.incoming") -Force
 
-# -- 10. verify: scope, credentials, config ----------------------------------
+# -- 10. -DryRun: a plan, and not one byte written --------------------------
+Section "restore -DryRun writes nothing"
+$dryHome = Join-Path $Fixture "homeDry"
+$dryData = Join-Path $Fixture "dataDry"
+Remove-Item (Join-Path $Repo "config.yaml") -Force      # so placing it is part of the plan
+$outDry = Invoke-RealScript $Restore @("-RepoRoot", $Repo, "-ClaudeHome", $dryHome,
+                                       "-DataHome", $dryData, "-SkipGrowthSync", "-DryRun")
+Assert "announces the dry run" ($outDry -match "DRY RUN")
+Assert "plans the data tree copy" ($outDry -match "copy tree")
+Assert "plans the memory copy" ($outDry -match "copy  .*memory")
+Assert "plans to place config.yaml" ($outDry -match "config\.yaml")
+Assert "says nothing was written" ($outDry -match "nothing was written")
+Assert "created no claude home" (-not (Test-Path $dryHome))
+Assert "created no data home" (-not (Test-Path $dryData))
+Assert "placed no config.yaml" (-not (Test-Path (Join-Path $Repo "config.yaml")))
+Assert "exited clean" ($script:LastExitCode -eq 0) ("exit=" + $script:LastExitCode)
+Copy-Item (Join-Path $Payload "config.yaml") (Join-Path $Repo "config.yaml") -Force
+
+Section "restore -DryRun still refuses a bad payload"
+Set-Content -Path (Join-Path $Payload "forge-council\growth\experiences.db") -Value "TAMPERED"
+$outDryBad = Invoke-RealScript $Restore @("-RepoRoot", $Repo, "-ClaudeHome", (Join-Path $Fixture "homeDryBad"),
+                                          "-DataHome", (Join-Path $Fixture "dataDryBad"), "-SkipGrowthSync", "-DryRun")
+Assert "reports the mismatch before any plan" ($outDryBad -match "HASH MISMATCH")
+Assert "refuses" ($outDryBad -match "failed its integrity check")
+Set-Content -Path (Join-Path $Payload "forge-council\growth\experiences.db") -Value "fake-db"
+Write-FixtureManifest "this-project"
+
+# -- 11. verify: scope, credentials, config ----------------------------------
 Section "verify against a clean, narrow payload"
 $out7 = Invoke-RealScript $Verify @("-RepoRoot", $Repo, "-ClaudeHome", $home4,
                                     "-DataHome", (Join-Path $Fixture "profileData"))
