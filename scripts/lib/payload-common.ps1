@@ -13,6 +13,9 @@ gaps produced the same incident on 2026-10-02: a payload packed with every
 project's memory and every hashed copy of the council skills re-materialised
 13 memory dirs and 8 skill copies on a machine that never had them.
 
+Question 2 is answered against a path-independent key (Get-ProjectName below), so
+the answer survives the repository living at a different path - which it will.
+
 Keep this file pure ASCII - Windows PowerShell 5.1 reads .ps1 as the system
 ANSI codepage, and non-ASCII breaks string literals at parse time.
 #>
@@ -40,48 +43,36 @@ function Test-CouncilSkill([string]$SkillDir) {
     return $false
 }
 
-# Claude Code names a project's directory under ~/.claude/projects after the
-# project's absolute path, with every non-alphanumeric character replaced by '-':
-#   D:\Projects\forge-council  ->  D--Projects-forge-council
-# A trailing separator would add a trailing '-' and silently match nothing, and
-# PowerShell tab-completion appends one, so trim before converting.
-function Get-ProjectSlug([string]$Path) {
-    return (($Path.TrimEnd('\', '/')) -replace '[^A-Za-z0-9]', '-')
-}
-
-# The project's name on its own, stripped of path and punctuation. Two machines can
-# hold the same project at different paths, so payload directory names derived from
-# the OLD machine's path will not equal this machine's slug even for the same
-# project ("D--ProgramData-Projects-ForgeCouncil" vs "D--Projects-forge-council").
-# This is the part that survives that difference.
+# The payload key for this project's memory: the project's own directory name, with
+# the path and the punctuation removed ("forge-council" -> "forgecouncil").
+#
+# Deliberately path-independent. Claude Code names its per-project directory after
+# the project's ABSOLUTE path, so a key derived that way ("D--ProgramData-Projects-
+# ForgeCouncil") is meaningless on any other machine - which is what forced the old
+# name-suffix guesswork, and what made the payload carry twelve other projects.
 function Get-ProjectName([string]$Path) {
     return ((Split-Path -Leaf ($Path.TrimEnd('\', '/')) ) -replace '[^A-Za-z0-9]', '')
 }
 
-function Get-NormalizedName([string]$Name) {
-    return (($Name -replace '[^A-Za-z0-9]', '').ToLower())
+# Claude Code's own directory name for a project at $Path:
+#   D:\Projects\forge-council  ->  D--Projects-forge-council
+# A trailing separator would add a trailing '-' and match nothing, and PowerShell
+# tab-completion appends one, so trim before converting. This is still needed: it is
+# where restore has to put the memory, because Claude Code reads only that path.
+function Get-ProjectSlug([string]$Path) {
+    return (($Path.TrimEnd('\', '/')) -replace '[^A-Za-z0-9]', '-')
 }
 
 # The single scope predicate: does directory $DirName (a local ~/.claude/projects
-# entry, or a directory inside the payload) belong to this repo's project?
+# entry, or one inside the payload) belong to this repo's project?
 #
-# Exact slug first - that is what this machine's own directory is called. Then the
-# name-suffix rule, which is the only one that can recognise the payload side, whose
-# directory name was derived from the packing machine's path.
-#
-# Trade-off: the suffix rule would also accept a *different* project whose name ends
-# in this one's name (e.g. "old-forgecouncil"). That is accepted deliberately: the
-# alternative is a payload that cannot be recognised at all, and a name collision of
-# that shape is not a real scenario here.
+# Two exact keys are accepted, and neither of them is guessed:
+#   - the project-name key pack writes ("forgecouncil")
+#   - this machine's own slug ("d--Projects-forge-council"), which is how payloads
+#     packed by an older version of these scripts name this project locally
+# Comparison is case-insensitive (PowerShell -eq on strings), so a clone directory
+# named "ForgeCouncil" or "forge_council" resolves to the same key.
 function Test-OwnProjectDir([string]$DirName, [string]$RepoRoot) {
-    if ($DirName -eq (Get-ProjectSlug $RepoRoot)) { return $true }
-    $own = Get-ProjectName $RepoRoot
-    if (-not $own) {
-        # Every name "ends with" an empty string, so an empty project name would pass
-        # the whole payload through - the exact failure this predicate exists to stop.
-        # Reachable in practice: a project directory whose name has no ASCII
-        # alphanumerics at all (e.g. a non-Latin name) normalises to nothing.
-        throw "Cannot derive a project name from RepoRoot '$RepoRoot' - refusing to guess the payload scope."
-    }
-    return ((Get-NormalizedName $DirName).EndsWith((Get-NormalizedName $own)))
+    if ($DirName -eq (Get-ProjectName $RepoRoot)) { return $true }
+    return ($DirName -eq (Get-ProjectSlug $RepoRoot))
 }

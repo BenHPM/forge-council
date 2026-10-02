@@ -173,19 +173,31 @@ if (-not (Test-Path $ClaudeHome)) {
     # on purpose.
     # Pass -AllProjectMemory only when this machine is the single source of truth for
     # every project's memory and you mean to carry all of them.
+    #
+    # KEY: this project's memory is stored under its NAME, not under the local
+    # Claude Code directory name. The latter is derived from the absolute path
+    # ("D--Projects-forge-council"), so it would be unrecognisable on a machine whose
+    # path differs. The name key is path-independent, and only the own project's dir
+    # is renamed this way: other projects' dirs (only present with -AllProjectMemory)
+    # keep the name they have locally.
     $projSrc = Join-Path $ClaudeHome "projects"
     if (Test-Path $projSrc) {
-        # Test-OwnProjectDir accepts this machine's own slug as well as the same
-        # project's name at another path (see lib\payload-common.ps1).
-        Get-ChildItem -Path $projSrc -Directory |
-            Where-Object { $AllProjectMemory -or (Test-OwnProjectDir $_.Name $RepoRoot) } |
-            ForEach-Object {
-                $mem = Join-Path $_.FullName "memory"
-                if (Test-Path $mem) {
-                    Copy-Tree -Source $mem -Target (Join-Path $packed "projects\$($_.Name)\memory")
-                    [void]$memoryDirs.Add($_.Name)
-                }
+        $ownKey = Get-ProjectName $RepoRoot
+        if (-not $ownKey) {
+            throw "Cannot derive a project key from RepoRoot '$RepoRoot' - refusing to pack memory under an empty name."
+        }
+        Get-ChildItem -Path $projSrc -Directory | ForEach-Object {
+            $own = Test-OwnProjectDir $_.Name $RepoRoot
+            if (-not $AllProjectMemory -and -not $own) { return }
+            $mem = Join-Path $_.FullName "memory"
+            if (-not (Test-Path $mem)) { return }
+            $destName = if ($own) { $ownKey } else { $_.Name }
+            if ($memoryDirs.Contains($destName)) {
+                Write-Warning ("Second local dir for '{0}' ({1}) - merging, already packed" -f $destName, $_.Name)
             }
+            Copy-Tree -Source $mem -Target (Join-Path $packed "projects\$destName\memory")
+            if (-not $memoryDirs.Contains($destName)) { [void]$memoryDirs.Add($destName) }
+        }
         foreach ($d in $memoryDirs) { Write-Host ("  ok  projects\{0}\memory" -f $d) }
         Write-Host ("  ok  projects\*/memory ({0} project(s), scope: {1})" -f
                     $memoryDirs.Count, $memoryScope)
@@ -193,14 +205,14 @@ if (-not (Test-Path $ClaudeHome)) {
             if ($AllProjectMemory) {
                 Write-Warning "No project with a memory dir found under $projSrc"
             } else {
-                # Both message parts are parenthesised into ONE argument on purpose:
-                # "Write-Warning (expr) + 'more'" binds the '+' as a second argument and
-                # throws a ParameterBindingException instead of ever printing (and with
-                # ErrorActionPreference Stop it aborts the pack). This is the branch that
-                # fires precisely when the slug does not line up, so it has to work.
-                Write-Warning ((("No memory dir for this project (expected {0}, or a name ending in {1}). " -f
-                                 (Get-ProjectSlug $RepoRoot), (Get-ProjectName $RepoRoot)) +
-                                "Use -AllProjectMemory to pack every project's memory instead."))
+                # Built in two steps on purpose: "Write-Warning (expr) + 'more'" binds the
+                # '+' as a second argument and throws a ParameterBindingException instead
+                # of ever printing (and with ErrorActionPreference Stop it aborts the
+                # pack). This is the branch that fires when the project cannot be located,
+                # so it has to work.
+                $expect = "expected key '{0}', or this machine's slug '{1}'" -f $ownKey, (Get-ProjectSlug $RepoRoot)
+                Write-Warning ("No memory dir for this project ({0})." -f $expect)
+                Write-Warning "  -AllProjectMemory packs every project's memory instead."
             }
         }
     }

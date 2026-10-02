@@ -19,9 +19,9 @@ Payload scope
     - persistent memory: only THIS project's, unless -AllProjectMemory is passed.
     - the seven council skills: never, whatever the payload holds (they come from
       the repo through link-skills.ps1).
-  The own-project memory is also re-keyed to this machine's project slug, because
-  Claude Code only reads ~/.claude/projects/<this machine's slug>/memory/ and the
-  payload's directory is named after the packing machine's path.
+  The own-project memory is also re-keyed to this machine's project slug: Claude Code
+  reads memory only from ~/.claude/projects/<this machine's slug>/memory/, while the
+  payload stores it under a path-independent project key.
 
 Merge policy - never silently destroys local work
   - ~/.forge-council: restored only when absent/empty. If it already holds data
@@ -294,17 +294,13 @@ if (-not (Test-Path $PayloadClaude)) {
     # Pass -AllProjectMemory to restore the whole set.
     $pp = Join-Path $PayloadClaude "projects"
     if (Test-Path $pp) {
-        # The payload dir name was derived from the OLD machine's absolute path, which
-        # raises two separate problems:
-        #  1. It does not equal this machine's slug even for this same project
-        #     ("D--ProgramData-Projects-ForgeCouncil" vs "D--Projects-forge-council").
-        #     Test-OwnProjectDir matches on the project name for that reason.
-        #  2. That name must NOT be reused as the destination. Claude Code reads memory
-        #     from ~/.claude/projects/<this machine's slug>/memory/, so copying into the
-        #     payload's name puts the files in a directory nothing ever reads: the
-        #     memory is on disk and the assistant still starts blank. That is what
-        #     happened on 2026-10-02 and had to be fixed by hand afterwards -- so the
-        #     own-project memory is re-keyed to this machine's slug.
+        # The payload stores this project's memory under a path-independent key
+        # ("forgecouncil" - see pack-migration.ps1), while Claude Code reads memory from
+        # ~/.claude/projects/<this machine's slug>/memory/ ("d--Projects-forge-council").
+        # The key is therefore only an identifier: the own-project memory is re-keyed to
+        # this machine's slug on the way in. Skipping that step leaves the files on disk
+        # and the assistant starting blank - which is what happened on 2026-10-02 and had
+        # to be fixed by hand afterwards.
         $localSlug = Get-ProjectSlug $RepoRoot
         $destRoot = Join-Path $ClaudeHome "projects"
         $existing = Get-ChildItem -Path $destRoot -Directory -ErrorAction SilentlyContinue |
@@ -350,8 +346,10 @@ if (-not (Test-Path $PayloadClaude)) {
         }
         Report ("  memory: {0} file(s) copied, {1} conflict(s) written as .incoming" -f $memCopied, $memConflict)
         if ($memMatched -eq 0 -and -not $AllProjectMemory) {
-            Warn ("  memory: nothing in the payload belongs to this project - expected a dir named " +
-                  "like '{0}'. Was this payload packed for another project?" -f $localSlug)
+            $expect = "the key '{0}' or this machine's slug '{1}'" -f (Get-ProjectName $RepoRoot), $localSlug
+            Warn ("  memory: nothing in the payload belongs to this project - expected {0}." -f $expect)
+            Report ("  memory: a payload packed before 2026-10-02 names that dir after the packing " +
+                    "machine's path instead; re-pack it on the machine that holds the data.")
         }
         if ($memSkipped.Count -gt 0) {
             Report ("  memory: skipped {0} other project(s) in the payload -- pass -AllProjectMemory to restore them" -f $memSkipped.Count)

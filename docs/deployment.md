@@ -259,7 +259,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\restore-migration.ps
 | 载荷内容 | 范围 | 理由 |
 |---------|------|------|
 | `forge-council/`（会话层 + `growth/`） | 全部项目 | 评审历史本身，跨项目都要带走 |
-| `claude-home/projects/*/memory/` | **只带本项目**（`-AllProjectMemory` 放宽） | 各项目的持久记忆互相独立 |
+| `claude-home/projects/*/memory/` | **只带本项目**（`-AllProjectMemory` 放宽），且以**项目名**为键 | 各项目的持久记忆互相独立 |
 | `claude-home/skills/*` | 不带任何 council 技能 | 那 7 个由仓库经 `link-skills.ps1` 提供 |
 
 为什么默认收窄：**载荷是快照**。`restore-migration.ps1` 会把载荷里有的东西落回
@@ -272,12 +272,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\restore-migration.ps
 `-AllProjectMemory` 是唯一的放宽开关（打包与还原各一个同名参数），语义是「这台机器是
 所有项目记忆的唯一来源，我就是要全部带走」。默认不要加。
 
-**记忆的落点会被改写**：载荷目录名由**打包机**的绝对路径推出
-（`D--ProgramData-Projects-ForgeCouncil`），而 Claude Code 只读
-`~/.claude/projects/<本机 slug>/memory/`（`D--Projects-forge-council`）。脚本按项目名
-匹配（两边归一化后后缀相同即算同一项目），再**改写到本机 slug**——否则文件是还原了，
-助手读的却是另一个目录，等于没还原（这正是 2026-10-02 事后要手工修的一件事，
-`~/.claude/projects_orphan_backup_20261002/` 就是那次的手工残留）。
+**记忆以「项目名」为键，与路径无关**：Claude Code 把持久记忆存在**按绝对路径命名**的目录里
+（`~/.claude/projects/d--Projects-forge-council/memory/`），而那个名字在别的机器、别的路径下
+必然不同。所以载荷**不**沿用这个名字，本项目的记忆固定存成
+`claude-home/projects/<项目名归一化>/memory`（本项目即 `projects/forgecouncil/memory`）——
+认它靠精确相等，不靠猜。`-AllProjectMemory` 带上的其他项目仍用它们各自的本机目录名。
+
+还原时**落点会被改写到本机 slug**：Claude Code 只读
+`~/.claude/projects/<本机 slug>/memory/`，照载荷里的键名写回等于没还原——文件在盘上、
+助手照样空白（这正是 2026-10-02 事后要手工修的一件事）。键只是标识，落点由本机决定。
+
+因此**旧格式载荷（本项目目录名 = 打包机路径的 slug，如 `D--ProgramData-Projects-ForgeCouncil`）
+不再被认作本项目**：脚本会明确报告"载荷里没有属于本项目的目录"并给出它期望的键，不会
+误还原到错名字的目录里。2026-10-02 之前打的载荷都属于这种，重打一次即可。
 
 载荷把范围声明写进 `MANIFEST.txt`（`Memory scope:  this-project` / `all-projects`），
 `verify-deployment.ps1` 据此断言。2026-10-02 之前打的载荷没有这一行，按「未声明」处理：

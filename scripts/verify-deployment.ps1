@@ -105,7 +105,7 @@ if ($declaredScope -eq "all-projects") {
                                  $foreignMem.Count, (($foreignMem | Select-Object -First 3) -join ", "))
 }
 
-Check "payload carries this project" ($ownMem.Count -gt 0) "expected a dir named like $ownSlug" -WarnOnly
+Check "payload carries this project" ($ownMem.Count -gt 0) ("expected a dir keyed '{0}' (or this machine's slug '{1}')" -f (Get-ProjectName $RepoRoot), $ownSlug) -WarnOnly
 
 # A council skill copy here is never legitimate: the repo supplies all seven through
 # link-skills.ps1, and a payload copy is a fork that stops tracking the repo.

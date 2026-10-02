@@ -120,13 +120,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\restore-migration.ps
 
 **默认范围是收窄的，不要放宽**：载荷是快照，越界的载荷会把已删的记忆带回新机器。
 
-- 持久记忆**只还原本项目**（按项目名匹配、并把落点改写到本机 slug；载荷目录名来自旧机路径，
-  不是本机 slug）。其他项目的目录会被跳过并打印条数，除非显式传 `-AllProjectMemory`。
+- 持久记忆**只还原本项目**，落点改写到**本机**的 slug（载荷里以项目名为键，与路径无关；
+  Claude Code 只读 `<本机 slug>` 那个目录，照键名写回等于没还原）。其他项目的目录会被跳过并
+  打印条数，除非显式传 `-AllProjectMemory`。
 - council 系列技能**一律不从载荷还原**（含 `Cu4Oo2k3` 这类哈希命名副本）——它们由仓库经
   B4 的 `link-skills.ps1` 提供。
 - 脚本若打印 `packed before the scope fix`，说明载荷是重打之前的旧版本，报告用户：在**持有
   权威数据的那台机器**上重跑 `scripts\pack-migration.ps1` 并 push，不要在新机器上手工删载荷目录。
   之后 `scripts\verify-deployment.ps1` 的 `payload scope` 两条会因此记 FAIL，属如实报告。
+- 若打印 `nothing in the payload belongs to this project`，说明载荷把本项目的目录名还写成
+  「打包机绝对路径的 slug」这种旧格式（2026-10-02 之前都是），同样按上面方式重打一次。
 
 **合并策略是不覆盖用户的东西**，读它的输出：
 

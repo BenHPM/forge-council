@@ -21,8 +21,12 @@ so the default is deliberately narrow:
 
 - `projects/*/memory/` carries **this project only** unless it was packed with
   `-AllProjectMemory` (then `MANIFEST.txt` says `Memory scope:  all-projects`).
-  The own-project memory is re-keyed on restore to the *restoring* machine's
-  project slug, because Claude Code only reads `~/.claude/projects/<that slug>/`.
+  It is keyed by the **project name** (`projects/forgecouncil/memory`), not by the
+  local Claude Code directory name, which is derived from the absolute path and
+  would be meaningless on another machine. On restore the own-project memory is
+  re-keyed to the *restoring* machine's project slug, because Claude Code only
+  reads `~/.claude/projects/<that slug>/`. Payloads packed before 2026-10-02 use
+  the path-derived name instead and are not recognised - re-pack them.
 - no copy of the seven council skills, under any directory name.
 
 A payload that carries another project's memory brings back memories that were
