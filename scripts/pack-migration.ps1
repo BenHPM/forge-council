@@ -170,6 +170,8 @@ Write-Host ("  {0} marker(s) changed" -f $markerCount)
 $memoryScope = if ($AllProjectMemory) { "all-projects" } else { "this-project" }
 # Skills that live in some repo and are mounted by link: recorded, never copied.
 $script:LinkedSkills = New-Object System.Collections.Generic.List[string]
+# Skills left behind because a public source can restore them (see Get-RecoverableSkills).
+$script:ReinstallableSkills = New-Object System.Collections.Generic.List[string]
 $memoryDirs = New-Object System.Collections.Generic.List[string]
 
 if (-not (Test-Path $ClaudeHome)) {
@@ -196,6 +198,17 @@ if (-not (Test-Path $ClaudeHome)) {
 
     $skillsSrc = Join-Path $ClaudeHome "skills"
     if (Test-Path $skillsSrc) {
+        # Carry only what cannot be reinstalled. Reading the machine-level table (rather
+        # than copying it) is what makes the payload's own claim true: without this, a
+        # pack on a machine that keeps its public skills installed re-carries them and
+        # silently undoes the trim (2026-10-03 caught exactly that).
+        # If the table cannot be read, carry everything and SAY so: for a carrier, the
+        # safe direction is not dropping data.
+        $infraDoc = Get-InfraSkillsDoc $RepoRoot
+        $recoverable = Get-RecoverableSkills $infraDoc
+        if (-not $recoverable.Ok) {
+            Write-Warning ("Cannot read the recoverability table ({0}). Carrying every skill to be safe." -f $recoverable.Reason)
+        }
         Get-ChildItem -Path $skillsSrc -Directory |
             Where-Object { $councilSkills -notcontains $_.Name -and
                            -not (Test-CouncilSkill $_.FullName) } |
@@ -210,6 +223,11 @@ if (-not (Test-Path $ClaudeHome)) {
                 if ($item.LinkType -in @("Junction", "SymbolicLink")) {
                     $script:LinkedSkills.Add(("{0} -> {1}" -f $_.Name, ($item.Target -join ",")))
                     Write-Host ("  --  skills\{0} is a link to another repo - not carried" -f $_.Name)
+                    return
+                }
+                if ($recoverable.Ok -and (Test-RecoverableSkill $_.Name $recoverable.Patterns)) {
+                    [void]$script:ReinstallableSkills.Add($_.Name)
+                    Write-Host ("  --  skills\{0} is reinstallable from a public source - not carried" -f $_.Name)
                     return
                 }
                 Copy-Tree -Source $_.FullName -Target (Join-Path $packed "skills\$($_.Name)") -ExcludeFiles $secretFiles
@@ -361,7 +379,8 @@ $essentialNote = if ($essentialSkills.Count -gt 0) {
 $lines.Add("Skills:        " + $essentialNote + "; the rest are install-on-demand")
 $lines.Add("               carried: only skills with no public source - the recoverability")
 $lines.Add("               table (which skill comes back from where) is BenHPM/workstation skills.md")
-$lines.Add("Not carried:   reports/*.md (derived - regenerate with 'forge-council report --id <id>')")
+$lines.Add(("Not carried:   {0} skill(s) reinstallable from public sources (see the recoverability " -f $script:ReinstallableSkills.Count))
+$lines.Add("               table in BenHPM/workstation skills.md); reports/*.md (derived - 'forge-council report --id <id>')")
 $lines.Add("               skills that are links into another repo (re-link them there instead)")
 foreach ($linked in $script:LinkedSkills) { $lines.Add("  linked skill: " + $linked) }
 $lines.Add("Databases:     vacuumed (WAL checkpointed; freed pages reclaimed)")

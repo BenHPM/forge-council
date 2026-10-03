@@ -335,6 +335,8 @@ Set-Content -Path (Join-Path $home4 "projects\D--ProgramData-Projects-Quant\memo
 Set-Content -Path (Join-Path $home4 "projects\C--Users-BenH--cc-connect\memory\MEMORY.md") -Value "# cc"
 Set-Content -Path (Join-Path $home4 "skills\Cu4Oo2k3\SKILL.md") -Value "---`nname: DeveloperCouncil`n---"
 Set-Content -Path (Join-Path $home4 "skills\pdf\SKILL.md") -Value "---`nname: pdf`n---"
+New-Item -ItemType Directory -Force -Path (Join-Path $home4 "skills/vision") | Out-Null
+Set-Content -Path (Join-Path $home4 "skills/vision/SKILL.md") -Value "---`nname: vision`n---"
 Set-Content -Path (Join-Path $home4 "CLAUDE.md") -Value "# global"
 Set-Content -Path (Join-Path $Repo "config.yaml") -Value "proxy_headers:`n  x-fixture-session: `"{uuid}`"`n"
 
@@ -352,7 +354,7 @@ Assert "credential patterns are proven before the scan" ($out4 -match "Credentia
 Assert "reports are NOT carried (derived)" (-not (Test-Path (Join-Path $PayloadData "projects\alpha\reports")))
 $man = Get-Content (Join-Path $Payload "MANIFEST.txt") -Encoding UTF8
 Assert "manifest declares this-project scope" ([bool]($man -match "^Memory scope:\s+this-project"))
-Assert "manifest says reports are not carried" ([bool]($man -match "Not carried:.*reports"))
+Assert "manifest says reports are not carried" ([bool]($man -match "reports/\*\.md \(derived"))
 Assert "manifest records that databases were vacuumed" ([bool]($man -match "vacuumed"))
 
 $env:USERPROFILE = New-FakeUserProfile
@@ -394,6 +396,37 @@ Assert "warns instead of throwing" ($out4c -match "No memory dir for this projec
 Assert "names the expected key" ($out4c -match "expected key '$Key'")
 Assert "pack still completes" ($out4c -match "Done\. Payload:")
 Assert "manifest records that nothing was packed" ([bool]($man4c -match "memory dir: \(none\)"))
+
+Section "pack leaves a reinstallable skill behind"
+# The carrier's other half: it must not carry what a public source can restore, or the
+# payload's own claim ("only skills with no public source") would be false. Which is
+# which comes from the machine-level table, read not copied; if that table is missing,
+# pack carries everything and says so (for a carrier, the safe direction is not dropping).
+$packDocDir = Join-Path $Fixture "workstation"
+New-Item -ItemType Directory -Force -Path $packDocDir | Out-Null
+$bt = [char]0x60
+$packHeading = -join [char[]](0x88C5, 0x56DE, 0x6765)
+Set-Content -Path (Join-Path $packDocDir "skills.md") -Encoding UTF8 -Value @(
+    "# skills", "", ("## " + $packHeading), "",
+    "| group | count | now | source | command |",
+    "|-------|-------|-----|--------|---------|",
+    ("| " + $bt + "pdf" + $bt + " | 1 | here | github.com/anthropics/skills | npx -y skills add anthropics/skills -y -g |"))
+$env:USERPROFILE = New-FakeUserProfile
+$outSkip = Invoke-RealScript $Pack @("-RepoRoot", $Repo, "-ClaudeHome", $home4)
+$env:USERPROFILE = $savedProfile
+$manSkip = Get-Content (Join-Path $Payload "MANIFEST.txt") -Encoding UTF8
+Assert "does not carry a reinstallable skill" (-not (Test-Path (Join-Path $Payload "claude-home/skills/pdf")))
+Assert "says why" ($outSkip -like "*skills\pdf is reinstallable from a public source - not carried*")
+Assert "carries the one with no source" (Test-Path (Join-Path $Payload "claude-home/skills/vision/SKILL.md"))
+Assert "records the count in the manifest" ([bool]($manSkip -match "Not carried:\s+1 skill\(s\) reinstallable"))
+
+# ...and when the table cannot be read, everything is carried, loudly.
+Remove-Item -Path $packDocDir -Recurse -Force
+$env:USERPROFILE = New-FakeUserProfile
+$outNoDoc = Invoke-RealScript $Pack @("-RepoRoot", $Repo, "-ClaudeHome", $home4)
+$env:USERPROFILE = $savedProfile
+Assert "warns that it cannot tell" ($outNoDoc -match "Cannot read the recoverability table")
+Assert "carries everything instead of guessing" (Test-Path (Join-Path $Payload "claude-home/skills/pdf/SKILL.md"))
 
 Section "pack refuses a payload containing a credential"
 $planted = "oc_" + "sk_" + ("a" * 40)

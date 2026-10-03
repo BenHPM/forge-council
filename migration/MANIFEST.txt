@@ -1,5 +1,5 @@
 ﻿ForgeCouncil migration payload
-Packed:  2026-10-03 21:15:06
+Packed:  2026-10-03 21:16:05
 Host:    MATEBOOK-X-PRO
 Source:  C:\Users\BenH
 
@@ -9,7 +9,8 @@ Memory scope:  this-project
 Skills:        none installed by default; the rest are install-on-demand
                carried: only skills with no public source - the recoverability
                table (which skill comes back from where) is BenHPM/workstation skills.md
-Not carried:   reports/*.md (derived - regenerate with 'forge-council report --id <id>')
+Not carried:   7 skill(s) reinstallable from public sources (see the recoverability 
+               table in BenHPM/workstation skills.md); reports/*.md (derived - 'forge-council report --id <id>')
                skills that are links into another repo (re-link them there instead)
   linked skill: caihui-mcp -> D:\Projects\Quant\.claude\skills\caihui-mcp
   linked skill: experiment-methodology -> D:\Projects\Quant\.claude\skills\experiment-methodology
@@ -47,10 +48,10 @@ Not carried:   reports/*.md (derived - regenerate with 'forge-council report --i
 Databases:     vacuumed (WAL checkpointed; freed pages reclaimed)
   memory dir: forgecouncil
 
-claude-home         231 file(s)    3,821,694 bytes
+claude-home          37 file(s)      253,010 bytes
 forge-council        47 file(s)    9,684,341 bytes
 
-TOTAL               278 file(s)   13,506,035 bytes
+TOTAL                84 file(s)    9,937,351 bytes
 
 Per-project payload (session .md count must match the audit baseline):
   balloonstamp             db    425,984 bytes   sessions/    2 md
