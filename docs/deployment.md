@@ -136,6 +136,11 @@ ForgeCouncil 发送**裸 tier 名**（`haiku`/`fable`/`sonnet`/`opus`），
 
 ### provider 兼容性：形状转换在 cc-switch，缺的请求头在引擎侧补（2026-10-02 实测）
 
+> **归属**：这条坑是**机器级**的（影响任何经 cc-switch 调用模型的客户端），登记在
+> `workstation` 仓库的 `gotchas.md` C4；本节只讲**本引擎**侧的落点（`config.yaml` 的
+> `proxy_headers`）与验收。机器级清单把相关的两件也做成了条目：`cc-switch`（程序 + 配置库）与
+> `claude-skill-essential`（必需技能）。
+
 cc-switch 的 provider 可以是 OpenAI Chat Completions 形状（例如 **OpenCode Go**，
 DB 里 `meta.apiFormat = openai_chat`）——**形状转换由 cc-switch 完成**，引擎说 Anthropic
 是对的，不需要也不应该为此加协议层。

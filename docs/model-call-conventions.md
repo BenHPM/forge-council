@@ -163,6 +163,10 @@ FORGE_COUNCIL_PROXY_HEADERS="x-opencode-session={uuid}"
   对所有调用生效（四个调用点各建一次 client 是最初漏掉它的原因）。
 - 直连 Anthropic 时配置留空即可（不发送这个 kwarg），不要把它变成硬编码。
 
+> **机器级登记**：这条坑（含"端口在听 ≠ 能用"与四种调用的判别表）记在
+> `workstation` 仓库的 `gotchas.md` C4 —— 它影响**任何**经 cc-switch 调用模型的客户端，
+> 不只是本引擎。本文保留引擎侧的约定（R7/R8），机器级的症状与排查在那边。
+
 ### 规则 R8：健康检查的失败文案必须指向正确的层
 
 `describe_proxy_failure()` 按异常分类，CLI 原样打印，并同时给出两条排查方向
