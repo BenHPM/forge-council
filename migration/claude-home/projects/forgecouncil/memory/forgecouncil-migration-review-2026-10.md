@@ -53,11 +53,18 @@ pack 扫描前先证网、verify 新增 `no credentials in payload`；
 三关：pytest 478、脚本测试 88、verify ALL CHECKS PASSED；载荷 21.8 MB → 19.3 MB，
 **31/31 场会话可按 id 完整还原**（用空目录端到端验过）。
 
+**最后一批（commit `babba70`）**：载荷载体定为**留在仓库里**（实测 `.git` 19.76 MiB ≈ 载荷本身，
+而载荷的 56% 是 10.9 MB 第三方技能——cc-switch 的 skills 表是空的，它们别处恢复不了），
+改成把三条边界补齐：`.gitattributes` 标 `linguist-vendored`；文档写明**交接时才重打载荷**
+（并集语义让陈旧载荷无害，而每次重打都把载荷写进历史）；新增 §9「公开前清理清单」。
+另按 R4/R5/R7 清掉重复的连通性会话（保留最早那场），并踩到一条纪律：
+**删除后要让文本基线对齐必须 `growth-export --prune`，且前提是 `only_local = 0`**，
+否则 import 会把它带回来 / 会把别机器未吸收的条目镜像掉——已写进 docs/growth-baseline.md。
+
 **待办（只剩这些）**：
-- 载荷载体/位置：`migration/` 仍躺在源码树里（靠 `testpaths=["tests"]` 挡外来测试）。要不要换成
-  release artifact / OCI / 独立分支——是设计决策，未定。
-- 同话题重复会话的人工去重（R4）：例如我造的 3 个"连通性验证"会话（其中 1 个 0 轮壳已删）。
-- 第 4 项（`growth/` 来源签名）按"暂不做"处理。
+- 载荷若还要瘦身，唯一大杠杆是那 10.9 MB 第三方技能（会话历史 9.6 MB 与记忆 0.12 MB 都不可再生）。
+- 第 4 项（`growth/` 来源签名）按"暂不做"处理——单写者私有仓库下 `git log` 已提供 provenance。
+- 评审的 7 条 P0 / 7 条 P1 已全部落地或被显式否决（详见上面各批），无遗留。
 - 决策项：会话层到底迁不迁（见上）、`growth/` 是否要来源签名（SecurityArchitect vs SoftwareDeveloper 分歧）。
 
 相关：[[forgecouncil-payload-scope-2026-10]]、[[forgecouncil-migration-payload-2026-09]]。

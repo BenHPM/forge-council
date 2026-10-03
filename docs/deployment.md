@@ -401,7 +401,7 @@ payload - kept as-is`），因为"打包机没有这个项目"不等于"这个�
 
 | 内容 | 体积 | 能否由别处恢复 |
 |------|------|---------------|
-| `claude-home/skills/*`（56 个第三方技能） | **10.9 MB** | ❌ 不能——cc-switch 的 skills 表是空的，它们不是从市场装的，**只能靠载荷带** |
+| `claude-home/skills/*`（57 个第三方技能） | **10.9 MB**（内容 8.9 MB） | ❌ 不能——cc-switch 的 skills 表是空的，它们不是从市场装的，**只能靠载荷带**；`verify` 会报告清单，并在本机装了新技能而载荷没有时 WARN（否则搬机器会静默丢掉它） |
 | `forge-council/projects/*`（31 场会话 + 库） | 9.6 MB | ❌ 不能（评审历史） |
 | `claude-home/projects/*/memory` | 0.12 MB | ❌ 不能（本项目记忆） |
 | mp3 / settings.json / CLAUDE.md / config.yaml | 0.14 MB | ❌ 同上 |
@@ -462,7 +462,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify-deployment.ps
 
 它检查：仓库与分支、Python ≥ 3.10、editable 安装、8 个 Junction 指向本仓库、
 `settings.json` 关键键、`~/.forge-council` 与成长文件、**每个项目的会话数与载荷基线是否吻合**、
-**载荷范围**（第 5 节）、**数据卫生**（R3 空壳 WARN / R5 孤儿 FAIL / L2 待校准队列 WARN /
+**载荷范围**（第 5 节，含**技能清单与漂移**：载荷带了哪些技能、本机是否有载荷没带的技能——后者意味着
+搬机器会静默丢掉它）、**数据卫生**（R3 空壳 WARN / R5 孤儿 FAIL / L2 待校准队列 WARN /
 可回收空间 WARN，见 data-hygiene.md）、
 cc-switch 代理端口、git hooks。加 `-WithTests` 才跑 pytest。
 

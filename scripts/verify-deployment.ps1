@@ -158,6 +158,39 @@ $sidecarDetail = if ($sidecars.Count -eq 0) { "none" } else {
     "delete them before committing: " + (($sidecars | Select-Object -First 3 | ForEach-Object { $_.Name }) -join ", ") }
 Check "no SQLite sidecars in payload" ($sidecars.Count -eq 0) $sidecarDetail
 
+# The skills in the payload are 56% of it, and nothing else can restore them: they
+# are third-party skills that are not in this repo (the seven council skills are, and
+# are excluded on purpose) and cc-switch's own skills table is empty, so they were not
+# installed from a marketplace either. Two consequences worth reporting: what the
+# payload actually carries, and - louder - any local skill the payload does not have,
+# because a machine move would silently lose it.
+$localSkillRoot = Join-Path $ClaudeHome "skills"
+$payloadSkillRoot = Join-Path $payloadClaude "skills"
+if ((Test-Path $payloadSkillRoot) -or (Test-Path $localSkillRoot)) {
+    $payloadSkills = @()
+    if (Test-Path $payloadSkillRoot) {
+        $payloadSkills = @(Get-ChildItem -Path $payloadSkillRoot -Directory |
+            Where-Object { ($councilSkills -notcontains $_.Name) -and -not (Test-CouncilSkill $_.FullName) })
+    }
+    $payloadBytes = ($payloadSkills | ForEach-Object {
+        (Get-ChildItem $_.FullName -Recurse -File -Force -ErrorAction SilentlyContinue |
+         Measure-Object -Property Length -Sum).Sum } | Measure-Object -Sum).Sum
+    if (-not $payloadBytes) { $payloadBytes = 0 }
+    Check "payload skill inventory" $true ("{0} skill(s), {1:N1} MB" -f $payloadSkills.Count, ($payloadBytes / 1MB))
+
+    $payloadNames = @($payloadSkills | ForEach-Object { $_.Name })
+    $localOnly = @()
+    if (Test-Path $localSkillRoot) {
+        $localOnly = @(Get-ChildItem -Path $localSkillRoot -Directory |
+            Where-Object { ($councilSkills -notcontains $_.Name) -and -not (Test-CouncilSkill $_.FullName) } |
+            Where-Object { $payloadNames -notcontains $_.Name } | Sort-Object Name)
+    }
+    $driftDetail = if ($localOnly.Count -eq 0) { "none - a move would lose nothing" } else {
+        "not in the payload ({0}): {1} - re-pack before moving machines, or copy them by hand" -f
+            $localOnly.Count, (($localOnly | Select-Object -First 3 | ForEach-Object { $_.Name }) -join ", ") }
+    Check "local skills captured by payload" ($localOnly.Count -eq 0) $driftDetail -WarnOnly
+}
+
 # config.yaml is gitignored, so the payload is its only channel. A machine that
 # pulled the payload and did not get it will fail every model call with HTTP 400
 # from a provider that wants an extra header - while every other check is green.

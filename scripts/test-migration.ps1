@@ -442,6 +442,19 @@ Assert "fails the sidecar check" ($out11 -match "FAIL\s+no SQLite sidecars in pa
 Assert "names the file to delete" ($out11 -match "forge_council.db-wal")
 Remove-Item -Path $sidecarPath -Force
 
+Section "verify notices a local skill the payload would not carry"
+# A skill installed after the last pack exists only on this machine: a move would
+# silently lose it. WARN, not FAIL - the payload is a snapshot by design.
+$lateSkill = Join-Path $home4 "skills/added-after-pack"
+New-Item -ItemType Directory -Force -Path $lateSkill | Out-Null
+Set-Content -Path (Join-Path $lateSkill "SKILL.md") -Value "---`nname: added-after-pack`n---"
+$out12 = Invoke-RealScript $Verify @("-RepoRoot", $Repo, "-ClaudeHome", $home4, "-DataHome", (Join-Path $Fixture "profileData"))
+$flat12 = $out12 -replace "\s+", " "
+Assert "reports the payload skill inventory" ($flat12 -match "payload skill inventory")
+Assert "warns that a move would lose it" ($flat12 -match "WARN local skills captured by payload")
+Assert "names the skill" ($flat12 -match "added-after-pack")
+Remove-Item -Path $lateSkill -Recurse -Force
+
 Section "verify reports uncalibrated work and reclaimable space"
 # The hygiene probe reads this MACHINE's stores (not the fixture's), so the wording
 # is what matters here: the L2 queue and the reclaimable pages are reported.
