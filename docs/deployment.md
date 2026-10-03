@@ -240,7 +240,7 @@ hooks：`PermissionRequest` 与 `Stop`（调用 `~/.claude/play-sound.ps1` 播�
 | `~/.claude/play-sound.ps1` + `Little_Crystal.mp3` / `Naughty.mp3` | hooks 提示音 | 需复制，否则 hook 报错 |
 | `~/.claude/skills/vision/` | 全局识图技能（无原生识图时使用） | 需复制 |
 | `~/.claude/projects/*/memory/` | 各项目的持久记忆（`MEMORY.md` + 事实文件） | 走载荷时**默认只带本项目**，见第 5 节 |
-| `~/.claude/skills/{lark-*,docx,pdf,pptx,...}` | 其余本地技能（非本仓库） | 载荷带着（不丢），但**默认不安装**——按需装：`restore-migration.ps1 -Skill lark-doc,docx` 或 `-AllSkills`；登记见 [skills-inventory.md](skills-inventory.md) |
+| `~/.claude/skills/{lark-*,docx,pdf,pptx,...}` | 其余本地技能（非本仓库） | 载荷带着（不丢），但**默认不安装**——按需装：`restore-migration.ps1 -Skill lark-doc,docx` 或 `-AllSkills`。清单与策略是**机器级**的，登记在 `workstation` 仓库（`D:/Projects/workstation/skills.md`） |
 | `~/.claude/keybindings.json`、`config.json` | 界面偏好 | 可选 |
 
 > `pack-migration.ps1` 的载荷只带 `CLAUDE.md`、`play-sound.ps1`、`settings.json` 与
@@ -308,7 +308,7 @@ pack 侧现在整棵重建，挡住了"重新打包又把旧的带回来"，但"
 | `forge-council/`（会话层 + `growth/`） | 全部项目 | 评审历史本身，跨项目都要带走；库副本 VACUUM、不带 `reports/` |
 | `config.yaml`（仓库根） | 本机一份 | gitignored，载荷是它唯一的自动通道；provider 要额外请求头时靠它 |
 | `claude-home/projects/*/memory/` | **只带本项目**（`-AllProjectMemory` 放宽），且以**项目名**为键 | 各项目的持久记忆互相独立 |
-| `claude-home/skills/*` | 不带任何 council 技能，也不带**挂到别的仓库的技能**（junction）；**默认只安装"必需技能"**，其余按需 | council 由本仓库经 `link-skills.ps1` 提供；junction 由各自项目仓库重挂（带副本会变成真目录，永远挂不上）；"必需"= 被指令文件引用的技能（目前只有 `vision`），判据与清单见 [skills-inventory.md](skills-inventory.md) |
+| `claude-home/skills/*` | 不带任何 council 技能，也不带**挂到别的仓库的技能**（junction）；**默认只安装"必需技能"**，其余按需 | council 由本仓库经 `link-skills.ps1` 提供；junction 由各自项目仓库重挂（带副本会变成真目录，永远挂不上）；"必需"= 被指令文件引用的技能（目前只有 `vision`），判据与清单见机器级仓库 `workstation/skills.md` |
 
 为什么默认收窄：**载荷是快照**。`restore-migration.ps1` 会把载荷里有的东西落回
 `~/.claude`，所以「上次打包之后删掉的记忆」会在下一次还原时复活，还落在一台从来没有过
@@ -389,6 +389,12 @@ payload - kept as-is`），因为"打包机没有这个项目"不等于"这个�
 
 #### 技能：默认只装必需的，其余登记在案按需装
 
+> **归属**：技能清单与安装策略是**机器级**关注点（第二个消费者＝每一台新机器），因此登记在
+> **`workstation` 仓库**（`D:/Projects/workstation/skills.md`，remote `BenHPM/workstation`），
+> 不在这里。本仓库是**承载方**：pack 把技能带进载荷、restore 按 `$essentialSkills` 决定装哪些、
+> verify 报四行。判据的唯一定义在 `scripts/lib/payload-common.ps1`，且与那份机器级清单保持一致。
+
+
 2026-10-03 起，新机器的取向是"**有用才安装**"，不再"多而大"：
 
 - **必需技能**（判据：被指令文件引用；目前只有 `vision`，即 `~/.claude/CLAUDE.md` 的识图路径）
@@ -396,7 +402,7 @@ payload - kept as-is`），因为"打包机没有这个项目"不等于"这个�
 - **其余第三方技能**（当前 52 个、8.9 MB 的主体）随载荷带（不丢），但**新机器不默认装**：
   `restore-migration.ps1 -Skill name1,name2`，或 `-AllSkills` 全装；
 - 完整登记表（含每个技能的体积、最后变更时间、是否 junction、来源字段）在
-  **[skills-inventory.md](skills-inventory.md)**，可用 `python scripts/skill-inventory.py` 重新生成。
+  `workstation/skills.md`（那台机器上的仓库），可用它的 `skill-inventory.py` 重新生成。
 
 `verify-deployment.ps1` 会报四行：`payload skill inventory`（必需/按需各几个）、
 `essential skills installed`（必需的都在吗）、`install-on-demand skills`（哪些还没装）、

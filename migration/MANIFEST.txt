@@ -1,8 +1,10 @@
 ﻿ForgeCouncil migration payload
-Packed:  2026-10-03 11:56:34
+Packed:  2026-10-03 12:08:56
 Host:    MATEBOOK-X-PRO
 Source:  C:\Users\BenH
 
+Owner:         BenHPM/forge-council (the payload carrier; this is machine-level data)
+Infra docs:    BenHPM/workstation (skills inventory, carry list, machine setup)
 Memory scope:  this-project
 Skills:        essential=vision (installed by default); the rest are install-on-demand
 Not carried:   reports/*.md (derived - regenerate with 'forge-council report --id <id>')
@@ -14,10 +16,10 @@ Not carried:   reports/*.md (derived - regenerate with 'forge-council report --i
 Databases:     vacuumed (WAL checkpointed; freed pages reclaimed)
   memory dir: forgecouncil
 
-claude-home         802 file(s)    9,539,456 bytes
+claude-home         802 file(s)    9,540,356 bytes
 forge-council        47 file(s)    9,684,341 bytes
 
-TOTAL               849 file(s)   19,223,797 bytes
+TOTAL               849 file(s)   19,224,697 bytes
 
 Per-project payload (session .md count must match the audit baseline):
   balloonstamp             db    425,984 bytes   sessions/    2 md

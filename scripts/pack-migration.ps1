@@ -352,6 +352,8 @@ $lines.Add("Host:    " + $env:COMPUTERNAME)
 $lines.Add("Source:  " + $env:USERPROFILE)
 $lines.Add("")
 
+$lines.Add("Owner:         BenHPM/forge-council (the payload carrier; this is machine-level data)")
+$lines.Add("Infra docs:    BenHPM/workstation (skills inventory, carry list, machine setup)")
 $lines.Add("Memory scope:  " + $memoryScope)
 $lines.Add("Skills:        essential=" + ($essentialSkills -join ",") + " (installed by default); the rest are install-on-demand")
 $lines.Add("Not carried:   reports/*.md (derived - regenerate with 'forge-council report --id <id>')")

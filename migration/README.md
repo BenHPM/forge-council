@@ -30,6 +30,10 @@ so the default is deliberately narrow:
   re-keyed to the *restoring* machine's project slug, because Claude Code only
   reads `~/.claude/projects/<that slug>/`. Payloads packed before 2026-10-02 use
   the path-derived name instead and are not recognised - re-pack them.
+This payload is a *carrier*: it belongs to the forge-council repo, and the
+machine-level rules about what should travel (skills inventory, carry list) live in
+the `workstation` repo - `MANIFEST.txt` names both. What it deliberately omits:
+
 - no copy of the seven council skills, under any directory name, and no copy of a
   skill that is a junction into another repo (re-link it from that repo instead - a
   copy would land as a real directory and block the link forever). `MANIFEST.txt`

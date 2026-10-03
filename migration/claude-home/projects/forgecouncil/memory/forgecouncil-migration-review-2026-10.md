@@ -68,9 +68,18 @@ pack 扫描前先证网、verify 新增 `no credentials in payload`；
 另：跨会话记忆随项目走是**设计如此**（另一个会话为提醒其他项目写的那份 provider 兼容记忆，
 与其他项目的同族修复都已在各自项目完成），不需要改行为。
 
-**待办（只剩这些）**：
-- 载荷若还要瘦身，唯一大杠杆是那 10.9 MB 第三方技能；但现在它们的清单与漂移可见（verify 两张单），
-  不会再静默丢。真要瘦身得先给这些技能找到可复现的来源（cc-switch 装不了，它们是手工来的）。
+**技能策略（2026-10-03，commit `f2fd47b`）**：用户定调"新机**有用才安装**，不再追求多而大"。
+于是：**必需技能**（判据＝被指令文件引用，目前只有 `vision`——全局 CLAUDE.md 的识图路径）
+默认安装；其余 52 个第三方技能（8.9 MB）随载荷带但**不默认装**，用 `-Skill a,b` / `-AllSkills` 按需装。
+登记表 `docs/skills-inventory.md`（工具 `scripts/skill-inventory.py` 可重生成；注意判 junction 要用
+`os.lstat`，`stat` 会跟随链接）。清点时发现并修掉一个真隐患：4 个 Quant 技能是 **junction**
+（`D:\Projects\Quant\.claude\skills\*`），载荷原本把 robocopy 跟随链接拷进去的**副本**带上，
+新机器会还原成真目录 → 之后 Quant 再也挂不上链接、技能静默脱离源仓库。
+
+**待办（只剩这些，且都需要人判断）**：
+- 52 个按需技能里哪些**实际在用**（用得上就加进 `$essentialSkills`）；`vision` 与 HOS 的视觉能力
+  可能重复，待 HOS 落地裁决；`lark-*`(4.6 MB)+`doc`(3.3 MB) 占 90%，若确认没被本地改过且有公开来源
+  可改为来源重装，否则载荷仍是唯一忠实副本。
 - 第 4 项（`growth/` 来源签名）按"暂不做"处理——单写者私有仓库下 `git log` 已提供 provenance。
 - 评审的 7 条 P0 / 7 条 P1 已全部落地或被显式否决（详见上面各批），无遗留。
 - 决策项：会话层到底迁不迁（见上）、`growth/` 是否要来源签名（SecurityArchitect vs SoftwareDeveloper 分歧）。

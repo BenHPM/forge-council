@@ -143,7 +143,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\restore-migration.ps
   它是 provider 要额外请求头时的落点，见 B6
 - 技能**只装必需的**：判据是"被指令文件引用"，目前只有 `vision`（`~/.claude/CLAUDE.md` 的识图路径）。
   其余几十个第三方技能随载荷带着（不丢）但**不默认装**——需要时 `-Skill lark-doc,docx`，
-  或 `-AllSkills` 全装。登记表见 docs/skills-inventory.md。别默认全装：这台机器的取向是"有用才安装"
+  或 `-AllSkills` 全装。清单与策略登记在机器级仓库 `workstation`（`D:/Projects/workstation/skills.md`）。别默认全装：这台机器的取向是"有用才安装"
 - 本地文件与载荷不同 → 载荷版本落成 `<名字>.incoming`，本地文件保留
 - `skills/<名字>` 本地已有真实目录 → 跳过并报告
 
