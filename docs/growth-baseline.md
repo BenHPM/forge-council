@@ -30,6 +30,21 @@ growth/experiences.jsonl     L1：每行一条经验，按 id 排序
 是**逐行**的，git 能合并；新机器 clone 完就自带全部历史进化。会话层（按项目隔离的评审
 语料）不进这里——它是项目事实，走 `migration/`。
 
+## 删除之后的基线对齐（R5 → `--prune`）
+
+`growth-export` 是**并集**：本地删掉的条目不会从文本基线消失，下一次 `growth-import`
+还会把它带回来（2026-10-03 实测：删掉一场重复会话的经验后，基线里那条仍在，import 会复活）。
+要让基线也对齐：
+
+```bash
+forge-council growth-status --json     # 先看 only_local：必须是 0
+forge-council growth-export --prune    # 镜像：基线里本地没有的条目被删掉
+forge-council growth-import            # 确认带不回来
+```
+
+⚠️ 前提是 `only_local` 为 0。否则 `--prune` 会把**别的机器发布过、你还没吸收**的条目一起
+抹掉——"镜像"是双向语义，删除前先吸收。
+
 ## 三个命令
 
 ```bash

@@ -1,5 +1,5 @@
 ﻿ForgeCouncil migration payload
-Packed:  2026-10-02 23:29:39
+Packed:  2026-10-03 10:11:17
 Host:    MATEBOOK-X-PRO
 Source:  C:\Users\BenH
 
@@ -8,22 +8,22 @@ Not carried:   reports/*.md (derived - regenerate with 'forge-council report --i
 Databases:     vacuumed (WAL checkpointed; freed pages reclaimed)
   memory dir: forgecouncil
 
-claude-home         805 file(s)    9,568,094 bytes
-forge-council        48 file(s)    9,755,059 bytes
+claude-home         806 file(s)    9,571,758 bytes
+forge-council        47 file(s)    9,684,341 bytes
 
-TOTAL               853 file(s)   19,323,153 bytes
+TOTAL               853 file(s)   19,256,099 bytes
 
 Per-project payload (session .md count must match the audit baseline):
   balloonstamp             db    425,984 bytes   sessions/    2 md
   cc-connect               db    122,880 bytes   sessions/    1 md
-  forge-council            db  1,085,440 bytes   sessions/    8 md
+  forge-council            db  1,040,384 bytes   sessions/    7 md
   hos-ralph                db    950,272 bytes   sessions/    6 md
   idiom-v6                 db          0 bytes   sessions/    0 md
   noteforge                db    495,616 bytes   sessions/    3 md
   quant                    db  2,371,584 bytes   sessions/   11 md
 
 Critical file hashes (SHA256) - verify after restore:
-  growth\experiences.db            98DE432E84B6F15C0E8D52E7E72D580411A60A6F2BA97136E2E83C663419D392
+  growth\experiences.db            4FE7F2743C9256A66419EB4376C6108423341ED33FB3CF9A12832858AC5D10FC
   growth\role_overrides.yaml       05929938F41F927DE2072F3F2FFAFC84C4FA90558F6041C6E6FDDF3778563B91
 
 Credential scan hits: 0

@@ -4,4 +4,4 @@
 # -text disables the per-file text/binary sniffing that otherwise decides
 # whether to rewrite line endings (a SQLite file is only detected as binary
 # because a NUL byte happens to appear early in its header).
-migration/** -text
+migration/** -text linguist-vendored

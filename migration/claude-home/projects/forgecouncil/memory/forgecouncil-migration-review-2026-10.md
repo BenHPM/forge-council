@@ -39,9 +39,25 @@ pack 扫描前先证网、verify 新增 `no credentials in payload`；
   校验仍在前、坏载荷不给计划；已知边界写进文档：**restore 只增不删**（墓碑/-Prune 待决策）。
 - 提交：`6069c62`（引擎三件）、`b042d8e`（干跑）。三关全绿：pytest 461、脚本测试 76、verify ALL CHECKS PASSED。
 
-**待办**：
-- 迁移通道剩余大改：墓碑语义/`-Prune`（删源端删掉的）、`migration/` 移出源码树
-  （现在靠 `testpaths=["tests"]` 打补丁挡 135 个外来测试）、载荷换载体（release artifact/OCI）。
+**已落地（batch 4 + 5，commit `501fdf3` / `2f519f3`）——"会话层迁不迁"这一项的答案**：
+保留会话层（它是 L2 的输入：`calibration.py` 用 `store.load(session_id)` 读 synthesis；降级为缓存
+会让未校准经验永远无法校准），但**传输改成按 id 合并**（`scripts/lib/merge_sessions.py`）：
+默认并集（只加不减、幂等）/ `-Prune` 载荷权威（删本机多出的会话+逐字稿+经验，R5；空归档拒绝执行）
+/ `-Force` 整树替换（先备份）；载荷里没有归档的本机项目一律保留并报告。顺带：
+- 载荷不再带 `reports/*.md`（派生品，1.24 MB）→ 新增 `forge-council report --id <id>` 重渲染；
+- pack 对载荷里的库副本 `VACUUM`（WAL checkpoint + 自由页回收；实测活库 7.2→5.2 MB，
+  且"已删内容"不再随载荷走）；活库已 VACUUM（备份在 `%TEMP%\pre-vacuum-*.db`）；
+- verify 新增：L2 待校准队列、可回收空间、**载荷里不得有 SQLite 边车**（只读打开 WAL 库会重建，
+  我自己就踩过一次）；
+- 本机回路跑通：`calibrate --all` 把队列从 9 清到 0（92 条经验），`evolve --all --apply` 发布 6 个角色到 `growth/`。
+三关：pytest 478、脚本测试 88、verify ALL CHECKS PASSED；载荷 21.8 MB → 19.3 MB，
+**31/31 场会话可按 id 完整还原**（用空目录端到端验过）。
+
+**待办（只剩这些）**：
+- 载荷载体/位置：`migration/` 仍躺在源码树里（靠 `testpaths=["tests"]` 挡外来测试）。要不要换成
+  release artifact / OCI / 独立分支——是设计决策，未定。
+- 同话题重复会话的人工去重（R4）：例如我造的 3 个"连通性验证"会话（其中 1 个 0 轮壳已删）。
+- 第 4 项（`growth/` 来源签名）按"暂不做"处理。
 - 决策项：会话层到底迁不迁（见上）、`growth/` 是否要来源签名（SecurityArchitect vs SoftwareDeveloper 分歧）。
 
 相关：[[forgecouncil-payload-scope-2026-10]]、[[forgecouncil-migration-payload-2026-09]]。

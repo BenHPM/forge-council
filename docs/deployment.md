@@ -387,6 +387,25 @@ payload - kept as-is`），因为"打包机没有这个项目"不等于"这个�
 | `reports/*.md`（1.24 MB / 16 个） | 同一场会话的**渲染稿**，与 `sessions/*.md` 内容重复 | `forge-council report --id <session-id>`（写回 `<数据目录>/reports/`） |
 | SQLite 自由页 | `auto_vacuum=0` 时删除的行不会归还给文件——**已删会话的内容会物理留在库里并随载荷走**（实测曾占 2.0 MB / 7.2 MB） | pack 对载荷里的库副本执行 `VACUUM`（WAL 也会被 checkpoint 进主文件） |
 
+#### 什么时候重打载荷（别每次评审都打）
+
+载荷是**交接用的快照**，不是持续同步的管道——它自己的合并语义（按 id 并集）也支持这一点：
+陈旧载荷只会"少带新会话"，不会覆盖任何东西。所以：
+
+- **在交接时打**（新机器部署、换机、临时留档），或按计划周期性打；
+- 不要每次评审后都打：每次重打都会把整份载荷的变化提交进 git 历史（仓库 `.git` 现在
+  ≈ 19.8 MiB，几乎等于载荷本身体积）；
+- 本机的持久保障另有通道：`scripts/backup-data.ps1`（离线兜底）+ `growth/` 文本基线。
+
+载荷构成（2026-10-03 实测，19.3 MB）：
+
+| 内容 | 体积 | 能否由别处恢复 |
+|------|------|---------------|
+| `claude-home/skills/*`（56 个第三方技能） | **10.9 MB** | ❌ 不能——cc-switch 的 skills 表是空的，它们不是从市场装的，**只能靠载荷带** |
+| `forge-council/projects/*`（31 场会话 + 库） | 9.6 MB | ❌ 不能（评审历史） |
+| `claude-home/projects/*/memory` | 0.12 MB | ❌ 不能（本项目记忆） |
+| mp3 / settings.json / CLAUDE.md / config.yaml | 0.14 MB | ❌ 同上 |
+
 ### 成长层通道：`growth/`（`git pull` 即升级）
 
 `migration/` 走的是**一台机器**的状态快照。成长层另有一条文本基线：仓库 `growth/` 下的
@@ -570,3 +589,21 @@ git fetch https://github.com/N4M3Z/forge-council.git main && \
 只要保持私有，上游无从感知本项目的任何迭代。另外上游是公开仓库、
 **EUPL-1.2** 许可，本仓库已保留同一份 `LICENSE`（EUPL 是 copyleft：私有使用无义务，
 一旦公开分发或对外发布，需维持 EUPL 许可与版权声明）。
+
+## 9. 若要把本仓库公开（清理清单）
+
+本仓库**当前是私有的，且不脱敏**（第 3 节、`docs/data-hygiene.md` 都依赖这一点）。如果哪天
+要公开或给第三方看，**代码本身很干净，要清的是数据与路径**——按下面这份清单走，别只删
+`migration/`：
+
+| 要清的东西 | 里面有什么 | 处理 |
+|-----------|-----------|------|
+| `migration/`（19.3 MB） | 43 个项目的真实路径/用户名、~/.claude 技能与记忆、评审逐字稿 | 整目录删除（并把 `.gitignore` 的 `!migration/**` 放行删掉），历史上也要清（filter-repo） |
+| `growth/experiences.jsonl` | 每条经验的 topic/position 摘要，含真实项目与业务细节 | 清空或替换为示例集（`role_overrides.yaml` 是视角文本，相对可留） |
+| `docs/deployment.md`、`INSTALL.md` 的路径与 provider 段 | 真实用户名、盘符、cc-switch provider 名与订阅信息 | 脱敏重写 |
+| `CLAUDE.md` / `AGENTS.md` | 跨项目集成表里列了 7 个私有项目名 | 替换为占位 |
+| `config.yaml`（gitignored，本来就不在仓库里） | provider 与请求头 | 不涉及 |
+| 密钥 | **已经不在仓库里**：cc-switch 从未被追踪，载荷里 `settings.json` 是 `PROXY_MANAGED` 占位符，`CC+` 的上游 token 只存在于 `~/.cc-switch` | 仍建议跑一次全历史扫描（`pack-migration.ps1` 的 10 条模式可复用） |
+
+`.gitattributes` 已把 `migration/**` 标为 `linguist-vendored`，所以哪怕忘了清，它也不会被
+当成源码统计——那只是显示层的保护，**不是**脱敏。
