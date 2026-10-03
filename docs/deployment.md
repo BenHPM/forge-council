@@ -308,7 +308,7 @@ pack 侧现在整棵重建，挡住了"重新打包又把旧的带回来"，但"
 | `forge-council/`（会话层 + `growth/`） | 全部项目 | 评审历史本身，跨项目都要带走；库副本 VACUUM、不带 `reports/` |
 | `config.yaml`（仓库根） | 本机一份 | gitignored，载荷是它唯一的自动通道；provider 要额外请求头时靠它 |
 | `claude-home/projects/*/memory/` | **只带本项目**（`-AllProjectMemory` 放宽），且以**项目名**为键 | 各项目的持久记忆互相独立 |
-| `claude-home/skills/*` | 不带任何 council 技能 | 那 7 个由仓库经 `link-skills.ps1` 提供 |
+| `claude-home/skills/*` | 不带任何 council 技能，也不带**挂到别的仓库的技能**（junction） | 前者由本仓库经 `link-skills.ps1` 提供；后者由各自项目仓库重新挂链接（带副本会在新机器上变成真目录，从而永远挂不上） |
 
 为什么默认收窄：**载荷是快照**。`restore-migration.ps1` 会把载荷里有的东西落回
 `~/.claude`，所以「上次打包之后删掉的记忆」会在下一次还原时复活，还落在一台从来没有过
@@ -401,7 +401,7 @@ payload - kept as-is`），因为"打包机没有这个项目"不等于"这个�
 
 | 内容 | 体积 | 能否由别处恢复 |
 |------|------|---------------|
-| `claude-home/skills/*`（57 个第三方技能） | **10.9 MB**（内容 8.9 MB） | ❌ 不能——cc-switch 的 skills 表是空的，它们不是从市场装的，**只能靠载荷带**；`verify` 会报告清单，并在本机装了新技能而载荷没有时 WARN（否则搬机器会静默丢掉它） |
+| `claude-home/skills/*`（53 个第三方技能，verify 报的实测值） | **8.9 MB** | ❌ 不能——cc-switch 的 skills 表是空的，它们不是从市场装的，**只能靠载荷带**；`verify` 会报告清单，并在本机装了新技能而载荷没有时 WARN（否则搬机器会静默丢掉它） |
 | `forge-council/projects/*`（31 场会话 + 库） | 9.6 MB | ❌ 不能（评审历史） |
 | `claude-home/projects/*/memory` | 0.12 MB | ❌ 不能（本项目记忆） |
 | mp3 / settings.json / CLAUDE.md / config.yaml | 0.14 MB | ❌ 同上 |
@@ -462,8 +462,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify-deployment.ps
 
 它检查：仓库与分支、Python ≥ 3.10、editable 安装、8 个 Junction 指向本仓库、
 `settings.json` 关键键、`~/.forge-council` 与成长文件、**每个项目的会话数与载荷基线是否吻合**、
-**载荷范围**（第 5 节，含**技能清单与漂移**：载荷带了哪些技能、本机是否有载荷没带的技能——后者意味着
-搬机器会静默丢掉它）、**数据卫生**（R3 空壳 WARN / R5 孤儿 FAIL / L2 待校准队列 WARN /
+**载荷范围**（第 5 节，含**技能清单与漂移**：载荷带了哪些技能、哪些技能是挂到别仓库的链接
+（靠重新挂链接恢复）、本机是否有载荷没带的技能——后者意味着搬机器会静默丢掉它）、**数据卫生**（R3 空壳 WARN / R5 孤儿 FAIL / L2 待校准队列 WARN /
 可回收空间 WARN，见 data-hygiene.md）、
 cc-switch 代理端口、git hooks。加 `-WithTests` 才跑 pytest。
 

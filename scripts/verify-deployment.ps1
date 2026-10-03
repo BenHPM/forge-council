@@ -180,10 +180,21 @@ if ((Test-Path $payloadSkillRoot) -or (Test-Path $localSkillRoot)) {
 
     $payloadNames = @($payloadSkills | ForEach-Object { $_.Name })
     $localOnly = @()
+    $linkedSkills = @()
     if (Test-Path $localSkillRoot) {
-        $localOnly = @(Get-ChildItem -Path $localSkillRoot -Directory |
-            Where-Object { ($councilSkills -notcontains $_.Name) -and -not (Test-CouncilSkill $_.FullName) } |
+        $candidates = @(Get-ChildItem -Path $localSkillRoot -Directory |
+            Where-Object { ($councilSkills -notcontains $_.Name) -and -not (Test-CouncilSkill $_.FullName) })
+        # A skill mounted from another repo is not supposed to be in the payload -
+        # re-linking restores it, and carrying a copy would block that link. So it is
+        # reported separately, not counted as drift.
+        $linkedSkills = @($candidates | Where-Object { (Get-Item $_.FullName -Force).LinkType -in @("Junction", "SymbolicLink") })
+        $localOnly = @($candidates |
+            Where-Object { (Get-Item $_.FullName -Force).LinkType -notin @("Junction", "SymbolicLink") } |
             Where-Object { $payloadNames -notcontains $_.Name } | Sort-Object Name)
+    }
+    if ($linkedSkills.Count -gt 0) {
+        Check "skills mounted from a repo" $true ("{0} - restore them by re-linking: {1}" -f
+            $linkedSkills.Count, (($linkedSkills | Select-Object -First 3 | ForEach-Object { $_.Name }) -join ", "))
     }
     $driftDetail = if ($localOnly.Count -eq 0) { "none - a move would lose nothing" } else {
         "not in the payload ({0}): {1} - re-pack before moving machines, or copy them by hand" -f

@@ -339,6 +339,27 @@ $env:USERPROFILE = $savedProfile
 $namesB = @(Get-ChildItem (Join-Path $Payload "claude-home\projects") -Directory | ForEach-Object { $_.Name })
 Assert "trailing separator on -RepoRoot still packs this project" (($namesB.Count -eq 1) -and ($namesB[0] -eq $Key)) ($namesB -join ",")
 
+Section "pack leaves a junctioned skill alone"
+# A skill mounted from another repo must not be carried: robocopy follows the link
+# and copies the target, and the copy lands on a new machine as a real directory -
+# after which the repo link can never be made.
+$linkedTarget = Join-Path $Fixture "quant-skills/quant-only"
+New-Item -ItemType Directory -Force -Path $linkedTarget | Out-Null
+Set-Content -Path (Join-Path $linkedTarget "SKILL.md") -Value "---`nname: quant-only`n---"
+$linkedPath = Join-Path $home4 "skills/quant-only"
+if (Test-Path $linkedPath) { Remove-Item $linkedPath -Recurse -Force }
+New-Item -ItemType Junction -Path $linkedPath -Target $linkedTarget | Out-Null
+
+$env:USERPROFILE = New-FakeUserProfile
+$out4d = Invoke-RealScript $Pack @("-RepoRoot", $Repo, "-ClaudeHome", $home4)
+$env:USERPROFILE = $savedProfile
+$man4d = Get-Content (Join-Path $Payload "MANIFEST.txt") -Encoding UTF8
+Assert "does not carry the link's target" (-not (Test-Path (Join-Path $Payload "claude-home/skills/quant-only")))
+Assert "says why" ($out4d -match "quant-only is a link to another repo - not carried")
+Assert "records it in the manifest" ([bool]($man4d -match "linked skill: quant-only"))
+# -like, not -match: a backslash in a .NET regex is an escape (\p needs {X})
+Assert "the payload still lists what it did carry" ($out4d -like "*skills\pdf*")
+
 Section "pack when this project has no memory dir"
 $homeNoMem = Join-Path $Fixture "homeNoMem"
 New-Item -ItemType Directory -Force -Path (Join-Path $homeNoMem "projects\D--ProgramData-Projects-Quant\memory") | Out-Null

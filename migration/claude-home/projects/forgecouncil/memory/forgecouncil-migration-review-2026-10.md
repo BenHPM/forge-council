@@ -61,8 +61,16 @@ pack 扫描前先证网、verify 新增 `no credentials in payload`；
 **删除后要让文本基线对齐必须 `growth-export --prune`，且前提是 `only_local = 0`**，
 否则 import 会把它带回来 / 会把别机器未吸收的条目镜像掉——已写进 docs/growth-baseline.md。
 
+**收尾补齐（commit `f85a413`）**：那 10.9 MB 第三方技能（载荷 56%，且别处恢复不了——本仓库只有
+7 个 council 技能、cc-switch 的 skills 表为空）我原先只当"产品取舍"推回，漏了不需要决策的一半：
+**可审计性**。现在 verify 报两张单——"payload skill inventory"（57 个 / 8.9 MB 内容）与
+"local skills captured by payload"（WARN：本机有、载荷没带的技能 = 搬机器会静默丢掉它）。
+另：跨会话记忆随项目走是**设计如此**（另一个会话为提醒其他项目写的那份 provider 兼容记忆，
+与其他项目的同族修复都已在各自项目完成），不需要改行为。
+
 **待办（只剩这些）**：
-- 载荷若还要瘦身，唯一大杠杆是那 10.9 MB 第三方技能（会话历史 9.6 MB 与记忆 0.12 MB 都不可再生）。
+- 载荷若还要瘦身，唯一大杠杆是那 10.9 MB 第三方技能；但现在它们的清单与漂移可见（verify 两张单），
+  不会再静默丢。真要瘦身得先给这些技能找到可复现的来源（cc-switch 装不了，它们是手工来的）。
 - 第 4 项（`growth/` 来源签名）按"暂不做"处理——单写者私有仓库下 `git log` 已提供 provenance。
 - 评审的 7 条 P0 / 7 条 P1 已全部落地或被显式否决（详见上面各批），无遗留。
 - 决策项：会话层到底迁不迁（见上）、`growth/` 是否要来源签名（SecurityArchitect vs SoftwareDeveloper 分歧）。

@@ -1,17 +1,22 @@
 ﻿ForgeCouncil migration payload
-Packed:  2026-10-03 11:26:04
+Packed:  2026-10-03 11:31:32
 Host:    MATEBOOK-X-PRO
 Source:  C:\Users\BenH
 
 Memory scope:  this-project
 Not carried:   reports/*.md (derived - regenerate with 'forge-council report --id <id>')
+               skills that are links into another repo (re-link them there instead)
+  linked skill: caihui-mcp -> D:\Projects\Quant\.claude\skills\caihui-mcp
+  linked skill: experiment-methodology -> D:\Projects\Quant\.claude\skills\experiment-methodology
+  linked skill: kline-data-health -> D:\Projects\Quant\.claude\skills\kline-data-health
+  linked skill: sim-trading-orchestrator -> D:\Projects\Quant\.claude\skills\sim-trading-orchestrator
 Databases:     vacuumed (WAL checkpointed; freed pages reclaimed)
   memory dir: forgecouncil
 
-claude-home         806 file(s)    9,572,534 bytes
+claude-home         802 file(s)    9,539,456 bytes
 forge-council        47 file(s)    9,684,341 bytes
 
-TOTAL               853 file(s)   19,256,875 bytes
+TOTAL               849 file(s)   19,223,797 bytes
 
 Per-project payload (session .md count must match the audit baseline):
   balloonstamp             db    425,984 bytes   sessions/    2 md

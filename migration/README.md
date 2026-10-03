@@ -30,7 +30,10 @@ so the default is deliberately narrow:
   re-keyed to the *restoring* machine's project slug, because Claude Code only
   reads `~/.claude/projects/<that slug>/`. Payloads packed before 2026-10-02 use
   the path-derived name instead and are not recognised - re-pack them.
-- no copy of the seven council skills, under any directory name.
+- no copy of the seven council skills, under any directory name, and no copy of a
+  skill that is a junction into another repo (re-link it from that repo instead - a
+  copy would land as a real directory and block the link forever). `MANIFEST.txt`
+  lists the linked ones it saw.
 
 A payload that carries another project's memory brings back memories that were
 deleted on purpose (2026-10-02: 13 project memory dirs, 12 of them other projects,

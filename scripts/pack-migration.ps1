@@ -168,6 +168,8 @@ Write-Host ("  {0} marker(s) changed" -f $markerCount)
 # reader can tell a wide payload from a narrow one without running anything. That is
 # what makes "the payload only carries this project" a checkable claim.
 $memoryScope = if ($AllProjectMemory) { "all-projects" } else { "this-project" }
+# Skills that live in some repo and are mounted by link: recorded, never copied.
+$script:LinkedSkills = New-Object System.Collections.Generic.List[string]
 $memoryDirs = New-Object System.Collections.Generic.List[string]
 
 if (-not (Test-Path $ClaudeHome)) {
@@ -198,6 +200,18 @@ if (-not (Test-Path $ClaudeHome)) {
             Where-Object { $councilSkills -notcontains $_.Name -and
                            -not (Test-CouncilSkill $_.FullName) } |
             ForEach-Object {
+                # A junctioned skill belongs to another repo (2026-10-03: four Quant
+                # skills are junctions into D:\Projects\Quant\.claude\skills). robocopy
+                # follows the link and copies the target's files, so carrying it would
+                # ship a STALE COPY: on the new machine it materialises as a real
+                # directory, and the repo link can then never be made (link-skills
+                # refuses to replace a real directory). Re-linking is the restore.
+                $item = Get-Item $_.FullName -Force
+                if ($item.LinkType -in @("Junction", "SymbolicLink")) {
+                    $script:LinkedSkills.Add(("{0} -> {1}" -f $_.Name, ($item.Target -join ",")))
+                    Write-Host ("  --  skills\{0} is a link to another repo - not carried" -f $_.Name)
+                    return
+                }
                 Copy-Tree -Source $_.FullName -Target (Join-Path $packed "skills\$($_.Name)") -ExcludeFiles $secretFiles
                 Write-Host ("  ok  skills\{0}" -f $_.Name)
             }
@@ -340,6 +354,8 @@ $lines.Add("")
 
 $lines.Add("Memory scope:  " + $memoryScope)
 $lines.Add("Not carried:   reports/*.md (derived - regenerate with 'forge-council report --id <id>')")
+$lines.Add("               skills that are links into another repo (re-link them there instead)")
+foreach ($linked in $script:LinkedSkills) { $lines.Add("  linked skill: " + $linked) }
 $lines.Add("Databases:     vacuumed (WAL checkpointed; freed pages reclaimed)")
 foreach ($d in $memoryDirs) { $lines.Add("  memory dir: " + $d) }
 if ($memoryDirs.Count -eq 0) { $lines.Add("  memory dir: (none)") }
