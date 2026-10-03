@@ -1,25 +1,56 @@
 ﻿ForgeCouncil migration payload
-Packed:  2026-10-03 12:08:56
+Packed:  2026-10-03 21:15:06
 Host:    MATEBOOK-X-PRO
 Source:  C:\Users\BenH
 
 Owner:         BenHPM/forge-council (the payload carrier; this is machine-level data)
 Infra docs:    BenHPM/workstation (skills inventory, carry list, machine setup)
 Memory scope:  this-project
-Skills:        essential=vision (installed by default); the rest are install-on-demand
+Skills:        none installed by default; the rest are install-on-demand
+               carried: only skills with no public source - the recoverability
+               table (which skill comes back from where) is BenHPM/workstation skills.md
 Not carried:   reports/*.md (derived - regenerate with 'forge-council report --id <id>')
                skills that are links into another repo (re-link them there instead)
   linked skill: caihui-mcp -> D:\Projects\Quant\.claude\skills\caihui-mcp
   linked skill: experiment-methodology -> D:\Projects\Quant\.claude\skills\experiment-methodology
   linked skill: kline-data-health -> D:\Projects\Quant\.claude\skills\kline-data-health
+  linked skill: lark-approval -> C:\Users\BenH\.agents\skills\lark-approval
+  linked skill: lark-apps -> C:\Users\BenH\.agents\skills\lark-apps
+  linked skill: lark-attendance -> C:\Users\BenH\.agents\skills\lark-attendance
+  linked skill: lark-base -> C:\Users\BenH\.agents\skills\lark-base
+  linked skill: lark-calendar -> C:\Users\BenH\.agents\skills\lark-calendar
+  linked skill: lark-contact -> C:\Users\BenH\.agents\skills\lark-contact
+  linked skill: lark-doc -> C:\Users\BenH\.agents\skills\lark-doc
+  linked skill: lark-drive -> C:\Users\BenH\.agents\skills\lark-drive
+  linked skill: lark-event -> C:\Users\BenH\.agents\skills\lark-event
+  linked skill: lark-im -> C:\Users\BenH\.agents\skills\lark-im
+  linked skill: lark-mail -> C:\Users\BenH\.agents\skills\lark-mail
+  linked skill: lark-markdown -> C:\Users\BenH\.agents\skills\lark-markdown
+  linked skill: lark-meeting -> C:\Users\BenH\.agents\skills\lark-meeting
+  linked skill: lark-minutes -> C:\Users\BenH\.agents\skills\lark-minutes
+  linked skill: lark-note -> C:\Users\BenH\.agents\skills\lark-note
+  linked skill: lark-okr -> C:\Users\BenH\.agents\skills\lark-okr
+  linked skill: lark-openapi-explorer -> C:\Users\BenH\.agents\skills\lark-openapi-explorer
+  linked skill: lark-shared -> C:\Users\BenH\.agents\skills\lark-shared
+  linked skill: lark-sheets -> C:\Users\BenH\.agents\skills\lark-sheets
+  linked skill: lark-skill-maker -> C:\Users\BenH\.agents\skills\lark-skill-maker
+  linked skill: lark-slides -> C:\Users\BenH\.agents\skills\lark-slides
+  linked skill: lark-task -> C:\Users\BenH\.agents\skills\lark-task
+  linked skill: lark-vc -> C:\Users\BenH\.agents\skills\lark-vc
+  linked skill: lark-vc-agent -> C:\Users\BenH\.agents\skills\lark-vc-agent
+  linked skill: lark-whiteboard -> C:\Users\BenH\.agents\skills\lark-whiteboard
+  linked skill: lark-wiki -> C:\Users\BenH\.agents\skills\lark-wiki
+  linked skill: lark-workflow-meeting-summary -> C:\Users\BenH\.agents\skills\lark-workflow-meeting-summary
+  linked skill: lark-workflow-standup-report -> C:\Users\BenH\.agents\skills\lark-workflow-standup-report
   linked skill: sim-trading-orchestrator -> D:\Projects\Quant\.claude\skills\sim-trading-orchestrator
+  linked skill: vision -> D:\Projects\workstation\skills\vision
 Databases:     vacuumed (WAL checkpointed; freed pages reclaimed)
   memory dir: forgecouncil
 
-claude-home         802 file(s)    9,540,356 bytes
+claude-home         231 file(s)    3,821,694 bytes
 forge-council        47 file(s)    9,684,341 bytes
 
-TOTAL               849 file(s)   19,224,697 bytes
+TOTAL               278 file(s)   13,506,035 bytes
 
 Per-project payload (session .md count must match the audit baseline):
   balloonstamp             db    425,984 bytes   sessions/    2 md

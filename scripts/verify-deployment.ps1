@@ -177,53 +177,61 @@ if ((Test-Path $payloadSkillRoot) -or (Test-Path $localSkillRoot)) {
         (Get-ChildItem $_.FullName -Recurse -File -Force -ErrorAction SilentlyContinue |
          Measure-Object -Property Length -Sum).Sum } | Measure-Object -Sum).Sum
     if (-not $payloadBytes) { $payloadBytes = 0 }
-    $essentialInPayload = @($payloadSkills | Where-Object { Test-EssentialSkill $_.Name })
-    Check "payload skill inventory" $true ("{0} skill(s), {1:N1} MB - {2} essential, {3} install-on-demand" -f
-        $payloadSkills.Count, ($payloadBytes / 1MB), $essentialInPayload.Count,
-        ($payloadSkills.Count - $essentialInPayload.Count))
+    Check "payload skill inventory" $true ("{0} skill(s), {1:N1} MB - the ones with no public source" -f
+        $payloadSkills.Count, ($payloadBytes / 1MB))
 
     $payloadNames = @($payloadSkills | ForEach-Object { $_.Name })
-    $localOnly = @()
+    $localReal = @()
     $linkedSkills = @()
     if (Test-Path $localSkillRoot) {
         $candidates = @(Get-ChildItem -Path $localSkillRoot -Directory |
             Where-Object { ($councilSkills -notcontains $_.Name) -and -not (Test-CouncilSkill $_.FullName) })
-        # A skill mounted from another repo is not supposed to be in the payload -
-        # re-linking restores it, and carrying a copy would block that link. So it is
-        # reported separately, not counted as drift.
+        # A skill mounted from another repo is not supposed to be in the payload:
+        # re-linking restores it, and a copy would block that link.
         $linkedSkills = @($candidates | Where-Object { (Get-Item $_.FullName -Force).LinkType -in @("Junction", "SymbolicLink") })
-        $localOnly = @($candidates |
+        $localReal = @($candidates |
             Where-Object { (Get-Item $_.FullName -Force).LinkType -notin @("Junction", "SymbolicLink") } |
-            Where-Object { $payloadNames -notcontains $_.Name } | Sort-Object Name)
+            Sort-Object Name)
     }
     if ($linkedSkills.Count -gt 0) {
         Check "skills mounted from a repo" $true ("{0} - restore them by re-linking: {1}" -f
             $linkedSkills.Count, (($linkedSkills | Select-Object -First 3 | ForEach-Object { $_.Name }) -join ", "))
     }
-    $driftDetail = if ($localOnly.Count -eq 0) { "none - a move would lose nothing" } else {
-        "not in the payload ({0}): {1} - re-pack before moving machines, or copy them by hand" -f
-            $localOnly.Count, (($localOnly | Select-Object -First 3 | ForEach-Object { $_.Name }) -join ", ") }
-    Check "local skills captured by payload" ($localOnly.Count -eq 0) $driftDetail -WarnOnly
 
-    # Every essential skill is a dependency an instruction file names, so its absence
-    # breaks a documented path rather than merely thinning the toolbox.
+    # The payload carries only the skills with NO public source (2026-10-03), so "local
+    # but not in the payload" is the design here, not drift. What deserves a warning is
+    # "not in the payload AND not recoverable" - and only the machine-level table knows
+    # which is which. That table lives in the workstation repo and is READ, never copied
+    # (one fact in one place). If it cannot be read, this says so instead of guessing.
+    $docPath = Get-InfraSkillsDoc $RepoRoot
+    $recoverable = Get-RecoverableSkills $docPath
+    $localOnly = @($localReal | Where-Object { $payloadNames -notcontains $_.Name })
+    $recoverableLocal = @($localOnly | Where-Object { Test-RecoverableSkill $_.Name $recoverable.Patterns })
+    if (-not $recoverable.Ok) {
+        Check "local skills not in the payload" $false ("cannot verify recoverability ({0}): {1} local skill(s) " -f
+            $recoverable.Reason, $localOnly.Count + "are not in the payload - the authority is $docPath") -WarnOnly
+    } else {
+        $atRisk = @($localOnly | Where-Object { -not (Test-RecoverableSkill $_.Name $recoverable.Patterns) })
+        Check "local skills not in the payload" $true ("{0} - {1} reinstallable from public sources, {2} other" -f
+            $localOnly.Count, $recoverableLocal.Count, ($localOnly.Count - $recoverableLocal.Count))
+        $atRiskDetail = if ($atRisk.Count -eq 0) { "none - a move would lose nothing that cannot be reinstalled" } else {
+            "no public source and not in the payload ({0}): {1} - pack them" -f
+                $atRisk.Count, (($atRisk | Select-Object -First 5 | ForEach-Object { $_.Name }) -join ", ") }
+        Check "irrecoverable skills not in the payload" ($atRisk.Count -eq 0) $atRiskDetail -WarnOnly
+    }
+
+    # The payload's own skills are the ones nothing else can restore, so a machine holding
+    # the payload should have them: a re-pack from a machine that lacks them would drop
+    # them from the payload, and then they would exist nowhere.
     $localNames = @()
     if (Test-Path $localSkillRoot) {
         $localNames = @(Get-ChildItem -Path $localSkillRoot -Directory | ForEach-Object { $_.Name })
     }
-    $missingEssential = @($essentialSkills | Where-Object { $localNames -notcontains $_ })
-    $essentialDetail = if ($missingEssential.Count -eq 0) { ($essentialSkills -join ", ") } else {
-        "missing: {0} - install with scripts/restore-migration.ps1 -Skill {1} (an instruction file refers to it)" -f
-            ($missingEssential -join ", "), ($missingEssential -join ",") }
-    Check "essential skills installed" ($missingEssential.Count -eq 0) $essentialDetail -WarnOnly
-
-    # The rest are registered, not installed - by design. Reported so the count is
-    # never a surprise.
-    $notInstalled = @($payloadSkills | Where-Object { $localNames -notcontains $_.Name })
-    if ($notInstalled.Count -gt 0) {
-        Check "install-on-demand skills" $true ("{0} available in the payload, not installed: {1} ..." -f
-            $notInstalled.Count, (($notInstalled | Select-Object -First 5 | ForEach-Object { $_.Name }) -join ", "))
-    }
+    $missingHere = @($payloadSkills | Where-Object { $localNames -notcontains $_.Name })
+    $missingDetail = if ($missingHere.Count -eq 0) { ($payloadNames -join ", ") } else {
+        "{0} not installed here: {1} - the payload is their only copy, so a re-pack from this machine would drop them" -f
+            $missingHere.Count, (($missingHere | ForEach-Object { $_.Name }) -join ", ") }
+    Check "payload skills present here" ($missingHere.Count -eq 0) $missingDetail -WarnOnly
 }
 
 # config.yaml is gitignored, so the payload is its only channel. A machine that

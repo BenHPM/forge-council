@@ -355,7 +355,12 @@ $lines.Add("")
 $lines.Add("Owner:         BenHPM/forge-council (the payload carrier; this is machine-level data)")
 $lines.Add("Infra docs:    BenHPM/workstation (skills inventory, carry list, machine setup)")
 $lines.Add("Memory scope:  " + $memoryScope)
-$lines.Add("Skills:        essential=" + ($essentialSkills -join ",") + " (installed by default); the rest are install-on-demand")
+$essentialNote = if ($essentialSkills.Count -gt 0) {
+    "essential=" + ($essentialSkills -join ",") + " (installed by default)" } else {
+    "none installed by default" }
+$lines.Add("Skills:        " + $essentialNote + "; the rest are install-on-demand")
+$lines.Add("               carried: only skills with no public source - the recoverability")
+$lines.Add("               table (which skill comes back from where) is BenHPM/workstation skills.md")
 $lines.Add("Not carried:   reports/*.md (derived - regenerate with 'forge-council report --id <id>')")
 $lines.Add("               skills that are links into another repo (re-link them there instead)")
 foreach ($linked in $script:LinkedSkills) { $lines.Add("  linked skill: " + $linked) }

@@ -238,7 +238,10 @@ Assert "own memory re-keyed to this machine's slug" (
     Test-Path (Join-Path $home1 "projects\$Slug\memory\MEMORY.md"))
 Assert "nested memory subdir carried" (Test-Path (Join-Path $home1 "projects\$Slug\memory\nested\deep.md"))
 Assert "foreign memory skipped" (-not (Test-Path (Join-Path $home1 "projects\D--ProgramData-Projects-Quant")))
-Assert "the essential skill is installed by default" (Test-Path (Join-Path $home1 "skills/vision\SKILL.md"))
+# Nothing is essential any more (2026-10-03): the one that was (vision) is held by the
+# workstation repo and mounted by its own bootstrap, so the payload only carries and
+# offers - restore installs nothing by default.
+Assert "no skill is installed by default" (-not (Test-Path (Join-Path $home1 "skills/vision\SKILL.md")))
 Assert "an install-on-demand skill is NOT installed by default" (-not (Test-Path (Join-Path $home1 "skills\pdf")))
 Assert "and the payload says it is still available" ($out -match "left in the payload")
 Assert "hashed council skill copy NOT restored" (-not (Test-Path (Join-Path $home1 "skills\Cu4Oo2k3")))
@@ -257,7 +260,7 @@ $homeAll = Join-Path $Fixture "homeAll"
 $outAll = Invoke-RealScript $Restore @("-RepoRoot", $Repo, "-ClaudeHome", $homeAll, "-DataHome", (Join-Path $Fixture "dataAll"),
                                       "-SkipGrowthSync", "-AllSkills")
 Assert "the install-on-demand skill is installed" (Test-Path (Join-Path $homeAll "skills\pdf\SKILL.md"))
-Assert "the essential one as well" (Test-Path (Join-Path $homeAll "skills/vision\SKILL.md"))
+Assert "the other payload skill as well" (Test-Path (Join-Path $homeAll "skills/vision\SKILL.md"))
 Assert "reports how many it installed" ($outAll -match "skills: 2 installed")
 Assert "council skill copies are still refused" (-not (Test-Path (Join-Path $homeAll "skills\Cu4Oo2k3")))
 
@@ -266,7 +269,7 @@ $homeOne = Join-Path $Fixture "homeOne"
 $outOne = Invoke-RealScript $Restore @("-RepoRoot", $Repo, "-ClaudeHome", $homeOne, "-DataHome", (Join-Path $Fixture "dataOne"),
                                       "-SkipGrowthSync", "-Skill", "pdf")
 Assert "the named skill is installed" (Test-Path (Join-Path $homeOne "skills\pdf\SKILL.md"))
-Assert "the essential one too (defaults still apply)" (Test-Path (Join-Path $homeOne "skills/vision\SKILL.md"))
+Assert "and nothing else" (-not (Test-Path (Join-Path $homeOne "skills/vision\SKILL.md")))
 
 Section "restore -Prune lets the payload win (and takes experiences with it)"
 $out3 = Invoke-RealScript $Restore @("-RepoRoot", $Repo, "-ClaudeHome", $home1, "-DataHome", $data1,
@@ -482,18 +485,57 @@ Assert "fails the sidecar check" ($out11 -match "FAIL\s+no SQLite sidecars in pa
 Assert "names the file to delete" ($out11 -match "forge_council.db-wal")
 Remove-Item -Path $sidecarPath -Force
 
-Section "verify notices a local skill the payload would not carry"
-# A skill installed after the last pack exists only on this machine: a move would
-# silently lose it. WARN, not FAIL - the payload is a snapshot by design.
+Section "verify tells recoverable from irrecoverable (policy-aware)"
+# The payload carries only the skills with no public source, so "local but not in the
+# payload" is the design. The authority on what can be reinstalled is the machine-level
+# table in <projects>/workstation/skills.md - read, not copied. Three cases, because the
+# degradation path matters as much as the decision.
+$docHeading = -join [char[]](0x88C5, 0x56DE, 0x6765)     # the real doc's heading word, built from code points: this file stays ASCII
+$docDir = Join-Path $Fixture "workstation"
+New-Item -ItemType Directory -Force -Path $docDir | Out-Null
+$docPath = Join-Path $docDir "skills.md"
 $lateSkill = Join-Path $home4 "skills/added-after-pack"
 New-Item -ItemType Directory -Force -Path $lateSkill | Out-Null
 Set-Content -Path (Join-Path $lateSkill "SKILL.md") -Value "---`nname: added-after-pack`n---"
+
+# (a) the table names it -> reinstallable, no warning
+# Backticks are built from a code point: inside a PowerShell double-quoted string a
+# backtick starts an escape sequence, and "`a" is BEL - the row arrived corrupted.
+$bt = [char]0x60
+Set-Content -Path $docPath -Encoding UTF8 -Value @(
+    "# skills", "", ("## " + $docHeading), "",
+    "| group | count | now | source | command |",
+    "|-------|-------|-----|--------|---------|",
+    ("| " + $bt + "added-*" + $bt + " | 1 | here | github.com/example/added | npx -y skills add example/added -y -g |"))
 $out12 = Invoke-RealScript $Verify @("-RepoRoot", $Repo, "-ClaudeHome", $home4, "-DataHome", (Join-Path $Fixture "profileData"))
 $flat12 = $out12 -replace "\s+", " "
 Assert "reports the payload skill inventory" ($flat12 -match "payload skill inventory")
-Assert "warns that a move would lose it" ($flat12 -match "WARN local skills captured by payload")
-Assert "names the skill" ($flat12 -match "added-after-pack")
+Assert "counts it as reinstallable" ($flat12 -match "local skills not in the payload\s+\d+ - \d+ reinstallable from public sources")
+Assert "does not warn about a recoverable skill" ($flat12 -match "PASS irrecoverable skills not in the payload")
+
+# (b) the table does not name it -> that is the warning worth having
+Set-Content -Path $docPath -Encoding UTF8 -Value @(
+    "# skills", "", ("## " + $docHeading), "",
+    "| group | count | now | source | command |",
+    "|-------|-------|-----|--------|---------|",
+    ("| " + $bt + "docx" + $bt + " | 1 | here | github.com/anthropics/skills | npx -y skills add anthropics/skills -y -g |"))
+$out13 = Invoke-RealScript $Verify @("-RepoRoot", $Repo, "-ClaudeHome", $home4, "-DataHome", (Join-Path $Fixture "profileData"))
+$flat13 = $out13 -replace "\s+", " "
+Assert "warns when nothing can restore it" ($flat13 -match "WARN irrecoverable skills not in the payload")
+Assert "names the skill" ($flat13 -match "added-after-pack")
+Assert "says what to do" ($flat13 -match "pack them")
+# (the fixture "repo" has no engine.py, so this run's exit code is 1 regardless - what
+# matters is that the at-risk line is a WARN, which the assertion above establishes)
+
+# (c) no table at all -> say so, do not guess
+Remove-Item -Path $docPath -Force
+$out14 = Invoke-RealScript $Verify @("-RepoRoot", $Repo, "-ClaudeHome", $home4, "-DataHome", (Join-Path $Fixture "profileData"))
+$flat14 = $out14 -replace "\s+", " "
+Assert "degrades loudly when the table is missing" ($flat14 -match "cannot verify recoverability")
+Assert "names the authority it could not read" ($flat14 -match "skills.md")
+
 Remove-Item -Path $lateSkill -Recurse -Force
+Remove-Item -Path $docDir -Recurse -Force
 
 Section "verify reports uncalibrated work and reclaimable space"
 # The hygiene probe reads this MACHINE's stores (not the fixture's), so the wording

@@ -76,6 +76,31 @@ pack 扫描前先证网、verify 新增 `no credentials in payload`；
 （`D:\Projects\Quant\.claude\skills\*`），载荷原本把 robocopy 跟随链接拷进去的**副本**带上，
 新机器会还原成真目录 → 之后 Quant 再也挂不上链接、技能静默脱离源仓库。
 
+**归属划分（2026-10-03，commits `d76f0f7`(workstation) / `a8c0f8a`）**：本机**已有**机器级仓库
+`D:\Projects\workstation`（`BenHPM/workstation`：`inventory.json` 机器级清单 + setup/verify/carry-check +
+`carry.md`/`gotchas.md`/`projects.md`，三层模型＝项目级/机器级/不可自动化）。按它自己的判据
+（"已有或极可能有第二个消费者" → 基础设施），**技能清单与策略搬去了它那里**（`skills.md` +
+`skill-inventory.py`），forge-council 只留**承载方**角色（pack 带、restore 按 `$essentialSkills` 装、
+verify 报四行）。载荷 `MANIFEST.txt` 现在自述 `Owner:` / `Infra docs:` 两行——新机据此判断手里的东西是什么。
+另：workstation 的 `carry.md` 早就写明"skills/agents 是 junction、别拷、robocopy 会实体化并脱钩"，
+比 forge-council 的打包脚本早对了一天（已修）。**未做**：让 workstation 的 `inventory.json` 真正"执行"
+技能策略（目前是文档级约定，不是安装器强制）。
+
+**做进机器级机制（2026-10-03，commits `8a6f0e7` / `c988c4c`）**：用户原则——"发现属于基础设施的就
+**及时**放进去，不然后续用到再整理更费时间和精力"。于是技能策略不再是文档约定：
+- `workstation/inventory.json` 新增 `claude-skill-essential`（required，探
+  `~/.claude/skills/vision/SKILL.md`，install.hint 指向承载方的 restore）→ `setup.ps1 -Check`
+  直接报 `[OK] claude-skill-essential`，`verify.ps1` 随之内建；新机缺它会在机器级验收就不过。
+- `carry.md` 补引擎本机配置行；`gotchas.md` C4 补上当年缺的那半（调用方补头、四种调用判别、
+  别把 4xx 说成代理不可达）。
+- **顺手修掉一个真缺陷**：workstation 自己的模型探针原本就 FAIL 在同一个坑上（探针不带
+  `x-opencode-session`）＝机器级验收在本机根本过不去。改为把探针契约声明在
+  `inventory.json` 的 `cc-switch.probe`（裸 tier 名 + 所需请求头），探针读它；现在
+  `[OK] model call HTTP 200 model=sonnet -> deepseek-v4.1-flash`，机器层 0 FAIL（剩 2 条 FAIL 是
+  cc-connect 的 Phase A 守卫＝设计如此）。
+- 机制：并行会话当时在改 `gotchas.md`（他们随后自己提交了 390a63d/3918397），我用
+  `git update-index --cacheinfo` 只把我的那处对齐到 HEAD 提交，没把他们未完成的东西卷进来。
+
 **待办（只剩这些，且都需要人判断）**：
 - 52 个按需技能里哪些**实际在用**（用得上就加进 `$essentialSkills`）；`vision` 与 HOS 的视觉能力
   可能重复，待 HOS 落地裁决；`lark-*`(4.6 MB)+`doc`(3.3 MB) 占 90%，若确认没被本地改过且有公开来源
