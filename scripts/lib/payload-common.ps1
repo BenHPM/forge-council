@@ -28,6 +28,20 @@ $councilSkills = @(
     "KnowledgeCouncil", "ProductCouncil", "ResearchCouncil"
 )
 
+# Skills this deployment DEPENDS on, as opposed to skills it happens to have.
+#
+# The criterion is exact and checkable: the skill is referenced by an instruction file
+# (~/.claude/CLAUDE.md names one, vision, for every image the model cannot see). Those
+# are installed by default; everything else the payload carries stays uninstalled until
+# it is asked for, because the machine's rule is "install what is useful, not what is
+# plentiful" (2026-10-03). To promote a skill: an instruction file has to name it
+# first, then it gets added here.
+$essentialSkills = @("vision")
+
+function Test-EssentialSkill([string]$Name) {
+    return ($essentialSkills -contains $Name)
+}
+
 # Claude Code installs a skill under its declared name, but it can ALSO install a
 # hashed duplicate (e.g. "Cu4Oo2k3") whose SKILL.md frontmatter still says
 # "name: DeveloperCouncil". Those must be recognised too, which is why the test

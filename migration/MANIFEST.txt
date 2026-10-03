@@ -1,9 +1,10 @@
 ﻿ForgeCouncil migration payload
-Packed:  2026-10-03 11:31:32
+Packed:  2026-10-03 11:56:34
 Host:    MATEBOOK-X-PRO
 Source:  C:\Users\BenH
 
 Memory scope:  this-project
+Skills:        essential=vision (installed by default); the rest are install-on-demand
 Not carried:   reports/*.md (derived - regenerate with 'forge-council report --id <id>')
                skills that are links into another repo (re-link them there instead)
   linked skill: caihui-mcp -> D:\Projects\Quant\.claude\skills\caihui-mcp

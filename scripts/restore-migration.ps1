@@ -32,6 +32,12 @@ Dry run
   write primitives for the run instead of trusting each call site to check a flag,
   so a restore plan can be reviewed before it touches a machine.
 
+Skills
+  Only the ESSENTIAL skills are installed by default - the ones an instruction file
+  depends on (~/.claude/CLAUDE.md names vision). The payload carries the rest (~50
+  third-party skills) and they stay uninstalled until asked for: -Skill name1,name2,
+  or -AllSkills. "Install what is useful, not what is plentiful."
+
 Merge policy - never silently destroys local work
   - ~/.forge-council sessions: merged BY ID. The default is a union - every session
     the payload has and this store lacks is added, nothing local is removed, and
@@ -69,7 +75,13 @@ param(
     # Treat the payload as authoritative for sessions: delete local ones it does not
     # carry, together with their transcripts and their experiences (data-hygiene R5).
     # Off by default because it deletes; the default is a union.
-    [switch]$Prune
+    [switch]$Prune,
+    # Install every skill the payload carries. Default: only the essential ones (the
+    # skills an instruction file depends on). The rest stay in the payload and are
+    # installable on demand, because this machine's rule is "install what is useful".
+    [switch]$AllSkills,
+    # Install specific skills by name, comma-separated: -Skill lark-doc,docx
+    [string]$Skill
 )
 
 $ErrorActionPreference = "Stop"
@@ -464,15 +476,21 @@ if (-not (Test-Path $PayloadClaude)) {
     # 3b. skills - never clobber a local real directory
     $ps = Join-Path $PayloadClaude "skills"
     if (Test-Path $ps) {
-        $copied = 0; $skipped = 0
+        $wanted = @()
+        if ($Skill) { $wanted = @($Skill -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+        $copied = 0; $kept = 0; $deferred = @()
         Get-ChildItem -Path $ps -Directory | Sort-Object Name | ForEach-Object {
             if ($councilSkills -contains $_.Name -or (Test-CouncilSkill $_.FullName)) {
                 Warn ("  skills\{0} is a copy of a repo-owned council skill - skipped (the repo supplies it)" -f $_.Name)
                 return
             }
+            if (-not $AllSkills -and -not (Test-EssentialSkill $_.Name) -and ($wanted -notcontains $_.Name)) {
+                $deferred += $_.Name
+                return
+            }
             $dest = Join-Path (Join-Path $ClaudeHome "skills") $_.Name
             if (Test-Path $dest) {
-                $skipped++
+                $kept++
                 Report ("  kept     skills\{0} (local copy exists)" -f $_.Name)
             } else {
                 robocopy $_.FullName $dest /E /COPY:DAT /R:1 /W:1 /NFL /NDL /NP | Out-Null
@@ -480,7 +498,12 @@ if (-not (Test-Path $PayloadClaude)) {
                 $copied++
             }
         }
-        Report ("  skills: {0} copied, {1} kept local" -f $copied, $skipped)
+        Report ("  skills: {0} installed, {1} kept local, {2} left in the payload" -f
+                $copied, $kept, $deferred.Count)
+        if ($deferred.Count -gt 0) {
+            Report "  skills: install on demand - -AllSkills for all of them, or -Skill name1,name2"
+            Report ("          e.g. " + (($deferred | Select-Object -First 8) -join ", "))
+        }
     }
 
     # 3c. persistent memory

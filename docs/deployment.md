@@ -240,7 +240,7 @@ hooks：`PermissionRequest` 与 `Stop`（调用 `~/.claude/play-sound.ps1` 播�
 | `~/.claude/play-sound.ps1` + `Little_Crystal.mp3` / `Naughty.mp3` | hooks 提示音 | 需复制，否则 hook 报错 |
 | `~/.claude/skills/vision/` | 全局识图技能（无原生识图时使用） | 需复制 |
 | `~/.claude/projects/*/memory/` | 各项目的持久记忆（`MEMORY.md` + 事实文件） | 走载荷时**默认只带本项目**，见第 5 节 |
-| `~/.claude/skills/{lark-*,docx,pdf,pptx,...}` | 其余本地技能（非本仓库） | 各自来源，另行迁移 |
+| `~/.claude/skills/{lark-*,docx,pdf,pptx,...}` | 其余本地技能（非本仓库） | 载荷带着（不丢），但**默认不安装**——按需装：`restore-migration.ps1 -Skill lark-doc,docx` 或 `-AllSkills`；登记见 [skills-inventory.md](skills-inventory.md) |
 | `~/.claude/keybindings.json`、`config.json` | 界面偏好 | 可选 |
 
 > `pack-migration.ps1` 的载荷只带 `CLAUDE.md`、`play-sound.ps1`、`settings.json` 与
@@ -308,7 +308,7 @@ pack 侧现在整棵重建，挡住了"重新打包又把旧的带回来"，但"
 | `forge-council/`（会话层 + `growth/`） | 全部项目 | 评审历史本身，跨项目都要带走；库副本 VACUUM、不带 `reports/` |
 | `config.yaml`（仓库根） | 本机一份 | gitignored，载荷是它唯一的自动通道；provider 要额外请求头时靠它 |
 | `claude-home/projects/*/memory/` | **只带本项目**（`-AllProjectMemory` 放宽），且以**项目名**为键 | 各项目的持久记忆互相独立 |
-| `claude-home/skills/*` | 不带任何 council 技能，也不带**挂到别的仓库的技能**（junction） | 前者由本仓库经 `link-skills.ps1` 提供；后者由各自项目仓库重新挂链接（带副本会在新机器上变成真目录，从而永远挂不上） |
+| `claude-home/skills/*` | 不带任何 council 技能，也不带**挂到别的仓库的技能**（junction）；**默认只安装"必需技能"**，其余按需 | council 由本仓库经 `link-skills.ps1` 提供；junction 由各自项目仓库重挂（带副本会变成真目录，永远挂不上）；"必需"= 被指令文件引用的技能（目前只有 `vision`），判据与清单见 [skills-inventory.md](skills-inventory.md) |
 
 为什么默认收窄：**载荷是快照**。`restore-migration.ps1` 会把载荷里有的东西落回
 `~/.claude`，所以「上次打包之后删掉的记忆」会在下一次还原时复活，还落在一台从来没有过
@@ -386,6 +386,21 @@ payload - kept as-is`），因为"打包机没有这个项目"不等于"这个�
 |------|--------|-----------|
 | `reports/*.md`（1.24 MB / 16 个） | 同一场会话的**渲染稿**，与 `sessions/*.md` 内容重复 | `forge-council report --id <session-id>`（写回 `<数据目录>/reports/`） |
 | SQLite 自由页 | `auto_vacuum=0` 时删除的行不会归还给文件——**已删会话的内容会物理留在库里并随载荷走**（实测曾占 2.0 MB / 7.2 MB） | pack 对载荷里的库副本执行 `VACUUM`（WAL 也会被 checkpoint 进主文件） |
+
+#### 技能：默认只装必需的，其余登记在案按需装
+
+2026-10-03 起，新机器的取向是"**有用才安装**"，不再"多而大"：
+
+- **必需技能**（判据：被指令文件引用；目前只有 `vision`，即 `~/.claude/CLAUDE.md` 的识图路径）
+  默认安装；
+- **其余第三方技能**（当前 52 个、8.9 MB 的主体）随载荷带（不丢），但**新机器不默认装**：
+  `restore-migration.ps1 -Skill name1,name2`，或 `-AllSkills` 全装；
+- 完整登记表（含每个技能的体积、最后变更时间、是否 junction、来源字段）在
+  **[skills-inventory.md](skills-inventory.md)**，可用 `python scripts/skill-inventory.py` 重新生成。
+
+`verify-deployment.ps1` 会报四行：`payload skill inventory`（必需/按需各几个）、
+`essential skills installed`（必需的都在吗）、`install-on-demand skills`（哪些还没装）、
+`skills mounted from a repo`（哪些是挂来的、该靠重挂链接恢复）。
 
 #### 技能来源登记（一条零成本纪律）
 
@@ -472,8 +487,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify-deployment.ps
 
 它检查：仓库与分支、Python ≥ 3.10、editable 安装、8 个 Junction 指向本仓库、
 `settings.json` 关键键、`~/.forge-council` 与成长文件、**每个项目的会话数与载荷基线是否吻合**、
-**载荷范围**（第 5 节，含**技能清单与漂移**：载荷带了哪些技能、哪些技能是挂到别仓库的链接
-（靠重新挂链接恢复）、本机是否有载荷没带的技能——后者意味着搬机器会静默丢掉它）、**数据卫生**（R3 空壳 WARN / R5 孤儿 FAIL / L2 待校准队列 WARN /
+**载荷范围**（第 5 节，含**技能四行**：载荷带了哪些技能、必需技能是否都在、哪些是按需未装、
+哪些是挂到别仓库的链接；以及本机是否有载荷没带的技能——后者意味着搬机器会静默丢掉它）、**数据卫生**（R3 空壳 WARN / R5 孤儿 FAIL / L2 待校准队列 WARN /
 可回收空间 WARN，见 data-hygiene.md）、
 cc-switch 代理端口、git hooks。加 `-WithTests` 才跑 pytest。
 

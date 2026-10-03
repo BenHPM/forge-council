@@ -139,6 +139,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\restore-migration.ps
   让载荷成为权威（删掉本机有、载荷没有的会话与其经验，R5）；`-Force` 用载荷整棵树替换
   （先备份成 `.bak-<时间戳>`）。载荷里没有对应项目的本机项目一律保留并报告
 - `reports/*.md` 不进载荷（派生品）：`forge-council report --id <session-id>` 随时重渲染
+- 载荷里的 `config.yaml` 会被放到仓库根（本地已有则不动，载荷版本落成 `config.yaml.incoming`）；
+  它是 provider 要额外请求头时的落点，见 B6
+- 技能**只装必需的**：判据是"被指令文件引用"，目前只有 `vision`（`~/.claude/CLAUDE.md` 的识图路径）。
+  其余几十个第三方技能随载荷带着（不丢）但**不默认装**——需要时 `-Skill lark-doc,docx`，
+  或 `-AllSkills` 全装。登记表见 docs/skills-inventory.md。别默认全装：这台机器的取向是"有用才安装"
 - 本地文件与载荷不同 → 载荷版本落成 `<名字>.incoming`，本地文件保留
 - `skills/<名字>` 本地已有真实目录 → 跳过并报告
 

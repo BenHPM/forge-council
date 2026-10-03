@@ -158,12 +158,13 @@ $sidecarDetail = if ($sidecars.Count -eq 0) { "none" } else {
     "delete them before committing: " + (($sidecars | Select-Object -First 3 | ForEach-Object { $_.Name }) -join ", ") }
 Check "no SQLite sidecars in payload" ($sidecars.Count -eq 0) $sidecarDetail
 
-# The skills in the payload are 56% of it, and nothing else can restore them: they
-# are third-party skills that are not in this repo (the seven council skills are, and
-# are excluded on purpose) and cc-switch's own skills table is empty, so they were not
-# installed from a marketplace either. Two consequences worth reporting: what the
-# payload actually carries, and - louder - any local skill the payload does not have,
-# because a machine move would silently lose it.
+# The payload's third-party skills are most of its bytes and nothing else can restore
+# them (they are not in this repo; cc-switch's own skills table is empty, so they were
+# not marketplace installs either). Reported: what the payload carries, split into the
+# essentials (installed by default, because an instruction file names them) and the
+# install-on-demand rest; whether every essential is actually present; what is
+# available but not installed; and any LOCAL skill the payload does not have at all,
+# because a machine move would silently lose that one.
 $localSkillRoot = Join-Path $ClaudeHome "skills"
 $payloadSkillRoot = Join-Path $payloadClaude "skills"
 if ((Test-Path $payloadSkillRoot) -or (Test-Path $localSkillRoot)) {
@@ -176,7 +177,10 @@ if ((Test-Path $payloadSkillRoot) -or (Test-Path $localSkillRoot)) {
         (Get-ChildItem $_.FullName -Recurse -File -Force -ErrorAction SilentlyContinue |
          Measure-Object -Property Length -Sum).Sum } | Measure-Object -Sum).Sum
     if (-not $payloadBytes) { $payloadBytes = 0 }
-    Check "payload skill inventory" $true ("{0} skill(s), {1:N1} MB" -f $payloadSkills.Count, ($payloadBytes / 1MB))
+    $essentialInPayload = @($payloadSkills | Where-Object { Test-EssentialSkill $_.Name })
+    Check "payload skill inventory" $true ("{0} skill(s), {1:N1} MB - {2} essential, {3} install-on-demand" -f
+        $payloadSkills.Count, ($payloadBytes / 1MB), $essentialInPayload.Count,
+        ($payloadSkills.Count - $essentialInPayload.Count))
 
     $payloadNames = @($payloadSkills | ForEach-Object { $_.Name })
     $localOnly = @()
@@ -200,6 +204,26 @@ if ((Test-Path $payloadSkillRoot) -or (Test-Path $localSkillRoot)) {
         "not in the payload ({0}): {1} - re-pack before moving machines, or copy them by hand" -f
             $localOnly.Count, (($localOnly | Select-Object -First 3 | ForEach-Object { $_.Name }) -join ", ") }
     Check "local skills captured by payload" ($localOnly.Count -eq 0) $driftDetail -WarnOnly
+
+    # Every essential skill is a dependency an instruction file names, so its absence
+    # breaks a documented path rather than merely thinning the toolbox.
+    $localNames = @()
+    if (Test-Path $localSkillRoot) {
+        $localNames = @(Get-ChildItem -Path $localSkillRoot -Directory | ForEach-Object { $_.Name })
+    }
+    $missingEssential = @($essentialSkills | Where-Object { $localNames -notcontains $_ })
+    $essentialDetail = if ($missingEssential.Count -eq 0) { ($essentialSkills -join ", ") } else {
+        "missing: {0} - install with scripts/restore-migration.ps1 -Skill {1} (an instruction file refers to it)" -f
+            ($missingEssential -join ", "), ($missingEssential -join ",") }
+    Check "essential skills installed" ($missingEssential.Count -eq 0) $essentialDetail -WarnOnly
+
+    # The rest are registered, not installed - by design. Reported so the count is
+    # never a surprise.
+    $notInstalled = @($payloadSkills | Where-Object { $localNames -notcontains $_.Name })
+    if ($notInstalled.Count -gt 0) {
+        Check "install-on-demand skills" $true ("{0} available in the payload, not installed: {1} ..." -f
+            $notInstalled.Count, (($notInstalled | Select-Object -First 5 | ForEach-Object { $_.Name }) -join ", "))
+    }
 }
 
 # config.yaml is gitignored, so the payload is its only channel. A machine that

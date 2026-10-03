@@ -353,6 +353,7 @@ $lines.Add("Source:  " + $env:USERPROFILE)
 $lines.Add("")
 
 $lines.Add("Memory scope:  " + $memoryScope)
+$lines.Add("Skills:        essential=" + ($essentialSkills -join ",") + " (installed by default); the rest are install-on-demand")
 $lines.Add("Not carried:   reports/*.md (derived - regenerate with 'forge-council report --id <id>')")
 $lines.Add("               skills that are links into another repo (re-link them there instead)")
 foreach ($linked in $script:LinkedSkills) { $lines.Add("  linked skill: " + $linked) }

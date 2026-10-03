@@ -166,7 +166,7 @@ function New-Fixture {
     $h = Join-Path $Payload "claude-home"
     foreach ($p in @("$h\projects\$Key\memory\nested", "$h\projects\D--ProgramData-Projects-Quant\memory",
                      "$h\projects\C--Users-BenH--cc-connect\memory", "$h\skills\Cu4Oo2k3",
-                     "$h\skills\council", "$h\skills\pdf")) {
+                     "$h\skills\council", "$h\skills\pdf", "$h\skills/vision")) {
         New-Item -ItemType Directory -Force -Path $p | Out-Null
     }
     Set-Content -Path "$h\projects\$Key\memory\MEMORY.md" -Value "# local memory"
@@ -176,6 +176,7 @@ function New-Fixture {
     Set-Content -Path "$h\skills\Cu4Oo2k3\SKILL.md" -Value "---`nname: DeveloperCouncil`n---"
     Set-Content -Path "$h\skills\council\SKILL.md" -Value "---`nname: council`n---"
     Set-Content -Path "$h\skills\pdf\SKILL.md" -Value "---`nname: pdf`n---"
+    Set-Content -Path "$h\skills/vision\SKILL.md" -Value "---`nname: vision`n---"
     Set-Content -Path "$h\CLAUDE.md" -Value "fake-claude-md"
 
     New-FixtureGrowthDb -Path (Join-Path $PayloadData "growth\experiences.db")
@@ -237,7 +238,9 @@ Assert "own memory re-keyed to this machine's slug" (
     Test-Path (Join-Path $home1 "projects\$Slug\memory\MEMORY.md"))
 Assert "nested memory subdir carried" (Test-Path (Join-Path $home1 "projects\$Slug\memory\nested\deep.md"))
 Assert "foreign memory skipped" (-not (Test-Path (Join-Path $home1 "projects\D--ProgramData-Projects-Quant")))
-Assert "local non-council skill restored" (Test-Path (Join-Path $home1 "skills\pdf\SKILL.md"))
+Assert "the essential skill is installed by default" (Test-Path (Join-Path $home1 "skills/vision\SKILL.md"))
+Assert "an install-on-demand skill is NOT installed by default" (-not (Test-Path (Join-Path $home1 "skills\pdf")))
+Assert "and the payload says it is still available" ($out -match "left in the payload")
 Assert "hashed council skill copy NOT restored" (-not (Test-Path (Join-Path $home1 "skills\Cu4Oo2k3")))
 Assert "canonical council skill name NOT restored" (-not (Test-Path (Join-Path $home1 "skills\council")))
 Assert "says the data dir was merged, not overwritten" ($out -match "merging by session id \(nothing is removed\)")
@@ -248,6 +251,22 @@ $out2 = Invoke-RealScript $Restore @("-RepoRoot", $Repo, "-ClaudeHome", $home1, 
 Assert "second run adds nothing" ($out2 -match "merged: \+0 session\(s\)")
 Assert "second run places no transcripts" ($out2 -match "0 transcript\(s\) placed")
 Assert "still three sessions in alpha" ((Get-SessionIds -ProjectDir (Join-Path $data1 "projects\alpha")).Count -eq 3)
+
+Section "restore -AllSkills installs the optional ones"
+$homeAll = Join-Path $Fixture "homeAll"
+$outAll = Invoke-RealScript $Restore @("-RepoRoot", $Repo, "-ClaudeHome", $homeAll, "-DataHome", (Join-Path $Fixture "dataAll"),
+                                      "-SkipGrowthSync", "-AllSkills")
+Assert "the install-on-demand skill is installed" (Test-Path (Join-Path $homeAll "skills\pdf\SKILL.md"))
+Assert "the essential one as well" (Test-Path (Join-Path $homeAll "skills/vision\SKILL.md"))
+Assert "reports how many it installed" ($outAll -match "skills: 2 installed")
+Assert "council skill copies are still refused" (-not (Test-Path (Join-Path $homeAll "skills\Cu4Oo2k3")))
+
+Section "restore -Skill installs just the named one"
+$homeOne = Join-Path $Fixture "homeOne"
+$outOne = Invoke-RealScript $Restore @("-RepoRoot", $Repo, "-ClaudeHome", $homeOne, "-DataHome", (Join-Path $Fixture "dataOne"),
+                                      "-SkipGrowthSync", "-Skill", "pdf")
+Assert "the named skill is installed" (Test-Path (Join-Path $homeOne "skills\pdf\SKILL.md"))
+Assert "the essential one too (defaults still apply)" (Test-Path (Join-Path $homeOne "skills/vision\SKILL.md"))
 
 Section "restore -Prune lets the payload win (and takes experiences with it)"
 $out3 = Invoke-RealScript $Restore @("-RepoRoot", $Repo, "-ClaudeHome", $home1, "-DataHome", $data1,
