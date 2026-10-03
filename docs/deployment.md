@@ -387,6 +387,16 @@ payload - kept as-is`），因为"打包机没有这个项目"不等于"这个�
 | `reports/*.md`（1.24 MB / 16 个） | 同一场会话的**渲染稿**，与 `sessions/*.md` 内容重复 | `forge-council report --id <session-id>`（写回 `<数据目录>/reports/`） |
 | SQLite 自由页 | `auto_vacuum=0` 时删除的行不会归还给文件——**已删会话的内容会物理留在库里并随载荷走**（实测曾占 2.0 MB / 7.2 MB） | pack 对载荷里的库副本执行 `VACUUM`（WAL 也会被 checkpoint 进主文件） |
 
+#### 技能来源登记（一条零成本纪律）
+
+`~/.claude/skills/` 里 53 个第三方技能随载荷走，而**载荷里只有 `vision` 一个在自己的
+README 里写了来源**（`github.com/asuojun/claude-vision-skill`）。于是"这个技能能不能重装"
+只能靠人回忆——2026-10-03 做这份清点时，57 个技能里 56 个都无处可查。
+
+所以：**新增一个 `~/.claude/skills/<name>/` 时，在 SKILL.md frontmatter 里补一行
+`source: <repo | url | 手工编写>`**。不写也照样能用，但下一次"要不要继续随载荷带 8.9 MB"
+就只能凭印象决定；写了就能分组判断（哪些可重装、哪些只能带）。
+
 #### 什么时候重打载荷（别每次评审都打）
 
 载荷是**交接用的快照**，不是持续同步的管道——它自己的合并语义（按 id 并集）也支持这一点：
