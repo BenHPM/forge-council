@@ -2,7 +2,7 @@
 name: council
 version: 0.1.0
 description: " convene a multi-model technical council for architecture decisions, implementation discussions, and strategy debates. USE WHEN the user asks to discuss a technical topic with multiple experts, needs multiple perspectives on a design decision, wants to debate pros/cons of an approach with a panel, evaluate from different angles with specialists, run a multi-expert review, or explicitly mentions council/panel/experts/discussion/多专家/多人评审/交叉评审/不同角度/综合评估/评审一下/让大家看看/帮我看看/讨论一下/cron/幂等/补跑/漏跑/挂了怎么办/静默失败. Do NOT use for simple questions that can be answered by a single expert."
-argument-hint: "[topic to discuss] [-r roles] [-n rounds] [-t fast|strong]"
+argument-hint: "[topic to discuss] [-r roles] [-n rounds] [-t haiku|fable|sonnet|opus]"
 ---
 
 # Council
@@ -248,7 +248,7 @@ echo "### Context here" | forge-council discuss "review this" --context - --trig
 ### Examples
 
 ```bash
-# Default: 3 roles, 3 rounds, fast tier
+# Default: 3 roles, 3 rounds, smart tier allocation
 forge-council discuss "Should we split the monolith?"
 
 # Architecture decision with all perspectives
@@ -257,11 +257,11 @@ forge-council discuss "How to handle ASR failures?" -r SystemArchitect SecurityA
 # Quick opinion
 forge-council discuss "Use Redis or Memcached?" -r SoftwareDeveloper -n 1
 
-# Deep analysis, strong model
-forge-council discuss "Database migration strategy" -r SystemArchitect SoftwareDeveloper SecurityArchitect DevOpsEngineer TheOpponent -n 3 -t strong
+# Deep analysis, top-tier model
+forge-council discuss "Database migration strategy" -r SystemArchitect SoftwareDeveloper SecurityArchitect DevOpsEngineer TheOpponent -n 3 -t opus
 
-# Save report
-forge-council discuss "Caching strategy" -o output/discussions/cache-strategy.md
+# Export the report to a file (default location: <data-dir>/reports/)
+forge-council discuss "Caching strategy" -o cache-strategy-report.md
 
 # Auto-select experts based on topic
 forge-council discuss "我们的认证系统有安全问题" -r auto

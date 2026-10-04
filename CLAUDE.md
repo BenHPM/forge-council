@@ -9,7 +9,7 @@ ForgeCouncil 是一个多模型技术决策讨论平台。通过 4 个不同的 
 ## 核心命令
 
 ```bash
-forge-council discuss "话题" [-r 角色1,角色2,...] [-n 轮数] [-t fast|strong]
+forge-council discuss "话题" [-r 角色1,角色2,...] [-n 轮数] [-t haiku|fable|sonnet|opus]
 forge-council discuss "话题" --project . -r auto                     # 自动读取项目代码
 forge-council discuss "话题" -r auto                                  # 手动注入上下文
 forge-council discuss "话题" --no-meta-review                         # 跳过元评审自检

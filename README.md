@@ -310,7 +310,7 @@ providers:
 ```yaml
 agents:
     SoftwareDeveloper:
-        model: strong
+        model: opus
         tools: Read, Grep, Glob, Bash, Write, Edit
 ```
 

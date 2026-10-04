@@ -32,6 +32,22 @@
 - `.gitattributes`，强制使用 LF 换行符。
 - `.github/workflows/quality.yaml` CI 流水线，运行 `prek-action`。
 - `CHANGELOG.md`、`CONTRIBUTING.md`、`SECURITY.md`、`CODEOWNERS` — GitHub 社区健康文件。
+- **专家成长闭环三层落地（L1 经验 / L2 校准 / L3 进化）**：`memory.py`（L1，写入跨项目 `~/.forge-council/growth/experiences.db`）、`calibration.py`（L2，用 synthesis 校准每条经验）、`evolution.py`（L3，只追加：给角色视角加句、把提示框架插在 `{perspective}` 前）。CLI 暴露 `calibrate --session-id/--all` 与 `evolve --role/--all/--auto`。
+- **元评审框架（三层自检）**：`MetaReview` 模型 + `meta_reviews` 表 + 12 条 `REVIEW_DIMENSIONS` 维度注册表；讨论结束后由 sonnet 复审"覆盖/跳过/盲区"并落库，`dimensions` / `--history` / `--signals` 可查。
+- **执行可靠性维度 + HOS 盲区升级**：Quant 反馈新增 `execution_reliability` 维度与 `execution_gap` 信号；HOS 暴露的盲区升级为 `ai_completion_honesty` / `review_boundedness` / `verification_feasibility` 三维度 + `premature_completion` / `unvalidated_verification` 两信号。
+- **共享可靠性接缝 `_call_with_reliability`**：超时、重试、退避、限流、熔断对**所有**模型调用（成员/综合/元评审/摘要）统一生效，没有旁路；配套 `check_health()` 在讨论前用一次 haiku 探针快速失败，区分"代理不可达"与"代理答了但上游拒绝"。
+- **评审有界性**：架构性输出上限 + first-class `partial`（任一成员失败即 `completion=partial` 并写入 `partial_reasons`），skill 触发的讨论默认有界。
+- **项目身份加固**：`.project-marker` 记录 git remote origin，启动时做项目碰撞检测。
+- **维度活性统计 `dimensions --activity`**：标记长期未被命中 / 常被跳过的维度，供人工裁决去留。
+- **L2/L3 数据门槛 `--min-sessions`**：真实讨论数不足时拒绝校准/进化，避免在小样本上拟合噪声；`discuss --auto-*` 与 `evolve --auto` 走同一门槛。
+- **集中式数据隔离**：所有项目数据落到 `~/.forge-council/projects/<项目名>/`，项目名自动检测（`FORGE_COUNCIL_PROJECT` > git remote > CWD）。
+- **上下文隔离与收集**：`--project` 自动收集项目上下文（目录树 + 关键文件内容），支持 `--exclude` 与子模块排除。
+- **输出上限可配 + 截断上到会话层**：`output_max_tokens`（config.yaml / 环境变量）+ 任何一次打满上限都会聚合为 `partial_reasons`，让"这次讨论打了折"成为会话事实而不是某段文字尾部的标记。
+- **迁移载荷全套**：`scripts/pack-migration.ps1` / `restore-migration.ps1` / `verify-deployment.ps1` + 端到端测试台 `scripts/test-migration.ps1`；按 id 并集合并会话（`scripts/lib/merge_sessions.py`），`restore -DryRun` 把写原语换成记录器、物理上不可写。
+- **成长基线文本通道**：仓库 `growth/role_overrides.yaml` + `growth/experiences.jsonl`，`growth-export` / `growth-import` 均为并集——`git pull` 是**升级**而不是恢复出厂视角。
+- **新机部署手册** `docs/deployment.md`、数据守则 `docs/data-hygiene.md`、脚本 `scripts/backup-data.ps1` 与 `scripts/link-skills.ps1`。
+- **额外代理请求头** `proxy_headers`：兼容 OpenAI 形状的 provider（如 OpenCode Go 需要 `x-opencode-session` 头，否则 400）。
+- **`forge-council report --id <id>`**：从库里重渲染某场讨论的 markdown（载荷因此不再带 `reports/*.md` 这类派生品）。
 
 ### 变更
 
@@ -64,6 +80,17 @@
 - `Makefile` 精简为 `install` / `validate` / `clean` 三个目标，委托给 `forge` 和 `.githooks/pre-commit`。
 - `defaults.yaml` 的 providers 部分使用 forge-cli 期望的 `models.{fast,strong}: [<id>]` 架构（之前为扁平列表）。
 - Council skill 名单从 `defaults.yaml` 中移除 — 每个 `skills/*/SKILL.md` 是其名单的权威来源。
+- **技能策略（2026-10-03）**：判据 = 是否被指令文件引用；只有 `vision` 默认安装，其余按需 `-Skill` / `-AllSkills`。技能登记表与"可回收来源"表移到机器级仓库 `BenHPM/workstation`，本仓库只留**承载方**角色（pack 带、restore 按需装、verify 报四行）。
+- **载荷载体定在仓库里**（2026-10-02）：`.gitattributes` 给 `migration/**` 标 `linguist-vendored` 与 `-text`（保字节精确）；约定**交接时才重打载荷**，并集语义让陈旧载荷无害。
+- **载荷范围收窄**：默认只打包**本项目**的记忆与数据（越界的载荷会"复活"已删的记忆与技能副本）；记忆以项目名为键、还原时改写到本机 slug。
+- **模型调用约定** `docs/model-call-conventions.md`：不传 `thinking` 参数（部分 provider 会 400）、校准失败必须 `raise` 而不是假装 `unknown`。
+- **技能单一来源**：`skills/` 是唯一来源，不再往 `.agents/` 复制；Codex 经 `forge install` 读取。
+- **插件版本对齐**：`.claude-plugin/plugin.json` 同步到 `0.5.0`，并加测试断言四处版本号一致。
+- **文档对齐实际 CLI**：清掉仍指向旧 2-tier 与已删目录的示例——`CLAUDE.md`、`skills/council/SKILL.md`
+  的参数提示与示例里的 `-t fast|strong` 改为 `-t haiku|fable|sonnet|opus`（默认是 smart allocation，
+  不是 fast），保存报告示例不再写已废弃的 `output/discussions/` 路径，`README.md` 的 agent 覆盖示例
+  从 `model: strong` 改回 `model: opus`；`config.yaml.example` 移除死键 `report_dir`，改述真实的
+  `<data-dir>/reports/` 落点并补上现行 `output_max_tokens` 键。
 
 ### 移除
 
@@ -72,6 +99,15 @@
 - `VERIFY.md` — 验证步骤已嵌入 `INSTALL.md`，遵循 Mintlify 标准。
 - `install-teams-config`、`install-agents`、`install-skills`、`verify-skills`、`verify-agents`、`lint`、`check`、`init`、`test` 等 Makefile 目标 — `forge install` 和 `forge validate` 覆盖了相同的功能范围。
 - `agents.*.scope` 和 `defaults.yaml` 中的顶层 `teams:` 字段 — forge-cli 不使用它们。
+- **遗留手动脚本 `tests/test_e2e.py`**：无 pytest 测试收集（0 collected），写入已废弃的 `output/discussions/` 目录，功能被 `test_smoke_cli.py` 覆盖。
+- **弃用的 `get_model()` 公开 API**：2-tier（fast/strong）遗留包装器，生产代码零引用、仅测试使用；4-tier 解析与 legacy 名映射已由 `get_tier_models()` / `resolve_model_id()` 完整覆盖。`tests/test_core.py`、`tests/test_comprehensive.py` 中相关 5 个测试同步移除。
+- **`.githooks/jj-push`**：Jujutsu（jj）推送钩子，仓库为 git 工作流，无 jj 使用；`pre-commit`/`pre-push` 保留。
+- **死配置键 `report_dir`**：`get_defaults()` 返回的 `report_dir`（默认 `output/discussions`）没有任何消费方，CLI 已改用 `<data_dir>/reports/`。
+- **未使用的依赖 `aiofiles`**：代码中无引用，仅存在于 `requirements.txt`；`pyproject.toml` 为依赖权威来源。
+- **本地残留 `output/`**：1057 个 2026-07 旧测试产物（3.3MB），gitignored + 未跟踪，由已废弃的 `report_dir` 默认值遗留。
+- **空目录 `integrations/`、`templates/`**：未跟踪、无内容。
+- **`.gitignore` 重复项**：`config.yaml` 出现两次（后续又清掉一组 `build/`/`dist/` 重复）；遗留的 `discussions/`、`MagicMock/` 条目已清理。
+- **`.forgeignore`**：会让 ForgeCouncil 在**调用方项目里**种配置文件，改为只认 CLI 的 `--exclude` 与内置排除规则。
 
 ### 修复
 
@@ -84,17 +120,20 @@
 - **相对 `--data-dir` 弃用警告**：`resolve_data_dir()` 遇到相对路径的 `--data-dir`（如 `--data-dir .forge-council`）时，会在消费项目的 CWD 下创建独立文件夹（HOS-Ralph 实测产生 `D:\...\HOS-Ralph\.forge-council`），破坏集中式 `~/.forge-council/projects/<name>/` 布局。现在保留向后兼容但仍正常工作，同时打印弃用警告并引导改用 `FORGE_COUNCIL_PROJECT=<name>` 或绝对路径。CLI `main()` 配置 logging 使警告对用户可见。
 - **数据被误隔离到 `<name>-<hash>`（BalloonStamp）**：项目指纹原基于本地文件路径，同一项目更换目录/大小写/斜杠即产生不同指纹，被误判为"同名不同项目"而重定向到 `balloonstamp-ca7734f9/`，与 `balloonstamp/` 历史数据分裂。现在指纹改为基于 git remote origin URL（稳定：跨目录移动/克隆/worktree/Windows 大小写不变），无 remote 时回退规范化路径；`.project-marker` 新增 `origin=` 记录真值。碰撞判定以 origin 为准：origin 不同才是真碰撞；仅指纹不同（legacy 路径式 marker）时原地重打指纹而非重定向，防止 scheme 切换把存量项目全部碎片化。历史已分裂数据已手工合并（`517f74e70f4e` 迁入 `balloonstamp/`，孤儿目录删除）。
 - **元评审自检散文输出**：cc-switch 对 sonnet 强制 extended thinking，元评审偶尔返回散文而非 JSON，导致自检结果丢失。现在 prompt 增加显式 "Output Rules"（整个响应必须是一个 JSON 对象，禁止 prose/代码围栏）；首次非 JSON 时把模型自己的回复回灌 + 纠正提示重试一次（repair-retry），仍失败才走诊断 fallback 保留原始输出。
-
-### 移除
-
-- **遗留手动脚本 `tests/test_e2e.py`**：无 pytest 测试收集（0 collected），写入已废弃的 `output/discussions/` 目录，功能被 `test_smoke_cli.py` 覆盖。
-- **弃用的 `get_model()` 公开 API**：2-tier（fast/strong）遗留包装器，生产代码零引用、仅测试使用；4-tier 解析与 legacy 名映射已由 `get_tier_models()` / `resolve_model_id()` 完整覆盖。`tests/test_core.py`、`tests/test_comprehensive.py` 中相关 5 个测试同步移除。
-- **`.githooks/jj-push`**：Jujutsu（jj）推送钩子，仓库为 git 工作流，无 jj 使用；`pre-commit`/`pre-push` 保留。
-- **死配置键 `report_dir`**：`get_defaults()` 返回的 `report_dir`（默认 `output/discussions`）没有任何消费方，CLI 已改用 `<data_dir>/reports/`。
-- **未使用的依赖 `aiofiles`**：代码中无引用，仅存在于 `requirements.txt`；`pyproject.toml` 为依赖权威来源。
-- **本地残留 `output/`**：1057 个 2026-07 旧测试产物（3.3MB），gitignored + 未跟踪，由已废弃的 `report_dir` 默认值遗留。
-- **空目录 `integrations/`、`templates/`**：未跟踪、无内容。
-- **`.gitignore` 重复项**：`config.yaml` 出现两次；遗留的 `discussions/`、`MagicMock/` 条目已清理。
+- **进度显示让每次交互式讨论必崩**：Rich 14.3.3 不再调用 callable 渲染器，`Live` 刷新抛异常（`NUL` 上 `isatty=True` 可复现）。
+- **校准 400 毒化成长库**：provider 返回 400 时旧代码把经验标成 `calibrated('unknown')`（47 条被毒化且无法重试）；改为 `raise`，未校准的经验留到下一轮重试。
+- **持久化失败撒谎（F4）**：保存/落库失败不再报告"已持久化"；L1 记录失败显式降级为 `partial`，而不是装作完整成功。
+- **环境 L1 误标**：经验记录未带 store 项目名时发显式告警，并加端到端 store-tag 不变式测试。
+- **测试污染真实数据树**：pytest 不再写入真实的 `~/.forge-council`。
+- **载荷越界**：打包/还原默认只带本项目，避免把已删除的记忆与技能副本"复活"。
+- **载荷混入 SQLite 边车**：只读打开 WAL 库会重建 `-wal`/`-shm`；打包路径已排除并在 verify 里断言。
+- **pack 跟随 junction**：Quant 的 4 个技能是 junction，robocopy 会把副本实体化带进载荷，新机器还原后技能静默脱离源仓库——现在跳过并告警。
+- **pack 会把技能裁剪撤销**：pack 原本带"所有非 junction、非 council"的技能，在装着公开源技能的机器上重打一次就把"只带不可重装项"的裁剪撤销了；现在 pack 也读同一张可回收表。
+- **迁移测试台崩溃时泄漏夹具**：崩溃路径到不了底部清理且不吭声，`%TEMP%` 里积累 12 个隐形夹具；现在 `trap` 打印完整错误并报出保留的夹具路径，启动时清扫 >24h 的兄弟夹具。
+- **管道上下文编码**：`--context -` 用控制台编码读 stdin（中文 Windows = GBK），UTF-8 上下文进来就变乱码；改读 `sys.stdin.buffer` 并按 UTF-8 解码。
+- **`--context -` 与 `--project` 同用会静默丢上下文**：Step 0 在判断哨兵之前就把项目上下文拼到了字面量 `-` 上；现在先解哨兵再拼。
+- **空回包冒充发言**：上游返回既无 text 也无 thinking 的响应时，SDK 视为干净的 `end_turn`（无异常），旧代码把它存成占位符 `[empty response]` 当作成员位置（`was_partial=0`、无 error）；现在抛 `EmptyResponseError` 重试，持续为空则记为成员 error。
+- **输出上限默认值过低**：`member` 4096 / `summary` 256 对上下文较重的评审是**会咬人的默认值**（两场真实评审各截断 21 / 17 条响应），上调为 8192 / 2048。
 
 ## [0.4.0]
 

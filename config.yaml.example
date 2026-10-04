@@ -47,8 +47,17 @@ default_max_members: 8
 checkpoint_after_round_1: false
 
 # Output
+# When save_reports is true (default) and no -o path is given, reports are written
+# to <data-dir>/reports/ (see `forge-council report --id` to re-render one).
 save_reports: true
-report_dir: "output/discussions"
+
+# Per-call output ceilings, in tokens.  Any response that hits its ceiling is
+# aggregated into the session's `partial_reasons` rather than failing.
+# Defaults: member 8192 / summary 2048 / json 16384.
+# output_max_tokens:
+#   member: 8192
+#   summary: 2048
+#   json: 16384
 
 # Scanner (future)
 # scanner:
