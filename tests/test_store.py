@@ -72,3 +72,49 @@ class TestDiscussionStore:
         assert "## Synthesis" in content
         assert "Final verdict: approved" in content
         assert "TheOpponent" in content
+
+    def test_save_sweeps_stale_markdown_temp(self, tmp_path):
+        """A *.md.tmp from a killed save is swept on the next save, a fresh one is not."""
+        import os
+        import time
+
+        from forge_council.engine import CouncilEngine
+        from forge_council.models import AgentRole, DiscussionRound
+
+        store = DiscussionStore(db_path=tmp_path / "test.db")
+        sessions = tmp_path / "sessions"
+        sessions.mkdir(exist_ok=True)
+
+        stale = sessions / "2026-01-01_old_abcdef123456.md.tmp"
+        stale.write_text("")
+        old = time.time() - 2 * 3600
+        os.utime(stale, (old, old))
+        fresh = sessions / "2026-01-01_new_abcdef123457.md.tmp"
+        fresh.write_text("live")
+
+        engine = CouncilEngine()
+        session = engine.build_session("sweep", [AgentRole.ARCHITECT])
+        session.rounds.append(DiscussionRound(round_number=1, responses={"m": "r"}))
+        store.save(session)
+
+        assert not stale.exists()
+        assert fresh.exists()
+
+    def test_save_cleans_temp_on_keyboard_interrupt(self, tmp_path, monkeypatch):
+        """Ctrl+C during the commit must not leave the markdown temp behind."""
+        from forge_council.engine import CouncilEngine
+        from forge_council.models import AgentRole, DiscussionRound
+
+        store = DiscussionStore(db_path=tmp_path / "test.db")
+        engine = CouncilEngine()
+        session = engine.build_session("interrupt", [AgentRole.ARCHITECT])
+        session.rounds.append(DiscussionRound(round_number=1, responses={"m": "r"}))
+
+        def interrupted(*args, **kwargs):
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr("forge_council.store.sqlite3.connect", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            store.save(session)
+
+        assert list((tmp_path / "sessions").glob("*.md.tmp")) == []

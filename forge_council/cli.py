@@ -387,6 +387,63 @@ def _collect_project_context(project_path: str, extra_excludes: set[str] | None 
     return "\n".join(sections)
 
 
+def _read_stdin_utf8() -> str:
+    """Read the piped context as UTF-8.
+
+    ``sys.stdin`` decodes with the console encoding — GBK on a Chinese Windows
+    box — so a caller that pipes UTF-8 (every caller here does) gets mojibake,
+    or a ``UnicodeDecodeError`` on bytes that are not valid GBK.  Read the raw
+    bytes instead.  If they are not UTF-8 either, fall back to the stream's own
+    encoding and say so, rather than mangling the topic in silence.
+    """
+    stream = getattr(sys.stdin, "buffer", None)
+    if stream is None:  # stdin replaced without a buffer (tests, exotic hosts)
+        return sys.stdin.read()
+    raw = stream.read()
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        fallback = sys.stdin.encoding or "utf-8"
+        print(
+            f"warning: --context - input is not valid UTF-8; decoding as {fallback}",
+            file=sys.stderr,
+        )
+        return raw.decode(fallback, errors="replace")
+
+
+def _build_context(
+    context_text: str | None,
+    project_path: str | None,
+    exclude_dirs: Sequence[str],
+) -> tuple[str | None, int]:
+    """Resolve the discussion context: the stdin sentinel first, then the
+    auto-collected project context.  Returns (context, chars collected).
+
+    The order is the point.  ``--context -`` means "read the context from
+    stdin", but the sentinel used to be checked *after* the collected project
+    context was appended onto it, so the literal "-" became "-<project context>",
+    the equality check missed, and the piped context was dropped with a stray
+    "-" left at the head of the topic (2026-10-04, a ``--context - --project .``
+    review).  Resolve it before anything concatenates onto it.
+    """
+    if context_text == "-":
+        context_text = _read_stdin_utf8()
+
+    collected = 0
+    if project_path:
+        extra_excludes: set[str] = set()
+        for ex_str in exclude_dirs:
+            for part in ex_str.split(","):
+                part = part.strip().strip("/")
+                if part:
+                    extra_excludes.add(part)
+        project_context = _collect_project_context(project_path, extra_excludes=extra_excludes)
+        collected = len(project_context)
+        if project_context:
+            context_text = f"{context_text}\n\n{project_context}" if context_text else project_context
+    return context_text, collected
+
+
 def _parse_roles(role_strings: tuple[str, ...]) -> list[AgentRole]:
     """Parse role strings, supporting comma-separated values."""
     roles = []
@@ -963,30 +1020,16 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
         print(f"FORGE_COUNCIL_DONE=persisted", file=sys.stderr, flush=True)
         return
 
-    # Step 0: Collect context from project files (auto mode)
-    if project_path:
-        if not quiet:
-            console.print(f"[dim]Collecting context from {project_path}...[/dim]")
-        # Parse --exclude into a set of directory names
-        extra_excludes: set[str] = set()
-        for ex_str in exclude_dirs:
-            for part in ex_str.split(","):
-                part = part.strip().strip("/")
-                if part:
-                    extra_excludes.add(part)
-        project_context = _collect_project_context(project_path, extra_excludes=extra_excludes)
-        if project_context:
-            if context_text:
-                context_text = context_text + "\n\n" + project_context
-            else:
-                context_text = project_context
-            if not quiet:
-                console.print(f"[dim]Context collected: {len(project_context)} chars from project files.[/dim]")
+    # Step 0: Resolve context — the stdin sentinel first, then any auto-collected
+    # project context (see _build_context for why the order matters).
+    if project_path and not quiet:
+        console.print(f"[dim]Collecting context from {project_path}...[/dim]")
+    context_text, collected_chars = _build_context(context_text, project_path, exclude_dirs)
+    if collected_chars and not quiet:
+        console.print(f"[dim]Context collected: {collected_chars} chars from project files.[/dim]")
 
     # Step 0b: Inject explicit context into topic if provided
     if context_text:
-        if context_text == '-':
-            context_text = sys.stdin.read()
         context_block = f"\n\n## 上下文（由调用方注入）\n{context_text}\n"
         topic = topic + context_block
 

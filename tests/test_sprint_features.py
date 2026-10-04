@@ -448,3 +448,57 @@ class TestContextCollection:
             # Context collection should exclude it
             result = _collect_project_context(str(root))
             assert "FinRL docs" not in result
+
+    def test_stdin_sentinel_survives_project_context(self, monkeypatch):
+        """--context - must still read stdin when --project also collects context.
+
+        Regression (2026-10-04): step 0 appended the collected project context
+        onto the literal "-" *before* the sentinel check ran, so the check
+        missed — the piped context was dropped and a stray "-" was left at the
+        head of the topic.
+        """
+        from forge_council import cli
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / "project"
+            root.mkdir()
+            (root / "main.py").write_text("# main file content")
+
+            monkeypatch.setattr(cli, "_read_stdin_utf8", lambda: "PIPED CONTEXT")
+            context, collected = cli._build_context("-", str(root), ())
+
+        assert context.startswith("PIPED CONTEXT")
+        assert "main file content" in context  # project context still appended
+        assert "\n-\n" not in f"\n{context}\n"  # no stray sentinel line
+        assert collected > 0
+
+    def test_build_context_without_project_keeps_context(self):
+        from forge_council.cli import _build_context
+
+        context, collected = _build_context("just this", None, ())
+        assert context == "just this"
+        assert collected == 0
+
+    def test_read_stdin_utf8_ignores_console_encoding(self, monkeypatch):
+        """The piped bytes are UTF-8 even when the console decodes as GBK."""
+        import io
+
+        from forge_council import cli
+
+        raw = "中文上下文".encode("utf-8")
+        fake = io.TextIOWrapper(io.BytesIO(raw), encoding="gbk")
+        monkeypatch.setattr(cli.sys, "stdin", fake)
+
+        assert cli._read_stdin_utf8() == "中文上下文"
+
+    def test_read_stdin_utf8_warns_when_not_utf8(self, monkeypatch, capsys):
+        """Bytes that are not UTF-8 fall back to the stream encoding, loudly."""
+        import io
+
+        from forge_council import cli
+
+        fake = io.TextIOWrapper(io.BytesIO(b"\xff\xfe\xfd"), encoding="gbk")
+        monkeypatch.setattr(cli.sys, "stdin", fake)
+
+        cli._read_stdin_utf8()
+        assert "not valid UTF-8" in capsys.readouterr().err

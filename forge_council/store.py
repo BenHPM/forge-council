@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -13,6 +14,10 @@ from forge_council.data_dir import resolve_db_path
 from forge_council.models import CouncilMember, DiscussionRound, DiscussionSession
 
 logger = logging.getLogger(__name__)
+
+# A *.md.tmp older than this belonged to a process killed before its own cleanup
+# could run - a live temp exists for milliseconds.
+_STALE_TMP_SECONDS = 3600
 
 __all__ = ["DiscussionStore"]
 
@@ -138,6 +143,7 @@ class DiscussionStore:
         """
         output_dir = self.db_path.parent / "sessions"
         output_dir.mkdir(parents=True, exist_ok=True)
+        self._sweep_stale_tmp(output_dir)
         date_str = session.created_at.strftime("%Y-%m-%d")
         safe_topic = self._safe_topic(session.topic)
         filename = f"{date_str}_{safe_topic}_{session.id}.md"
@@ -227,10 +233,30 @@ class DiscussionStore:
             temp_path.rename(final_path)
             return str(final_path)
 
-        except Exception:
-            # Clean up temp file on any failure
+        except BaseException:
+            # Clean up temp file on any failure — BaseException, not Exception:
+            # a Ctrl+C raises KeyboardInterrupt, which the narrower clause let
+            # through, leaving the temp behind.
             temp_path.unlink(missing_ok=True)
             raise
+
+    def _sweep_stale_tmp(self, output_dir: Path) -> None:
+        """Remove ``*.md.tmp`` left by a save that never reached its rename.
+
+        ``save`` unlinks its own temp on failure, but a hard kill (timeout,
+        TerminateProcess) runs no cleanup at all, and a crashed session id is
+        never reused — so the file would sit in ``sessions/`` forever (found
+        2026-10-04: a 0-byte ``.md.tmp`` in a live project).  An hour is far
+        longer than a live temp lives, so a concurrent save is never swept.
+        """
+        cutoff = time.time() - _STALE_TMP_SECONDS
+        for stale in output_dir.glob("*.md.tmp"):
+            try:
+                if stale.stat().st_mtime < cutoff:
+                    stale.unlink()
+                    logger.info("Removed stale markdown temp: %s", stale.name)
+            except OSError:
+                pass  # another process swept it first, or it is locked
 
     def _build_markdown_lines(self, session: DiscussionSession) -> list[str]:
         """Build markdown content lines for a discussion session."""
