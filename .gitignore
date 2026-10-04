@@ -26,8 +26,6 @@ __pycache__/
 venv/
 env/
 *.egg-info/
-dist/
-build/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
