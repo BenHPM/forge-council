@@ -191,19 +191,13 @@ function New-Fixture {
     if (Test-Path $Fixture) { Remove-Item $Fixture -Recurse -Force }
     $h = Join-Path $Payload "claude-home"
     foreach ($p in @("$h\projects\$Key\memory\nested", "$h\projects\D--ProgramData-Projects-Quant\memory",
-                     "$h\projects\C--Users-BenH--cc-connect\memory", "$h\skills\Cu4Oo2k3",
-                     "$h\skills\council", "$h\skills\pdf", "$h\skills/vision")) {
+                     "$h\projects\C--Users-BenH--cc-connect\memory")) {
         New-Item -ItemType Directory -Force -Path $p | Out-Null
     }
     Set-Content -Path "$h\projects\$Key\memory\MEMORY.md" -Value "# local memory"
     Set-Content -Path "$h\projects\$Key\memory\nested\deep.md" -Value "# deep fact"
     Set-Content -Path "$h\projects\D--ProgramData-Projects-Quant\memory\MEMORY.md" -Value "# foreign memory"
     Set-Content -Path "$h\projects\C--Users-BenH--cc-connect\memory\MEMORY.md" -Value "# foreign memory"
-    Set-Content -Path "$h\skills\Cu4Oo2k3\SKILL.md" -Value "---`nname: DeveloperCouncil`n---"
-    Set-Content -Path "$h\skills\council\SKILL.md" -Value "---`nname: council`n---"
-    Set-Content -Path "$h\skills\pdf\SKILL.md" -Value "---`nname: pdf`n---"
-    Set-Content -Path "$h\skills/vision\SKILL.md" -Value "---`nname: vision`n---"
-    Set-Content -Path "$h\CLAUDE.md" -Value "fake-claude-md"
 
     New-FixtureGrowthDb -Path (Join-Path $PayloadData "growth\experiences.db")
     Set-Content -Path (Join-Path $PayloadData "growth\role_overrides.yaml") -Value "fake-overrides"
@@ -264,14 +258,13 @@ Assert "own memory re-keyed to this machine's slug" (
     Test-Path (Join-Path $home1 "projects\$Slug\memory\MEMORY.md"))
 Assert "nested memory subdir carried" (Test-Path (Join-Path $home1 "projects\$Slug\memory\nested\deep.md"))
 Assert "foreign memory skipped" (-not (Test-Path (Join-Path $home1 "projects\D--ProgramData-Projects-Quant")))
-# Nothing is essential any more (2026-10-03): the one that was (vision) is held by the
-# workstation repo and mounted by its own bootstrap, so the payload only carries and
-# offers - restore installs nothing by default.
-Assert "no skill is installed by default" (-not (Test-Path (Join-Path $home1 "skills/vision\SKILL.md")))
-Assert "an install-on-demand skill is NOT installed by default" (-not (Test-Path (Join-Path $home1 "skills\pdf")))
-Assert "and the payload says it is still available" ($out -match "left in the payload")
-Assert "hashed council skill copy NOT restored" (-not (Test-Path (Join-Path $home1 "skills\Cu4Oo2k3")))
-Assert "canonical council skill name NOT restored" (-not (Test-Path (Join-Path $home1 "skills\council")))
+# The payload's only ~/.claude content is this project's memory: every other file
+# there is machine-level (2026-10-04) and comes from the workstation repo. So a
+# restore writes no skill, no settings.json and no CLAUDE.md - and says where they
+# do come from rather than leaving the user to guess.
+Assert "installs no skill" (-not (Test-Path (Join-Path $home1 "skills")))
+Assert "writes no CLAUDE.md" (-not (Test-Path (Join-Path $home1 "CLAUDE.md")))
+Assert "says the machine-level files come from the workstation repo" ($out -match "workstation repo deploys them")
 Assert "says the data dir was merged, not overwritten" ($out -match "merging by session id \(nothing is removed\)")
 Assert "verified both growth hashes" (($out -match "ok  growth\\experiences.db") -and ($out -match "ok  growth\\role_overrides.yaml"))
 
@@ -280,22 +273,6 @@ $out2 = Invoke-RealScript $Restore @("-RepoRoot", $Repo, "-ClaudeHome", $home1, 
 Assert "second run adds nothing" ($out2 -match "merged: \+0 session\(s\)")
 Assert "second run places no transcripts" ($out2 -match "0 transcript\(s\) placed")
 Assert "still three sessions in alpha" ((Get-SessionIds -ProjectDir (Join-Path $data1 "projects\alpha")).Count -eq 3)
-
-Section "restore -AllSkills installs the optional ones"
-$homeAll = Join-Path $Fixture "homeAll"
-$outAll = Invoke-RealScript $Restore @("-RepoRoot", $Repo, "-ClaudeHome", $homeAll, "-DataHome", (Join-Path $Fixture "dataAll"),
-                                      "-SkipGrowthSync", "-AllSkills")
-Assert "the install-on-demand skill is installed" (Test-Path (Join-Path $homeAll "skills\pdf\SKILL.md"))
-Assert "the other payload skill as well" (Test-Path (Join-Path $homeAll "skills/vision\SKILL.md"))
-Assert "reports how many it installed" ($outAll -match "skills: 2 installed")
-Assert "council skill copies are still refused" (-not (Test-Path (Join-Path $homeAll "skills\Cu4Oo2k3")))
-
-Section "restore -Skill installs just the named one"
-$homeOne = Join-Path $Fixture "homeOne"
-$outOne = Invoke-RealScript $Restore @("-RepoRoot", $Repo, "-ClaudeHome", $homeOne, "-DataHome", (Join-Path $Fixture "dataOne"),
-                                      "-SkipGrowthSync", "-Skill", "pdf")
-Assert "the named skill is installed" (Test-Path (Join-Path $homeOne "skills\pdf\SKILL.md"))
-Assert "and nothing else" (-not (Test-Path (Join-Path $homeOne "skills/vision\SKILL.md")))
 
 Section "restore -Prune lets the payload win (and takes experiences with it)"
 $out3 = Invoke-RealScript $Restore @("-RepoRoot", $Repo, "-ClaudeHome", $home1, "-DataHome", $data1,
@@ -353,17 +330,17 @@ Write-FixtureManifest "this-project"
 Section "pack, default scope"
 $home4 = Join-Path $Fixture "home4"
 foreach ($p in @("projects\$Slug\memory", "projects\D--ProgramData-Projects-Quant\memory",
-                 "projects\C--Users-BenH--cc-connect\memory", "skills\Cu4Oo2k3", "skills\pdf")) {
+                 "projects\C--Users-BenH--cc-connect\memory")) {
     New-Item -ItemType Directory -Force -Path (Join-Path $home4 $p) | Out-Null
 }
 Set-Content -Path (Join-Path $home4 "projects\$Slug\memory\MEMORY.md") -Value "# mine"
 Set-Content -Path (Join-Path $home4 "projects\D--ProgramData-Projects-Quant\memory\MEMORY.md") -Value "# quant"
 Set-Content -Path (Join-Path $home4 "projects\C--Users-BenH--cc-connect\memory\MEMORY.md") -Value "# cc"
-Set-Content -Path (Join-Path $home4 "skills\Cu4Oo2k3\SKILL.md") -Value "---`nname: DeveloperCouncil`n---"
-Set-Content -Path (Join-Path $home4 "skills\pdf\SKILL.md") -Value "---`nname: pdf`n---"
-New-Item -ItemType Directory -Force -Path (Join-Path $home4 "skills/vision") | Out-Null
-Set-Content -Path (Join-Path $home4 "skills/vision/SKILL.md") -Value "---`nname: vision`n---"
+# A CLAUDE.md and a skill sit in the home too. Neither is payload: both are
+# machine-level and are deployed by the workstation repo (2026-10-04).
 Set-Content -Path (Join-Path $home4 "CLAUDE.md") -Value "# global"
+New-Item -ItemType Directory -Force -Path (Join-Path $home4 "skills\pdf") | Out-Null
+Set-Content -Path (Join-Path $home4 "skills\pdf\SKILL.md") -Value "---`nname: pdf`n---"
 Set-Content -Path (Join-Path $Repo "config.yaml") -Value "proxy_headers:`n  x-fixture-session: `"{uuid}`"`n"
 
 $env:USERPROFILE = New-FakeUserProfile
@@ -373,14 +350,15 @@ $packedNames = @(Get-ChildItem (Join-Path $Payload "claude-home\projects") -Dire
 Assert "payload carries exactly one memory dir" ($packedNames.Count -eq 1) ($packedNames -join ",")
 Assert "keyed by project name, not by the local slug" ($packedNames[0] -eq $Key) ($packedNames -join ",")
 Assert "foreign memory not packed" (-not ($packedNames -contains "D--ProgramData-Projects-Quant"))
-Assert "council skill copy not packed" (-not (Test-Path (Join-Path $Payload "claude-home\skills\Cu4Oo2k3")))
-Assert "non-council skill packed" (Test-Path (Join-Path $Payload "claude-home\skills\pdf\SKILL.md"))
+Assert "carries no skills at all" (-not (Test-Path (Join-Path $Payload "claude-home\skills")))
+Assert "carries no CLAUDE.md" (-not (Test-Path (Join-Path $Payload "claude-home\CLAUDE.md")))
 Assert "config.yaml carried" (Test-Path (Join-Path $Payload "config.yaml"))
 Assert "credential patterns are proven before the scan" ($out4 -match "Credential patterns: \d+, each verified against a sample")
 Assert "reports are NOT carried (derived)" (-not (Test-Path (Join-Path $PayloadData "projects\alpha\reports")))
 $man = Get-Content (Join-Path $Payload "MANIFEST.txt") -Encoding UTF8
 Assert "manifest declares this-project scope" ([bool]($man -match "^Memory scope:\s+this-project"))
 Assert "manifest says reports are not carried" ([bool]($man -match "reports/\*\.md \(derived"))
+Assert "manifest names the workstation hand-off for the machine-level files" ([bool]($man -match "BenHPM/workstation setup\.ps1"))
 Assert "manifest records that databases were vacuumed" ([bool]($man -match "vacuumed"))
 
 $env:USERPROFILE = New-FakeUserProfile
@@ -388,27 +366,6 @@ $out4b = Invoke-RealScript $Pack @("-RepoRoot", ($Repo + "\"), "-ClaudeHome", $h
 $env:USERPROFILE = $savedProfile
 $namesB = @(Get-ChildItem (Join-Path $Payload "claude-home\projects") -Directory | ForEach-Object { $_.Name })
 Assert "trailing separator on -RepoRoot still packs this project" (($namesB.Count -eq 1) -and ($namesB[0] -eq $Key)) ($namesB -join ",")
-
-Section "pack leaves a junctioned skill alone"
-# A skill mounted from another repo must not be carried: robocopy follows the link
-# and copies the target, and the copy lands on a new machine as a real directory -
-# after which the repo link can never be made.
-$linkedTarget = Join-Path $Fixture "quant-skills/quant-only"
-New-Item -ItemType Directory -Force -Path $linkedTarget | Out-Null
-Set-Content -Path (Join-Path $linkedTarget "SKILL.md") -Value "---`nname: quant-only`n---"
-$linkedPath = Join-Path $home4 "skills/quant-only"
-if (Test-Path $linkedPath) { Remove-Item $linkedPath -Recurse -Force }
-New-Item -ItemType Junction -Path $linkedPath -Target $linkedTarget | Out-Null
-
-$env:USERPROFILE = New-FakeUserProfile
-$out4d = Invoke-RealScript $Pack @("-RepoRoot", $Repo, "-ClaudeHome", $home4)
-$env:USERPROFILE = $savedProfile
-$man4d = Get-Content (Join-Path $Payload "MANIFEST.txt") -Encoding UTF8
-Assert "does not carry the link's target" (-not (Test-Path (Join-Path $Payload "claude-home/skills/quant-only")))
-Assert "says why" ($out4d -match "quant-only is a link to another repo - not carried")
-Assert "records it in the manifest" ([bool]($man4d -match "linked skill: quant-only"))
-# -like, not -match: a backslash in a .NET regex is an escape (\p needs {X})
-Assert "the payload still lists what it did carry" ($out4d -like "*skills\pdf*")
 
 Section "pack when this project has no memory dir"
 $homeNoMem = Join-Path $Fixture "homeNoMem"
@@ -422,37 +379,6 @@ Assert "warns instead of throwing" ($out4c -match "No memory dir for this projec
 Assert "names the expected key" ($out4c -match "expected key '$Key'")
 Assert "pack still completes" ($out4c -match "Done\. Payload:")
 Assert "manifest records that nothing was packed" ([bool]($man4c -match "memory dir: \(none\)"))
-
-Section "pack leaves a reinstallable skill behind"
-# The carrier's other half: it must not carry what a public source can restore, or the
-# payload's own claim ("only skills with no public source") would be false. Which is
-# which comes from the machine-level table, read not copied; if that table is missing,
-# pack carries everything and says so (for a carrier, the safe direction is not dropping).
-$packDocDir = Join-Path $Fixture "workstation"
-New-Item -ItemType Directory -Force -Path $packDocDir | Out-Null
-$bt = [char]0x60
-$packHeading = -join [char[]](0x88C5, 0x56DE, 0x6765)
-Set-Content -Path (Join-Path $packDocDir "skills.md") -Encoding UTF8 -Value @(
-    "# skills", "", ("## " + $packHeading), "",
-    "| group | count | now | source | command |",
-    "|-------|-------|-----|--------|---------|",
-    ("| " + $bt + "pdf" + $bt + " | 1 | here | github.com/anthropics/skills | npx -y skills add anthropics/skills -y -g |"))
-$env:USERPROFILE = New-FakeUserProfile
-$outSkip = Invoke-RealScript $Pack @("-RepoRoot", $Repo, "-ClaudeHome", $home4)
-$env:USERPROFILE = $savedProfile
-$manSkip = Get-Content (Join-Path $Payload "MANIFEST.txt") -Encoding UTF8
-Assert "does not carry a reinstallable skill" (-not (Test-Path (Join-Path $Payload "claude-home/skills/pdf")))
-Assert "says why" ($outSkip -like "*skills\pdf is reinstallable from a public source - not carried*")
-Assert "carries the one with no source" (Test-Path (Join-Path $Payload "claude-home/skills/vision/SKILL.md"))
-Assert "records the count in the manifest" ([bool]($manSkip -match "Not carried:\s+1 skill\(s\) reinstallable"))
-
-# ...and when the table cannot be read, everything is carried, loudly.
-Remove-Item -Path $packDocDir -Recurse -Force
-$env:USERPROFILE = New-FakeUserProfile
-$outNoDoc = Invoke-RealScript $Pack @("-RepoRoot", $Repo, "-ClaudeHome", $home4)
-$env:USERPROFILE = $savedProfile
-Assert "warns that it cannot tell" ($outNoDoc -match "Cannot read the recoverability table")
-Assert "carries everything instead of guessing" (Test-Path (Join-Path $Payload "claude-home/skills/pdf/SKILL.md"))
 
 Section "pack refuses a payload containing a credential"
 $planted = "oc_" + "sk_" + ("a" * 40)
@@ -519,15 +445,16 @@ $out7 = Invoke-RealScript $Verify @("-RepoRoot", $Repo, "-ClaudeHome", $home4,
                                     "-DataHome", (Join-Path $Fixture "profileData"))
 Assert "memory scope passes" ($out7 -match "PASS\s+memory scope")
 Assert "recognised as this project" ($out7 -match "PASS\s+payload carries this project")
-Assert "no council skill copies" ($out7 -match "PASS\s+no council skill copies in payload")
+Assert "carries no skills" ($out7 -match "PASS\s+no skills in payload")
 Assert "no credentials reported" ($out7 -match "PASS\s+no credentials in payload")
 
 Section "verify catches a planted credential in the payload"
-Set-Content -Path (Join-Path $Payload "claude-home\skills\pdf\SKILL.md") -Value ("pasted: " + $planted)
+$plantedFile = Join-Path $Payload "claude-home\projects\$Key\memory\notes.md"
+Set-Content -Path $plantedFile -Value ("pasted: " + $planted)
 $out8 = Invoke-RealScript $Verify @("-RepoRoot", $Repo, "-ClaudeHome", $home4, "-DataHome", (Join-Path $Fixture "profileData"))
 Assert "fails the credential check" ($out8 -match "FAIL\s+no credentials in payload")
 Assert "names the shape it found" ($out8 -match "OpenCode token")
-Set-Content -Path (Join-Path $Payload "claude-home\skills\pdf\SKILL.md") -Value "---`nname: pdf`n---"
+Remove-Item -Path $plantedFile -Force
 
 Section "verify catches a missing config.yaml"
 Remove-Item (Join-Path $Repo "config.yaml") -Force
@@ -543,58 +470,6 @@ $out11 = Invoke-RealScript $Verify @("-RepoRoot", $Repo, "-ClaudeHome", $home4, 
 Assert "fails the sidecar check" ($out11 -match "FAIL\s+no SQLite sidecars in payload")
 Assert "names the file to delete" ($out11 -match "forge_council.db-wal")
 Remove-Item -Path $sidecarPath -Force
-
-Section "verify tells recoverable from irrecoverable (policy-aware)"
-# The payload carries only the skills with no public source, so "local but not in the
-# payload" is the design. The authority on what can be reinstalled is the machine-level
-# table in <projects>/workstation/skills.md - read, not copied. Three cases, because the
-# degradation path matters as much as the decision.
-$docHeading = -join [char[]](0x88C5, 0x56DE, 0x6765)     # the real doc's heading word, built from code points: this file stays ASCII
-$docDir = Join-Path $Fixture "workstation"
-New-Item -ItemType Directory -Force -Path $docDir | Out-Null
-$docPath = Join-Path $docDir "skills.md"
-$lateSkill = Join-Path $home4 "skills/added-after-pack"
-New-Item -ItemType Directory -Force -Path $lateSkill | Out-Null
-Set-Content -Path (Join-Path $lateSkill "SKILL.md") -Value "---`nname: added-after-pack`n---"
-
-# (a) the table names it -> reinstallable, no warning
-# Backticks are built from a code point: inside a PowerShell double-quoted string a
-# backtick starts an escape sequence, and "`a" is BEL - the row arrived corrupted.
-$bt = [char]0x60
-Set-Content -Path $docPath -Encoding UTF8 -Value @(
-    "# skills", "", ("## " + $docHeading), "",
-    "| group | count | now | source | command |",
-    "|-------|-------|-----|--------|---------|",
-    ("| " + $bt + "added-*" + $bt + " | 1 | here | github.com/example/added | npx -y skills add example/added -y -g |"))
-$out12 = Invoke-RealScript $Verify @("-RepoRoot", $Repo, "-ClaudeHome", $home4, "-DataHome", (Join-Path $Fixture "profileData"))
-$flat12 = $out12 -replace "\s+", " "
-Assert "reports the payload skill inventory" ($flat12 -match "payload skill inventory")
-Assert "counts it as reinstallable" ($flat12 -match "local skills not in the payload\s+\d+ - \d+ reinstallable from public sources")
-Assert "does not warn about a recoverable skill" ($flat12 -match "PASS irrecoverable skills not in the payload")
-
-# (b) the table does not name it -> that is the warning worth having
-Set-Content -Path $docPath -Encoding UTF8 -Value @(
-    "# skills", "", ("## " + $docHeading), "",
-    "| group | count | now | source | command |",
-    "|-------|-------|-----|--------|---------|",
-    ("| " + $bt + "docx" + $bt + " | 1 | here | github.com/anthropics/skills | npx -y skills add anthropics/skills -y -g |"))
-$out13 = Invoke-RealScript $Verify @("-RepoRoot", $Repo, "-ClaudeHome", $home4, "-DataHome", (Join-Path $Fixture "profileData"))
-$flat13 = $out13 -replace "\s+", " "
-Assert "warns when nothing can restore it" ($flat13 -match "WARN irrecoverable skills not in the payload")
-Assert "names the skill" ($flat13 -match "added-after-pack")
-Assert "says what to do" ($flat13 -match "pack them")
-# (the fixture "repo" has no engine.py, so this run's exit code is 1 regardless - what
-# matters is that the at-risk line is a WARN, which the assertion above establishes)
-
-# (c) no table at all -> say so, do not guess
-Remove-Item -Path $docPath -Force
-$out14 = Invoke-RealScript $Verify @("-RepoRoot", $Repo, "-ClaudeHome", $home4, "-DataHome", (Join-Path $Fixture "profileData"))
-$flat14 = $out14 -replace "\s+", " "
-Assert "degrades loudly when the table is missing" ($flat14 -match "cannot verify recoverability")
-Assert "names the authority it could not read" ($flat14 -match "skills.md")
-
-Remove-Item -Path $lateSkill -Recurse -Force
-Remove-Item -Path $docDir -Recurse -Force
 
 Section "verify reports uncalibrated work and reclaimable space"
 # The hygiene probe reads this MACHINE's stores (not the fixture's), so the wording

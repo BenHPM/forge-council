@@ -1,14 +1,20 @@
 <#
-Packs ~/.forge-council plus the non-repo parts of ~/.claude into <repo>\migration
-so they can travel to another machine through git.
+Packs ~/.forge-council plus this project's persistent memory (the only ~/.claude
+content that belongs to this project) into <repo>\migration so they can travel to
+another machine through git.
 Run on the machine that currently HOLDS the data.
+
+The rest of ~/.claude - CLAUDE.md, the sound hook, settings.json and every skill -
+is machine-level and belongs to the workstation repo, whose setup.ps1 deploys it
+(2026-10-04). It is not carried here: a payload copy is a fork that stops tracking
+its source, and it materialises on the next machine as a real directory.
 
 SCOPE: a payload is a *snapshot*, and a restore re-materialises whatever it holds,
 so every default here is deliberately narrow - it carries THIS project's persistent
-memory, and never a copy of the seven council skills (those arrive by git). Widen
-with -AllProjectMemory only when this machine is the single source of truth for
-every project's memory. The scope is written into MANIFEST.txt, and
-verify-deployment.ps1 asserts against it. See docs/deployment.md section 5.
+memory and nothing else out of ~/.claude. Widen with -AllProjectMemory only when
+this machine is the single source of truth for every project's memory. The scope is
+written into MANIFEST.txt, and verify-deployment.ps1 asserts against it. See
+docs/deployment.md section 5.
 
 Keep this file pure ASCII - Windows PowerShell 5.1 reads .ps1 as the system ANSI
 codepage, and non-ASCII breaks string literals at parse time.
@@ -162,78 +168,28 @@ if (Test-Path $projectsDir) {
 }
 Write-Host ("  {0} marker(s) changed" -f $markerCount)
 
-# ---- Claude home extras ------------------------------------------------------
+# ---- Claude home: this project's memory only ----------------------------------
+# The payload's ONLY ~/.claude content is this project's persistent memory. Every
+# machine-level file there - CLAUDE.md, the sound hook and its mp3s, settings.json,
+# and all of the skills - belongs to the workstation repo, whose setup.ps1 deploys
+# them (2026-10-04). Carrying a copy here is the fork this file warns about for the
+# council skills: the copy stops tracking its source and lands on the next machine
+# as a real directory, after which the link can never be made. MANIFEST.txt records
+# the hand-off, so the payload still says where the rest comes from.
+#
 # The memory scope is recorded in MANIFEST.txt so the payload states its own scope:
 # restore-migration.ps1 reports it, verify-deployment.ps1 asserts against it, and a
 # reader can tell a wide payload from a narrow one without running anything. That is
 # what makes "the payload only carries this project" a checkable claim.
 $memoryScope = if ($AllProjectMemory) { "all-projects" } else { "this-project" }
-# Skills that live in some repo and are mounted by link: recorded, never copied.
-$script:LinkedSkills = New-Object System.Collections.Generic.List[string]
-# Skills left behind because a public source can restore them (see Get-RecoverableSkills).
-$script:ReinstallableSkills = New-Object System.Collections.Generic.List[string]
 $memoryDirs = New-Object System.Collections.Generic.List[string]
 
 if (-not (Test-Path $ClaudeHome)) {
     Write-Warning "Not found (skipping): $ClaudeHome"
 } else {
-    Write-Host "Packing Claude home extras..."
+    Write-Host "Packing Claude home extras (this project's memory)..."
     $packed = Join-Path $Destination "claude-home"
     New-Item -ItemType Directory -Path $packed -Force | Out-Null
-
-    foreach ($f in @("CLAUDE.md", "play-sound.ps1", "settings.json")) {
-        $src = Join-Path $ClaudeHome $f
-        if (Test-Path $src) {
-            Copy-Item $src -Destination $packed -Force
-            Write-Host ("  ok  {0}" -f $f)
-        } else {
-            Write-Warning ("Not found (skipping): {0}" -f $src)
-        }
-    }
-
-    Get-ChildItem -Path $ClaudeHome -Filter "*.mp3" -File -ErrorAction SilentlyContinue | ForEach-Object {
-        Copy-Item $_.FullName -Destination $packed -Force
-        Write-Host ("  ok  {0}" -f $_.Name)
-    }
-
-    $skillsSrc = Join-Path $ClaudeHome "skills"
-    if (Test-Path $skillsSrc) {
-        # Carry only what cannot be reinstalled. Reading the machine-level table (rather
-        # than copying it) is what makes the payload's own claim true: without this, a
-        # pack on a machine that keeps its public skills installed re-carries them and
-        # silently undoes the trim (2026-10-03 caught exactly that).
-        # If the table cannot be read, carry everything and SAY so: for a carrier, the
-        # safe direction is not dropping data.
-        $infraDoc = Get-InfraSkillsDoc $RepoRoot
-        $recoverable = Get-RecoverableSkills $infraDoc
-        if (-not $recoverable.Ok) {
-            Write-Warning ("Cannot read the recoverability table ({0}). Carrying every skill to be safe." -f $recoverable.Reason)
-        }
-        Get-ChildItem -Path $skillsSrc -Directory |
-            Where-Object { $councilSkills -notcontains $_.Name -and
-                           -not (Test-CouncilSkill $_.FullName) } |
-            ForEach-Object {
-                # A junctioned skill belongs to another repo (2026-10-03: four Quant
-                # skills are junctions into D:\Projects\Quant\.claude\skills). robocopy
-                # follows the link and copies the target's files, so carrying it would
-                # ship a STALE COPY: on the new machine it materialises as a real
-                # directory, and the repo link can then never be made (link-skills
-                # refuses to replace a real directory). Re-linking is the restore.
-                $item = Get-Item $_.FullName -Force
-                if ($item.LinkType -in @("Junction", "SymbolicLink")) {
-                    $script:LinkedSkills.Add(("{0} -> {1}" -f $_.Name, ($item.Target -join ",")))
-                    Write-Host ("  --  skills\{0} is a link to another repo - not carried" -f $_.Name)
-                    return
-                }
-                if ($recoverable.Ok -and (Test-RecoverableSkill $_.Name $recoverable.Patterns)) {
-                    [void]$script:ReinstallableSkills.Add($_.Name)
-                    Write-Host ("  --  skills\{0} is reinstallable from a public source - not carried" -f $_.Name)
-                    return
-                }
-                Copy-Tree -Source $_.FullName -Target (Join-Path $packed "skills\$($_.Name)") -ExcludeFiles $secretFiles
-                Write-Host ("  ok  skills\{0}" -f $_.Name)
-            }
-    }
 
     # memory/ only - the sibling .jsonl transcripts are gigabytes and are not payload.
     #
@@ -373,16 +329,11 @@ $lines.Add("")
 $lines.Add("Owner:         BenHPM/forge-council (the payload carrier; this is machine-level data)")
 $lines.Add("Infra docs:    BenHPM/workstation (skills inventory, carry list, machine setup)")
 $lines.Add("Memory scope:  " + $memoryScope)
-$essentialNote = if ($essentialSkills.Count -gt 0) {
-    "essential=" + ($essentialSkills -join ",") + " (installed by default)" } else {
-    "none installed by default" }
-$lines.Add("Skills:        " + $essentialNote + "; the rest are install-on-demand")
-$lines.Add("               carried: only skills with no public source - the recoverability")
-$lines.Add("               table (which skill comes back from where) is BenHPM/workstation skills.md")
-$lines.Add(("Not carried:   {0} skill(s) reinstallable from public sources (see the recoverability " -f $script:ReinstallableSkills.Count))
-$lines.Add("               table in BenHPM/workstation skills.md); reports/*.md (derived - 'forge-council report --id <id>')")
-$lines.Add("               skills that are links into another repo (re-link them there instead)")
-foreach ($linked in $script:LinkedSkills) { $lines.Add("  linked skill: " + $linked) }
+$lines.Add("Not carried:   everything else in ~/.claude is machine-level and deployed by")
+$lines.Add("               BenHPM/workstation setup.ps1 (its claude-home/ and skills/ hold the")
+$lines.Add("               source): CLAUDE.md, the sound hook + its mp3s, settings.json, and")
+$lines.Add("               every skill. This payload carries no skill, under any name.")
+$lines.Add("               reports/*.md (derived - 'forge-council report --id <id>')")
 $lines.Add("Databases:     vacuumed (WAL checkpointed; freed pages reclaimed)")
 foreach ($d in $memoryDirs) { $lines.Add("  memory dir: " + $d) }
 if ($memoryDirs.Count -eq 0) { $lines.Add("  memory dir: (none)") }

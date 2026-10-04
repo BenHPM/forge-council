@@ -16,7 +16,7 @@ growth files) *before* copying, then restores:
 | Payload | Target |
 |---------|--------|
 | `forge-council/` | `~/.forge-council/` — review history + L1/L2/L3 growth data |
-| `claude-home/` | `~/.claude/` — `CLAUDE.md`, sound hooks, `skills/`, `projects/*/memory/`, `settings.json` |
+| `claude-home/projects/*/memory/` | `~/.claude/projects/<this machine's slug>/memory/` |
 | `config.yaml` | `<repo>/config.yaml` — the local engine config, gitignored so this is its only channel; a local file is never overwritten |
 
 Scope — a payload is a snapshot, and a restore re-materialises whatever it holds,
@@ -30,30 +30,28 @@ so the default is deliberately narrow:
   re-keyed to the *restoring* machine's project slug, because Claude Code only
   reads `~/.claude/projects/<that slug>/`. Payloads packed before 2026-10-02 use
   the path-derived name instead and are not recognised - re-pack them.
+- that memory is the payload's **entire** `~/.claude` content (2026-10-04). The rest
+  of `~/.claude` — `CLAUDE.md`, the sound hook and its mp3s, `settings.json`, and
+  every skill — is machine-level and is deployed by the `workstation` repo's
+  `setup.ps1`. `MANIFEST.txt` says so. Carrying a copy here would fork it: the copy
+  stops tracking its source, and it lands on the next machine as a **real directory**,
+  after which the link to its source can never be made.
+
 This payload is a *carrier*: it belongs to the forge-council repo, and the
 machine-level rules about what should travel (skills inventory, carry list) live in
-the `workstation` repo - `MANIFEST.txt` names both. What it deliberately omits:
-
-- no copy of the seven council skills, under any directory name, and no copy of a
-  skill that is a junction into another repo (re-link it from that repo instead - a
-  copy would land as a real directory and block the link forever). `MANIFEST.txt`
-  lists the linked ones it saw.
+the `workstation` repo - `MANIFEST.txt` names both.
 
 A payload that carries another project's memory brings back memories that were
-deleted on purpose (2026-10-02: 13 project memory dirs, 12 of them other projects,
-plus 8 skill copies).
-`scripts/verify-deployment.ps1` asserts both rules against this directory.
+deleted on purpose (2026-10-02: 13 project memory dirs, 12 of them other projects).
+`scripts/verify-deployment.ps1` asserts the scope rules against this directory.
 
 Merge policy: it never silently destroys local work. Sessions are merged **by id** -
 the default is a union (add what this store lacks, remove nothing, idempotent);
 `-Prune` makes the payload authoritative and deletes local sessions it does not
 carry, with their transcripts and experiences; `-Force` replaces the whole data
 tree from the payload after backing it up. A local project with no archive in the
-payload is kept and reported. Differing local files keep their copy and take the
-payload version as `<name>.incoming`; a local real directory under
-`~/.claude/skills/` is never replaced. `settings.json` is merged key-by-key rather
-than overwritten, and `C:\Users\<old>` paths are retargeted to the new machine's
-profile.
+payload is kept and reported. Differing memory files keep their copy and take the
+payload version as `<name>.incoming`.
 
 Derived output is not carried: `reports/*.md` are the same sessions rendered again
 (`forge-council report --id <session-id>` regenerates one). Database copies are

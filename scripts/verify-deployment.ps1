@@ -109,18 +109,14 @@ if ($declaredScope -eq "all-projects") {
 
 Check "payload carries this project" ($ownMem.Count -gt 0) ("expected a dir keyed '{0}' (or this machine's slug '{1}')" -f (Get-ProjectName $RepoRoot), $ownSlug) -WarnOnly
 
-# A council skill copy here is never legitimate: the repo supplies all seven through
-# link-skills.ps1, and a payload copy is a fork that stops tracking the repo.
+# The payload carries NO skills (2026-10-04). Every skill is machine-level: the source
+# lives in the workstation repo and setup.ps1 deploys it. A skill directory here would
+# be a fork that stops tracking its source and lands on the next machine as a real
+# directory, after which the link can never be made - so the whole tree is asserted
+# absent rather than sorted into "legitimate" and "not".
 $payloadSkills = Join-Path $payloadClaude "skills"
-$skillCopies = @()
-if (Test-Path $payloadSkills) {
-    $skillCopies = @(Get-ChildItem -Path $payloadSkills -Directory |
-        Where-Object { ($councilSkills -contains $_.Name) -or (Test-CouncilSkill $_.FullName) } |
-        Sort-Object Name)
-}
-$skillDetail = if ($skillCopies.Count -eq 0) { "none" } else {
-    "re-pack on the source machine - " + (($skillCopies | Select-Object -First 3) -join ", ") }
-Check "no council skill copies in payload" ($skillCopies.Count -eq 0) $skillDetail
+Check "no skills in payload" (-not (Test-Path $payloadSkills)) `
+      "machine-level - the workstation repo's setup.ps1 supplies them"
 
 # A payload is committed to git, so a credential that got in is in history for
 # good. pack-migration.ps1 refuses to pack a hit; this re-checks what is already
@@ -157,82 +153,6 @@ $sidecars = @(Get-ChildItem -Path (Join-Path $RepoRoot "migration") -Recurse -Fi
 $sidecarDetail = if ($sidecars.Count -eq 0) { "none" } else {
     "delete them before committing: " + (($sidecars | Select-Object -First 3 | ForEach-Object { $_.Name }) -join ", ") }
 Check "no SQLite sidecars in payload" ($sidecars.Count -eq 0) $sidecarDetail
-
-# The payload's third-party skills are most of its bytes and nothing else can restore
-# them (they are not in this repo; cc-switch's own skills table is empty, so they were
-# not marketplace installs either). Reported: what the payload carries, split into the
-# essentials (installed by default, because an instruction file names them) and the
-# install-on-demand rest; whether every essential is actually present; what is
-# available but not installed; and any LOCAL skill the payload does not have at all,
-# because a machine move would silently lose that one.
-$localSkillRoot = Join-Path $ClaudeHome "skills"
-$payloadSkillRoot = Join-Path $payloadClaude "skills"
-if ((Test-Path $payloadSkillRoot) -or (Test-Path $localSkillRoot)) {
-    $payloadSkills = @()
-    if (Test-Path $payloadSkillRoot) {
-        $payloadSkills = @(Get-ChildItem -Path $payloadSkillRoot -Directory |
-            Where-Object { ($councilSkills -notcontains $_.Name) -and -not (Test-CouncilSkill $_.FullName) })
-    }
-    $payloadBytes = ($payloadSkills | ForEach-Object {
-        (Get-ChildItem $_.FullName -Recurse -File -Force -ErrorAction SilentlyContinue |
-         Measure-Object -Property Length -Sum).Sum } | Measure-Object -Sum).Sum
-    if (-not $payloadBytes) { $payloadBytes = 0 }
-    Check "payload skill inventory" $true ("{0} skill(s), {1:N1} MB - the ones with no public source" -f
-        $payloadSkills.Count, ($payloadBytes / 1MB))
-
-    $payloadNames = @($payloadSkills | ForEach-Object { $_.Name })
-    $localReal = @()
-    $linkedSkills = @()
-    if (Test-Path $localSkillRoot) {
-        $candidates = @(Get-ChildItem -Path $localSkillRoot -Directory |
-            Where-Object { ($councilSkills -notcontains $_.Name) -and -not (Test-CouncilSkill $_.FullName) })
-        # A skill mounted from another repo is not supposed to be in the payload:
-        # re-linking restores it, and a copy would block that link.
-        $linkedSkills = @($candidates | Where-Object { (Get-Item $_.FullName -Force).LinkType -in @("Junction", "SymbolicLink") })
-        $localReal = @($candidates |
-            Where-Object { (Get-Item $_.FullName -Force).LinkType -notin @("Junction", "SymbolicLink") } |
-            Sort-Object Name)
-    }
-    if ($linkedSkills.Count -gt 0) {
-        Check "skills mounted from a repo" $true ("{0} - restore them by re-linking: {1}" -f
-            $linkedSkills.Count, (($linkedSkills | Select-Object -First 3 | ForEach-Object { $_.Name }) -join ", "))
-    }
-
-    # The payload carries only the skills with NO public source (2026-10-03), so "local
-    # but not in the payload" is the design here, not drift. What deserves a warning is
-    # "not in the payload AND not recoverable" - and only the machine-level table knows
-    # which is which. That table lives in the workstation repo and is READ, never copied
-    # (one fact in one place). If it cannot be read, this says so instead of guessing.
-    $docPath = Get-InfraSkillsDoc $RepoRoot
-    $recoverable = Get-RecoverableSkills $docPath
-    $localOnly = @($localReal | Where-Object { $payloadNames -notcontains $_.Name })
-    $recoverableLocal = @($localOnly | Where-Object { Test-RecoverableSkill $_.Name $recoverable.Patterns })
-    if (-not $recoverable.Ok) {
-        Check "local skills not in the payload" $false ("cannot verify recoverability ({0}): {1} local skill(s) " -f
-            $recoverable.Reason, $localOnly.Count + "are not in the payload - the authority is $docPath") -WarnOnly
-    } else {
-        $atRisk = @($localOnly | Where-Object { -not (Test-RecoverableSkill $_.Name $recoverable.Patterns) })
-        Check "local skills not in the payload" $true ("{0} - {1} reinstallable from public sources, {2} other" -f
-            $localOnly.Count, $recoverableLocal.Count, ($localOnly.Count - $recoverableLocal.Count))
-        $atRiskDetail = if ($atRisk.Count -eq 0) { "none - a move would lose nothing that cannot be reinstalled" } else {
-            "no public source and not in the payload ({0}): {1} - pack them" -f
-                $atRisk.Count, (($atRisk | Select-Object -First 5 | ForEach-Object { $_.Name }) -join ", ") }
-        Check "irrecoverable skills not in the payload" ($atRisk.Count -eq 0) $atRiskDetail -WarnOnly
-    }
-
-    # The payload's own skills are the ones nothing else can restore, so a machine holding
-    # the payload should have them: a re-pack from a machine that lacks them would drop
-    # them from the payload, and then they would exist nowhere.
-    $localNames = @()
-    if (Test-Path $localSkillRoot) {
-        $localNames = @(Get-ChildItem -Path $localSkillRoot -Directory | ForEach-Object { $_.Name })
-    }
-    $missingHere = @($payloadSkills | Where-Object { $localNames -notcontains $_.Name })
-    $missingDetail = if ($missingHere.Count -eq 0) { ($payloadNames -join ", ") } else {
-        "{0} not installed here: {1} - the payload is their only copy, so a re-pack from this machine would drop them" -f
-            $missingHere.Count, (($missingHere | ForEach-Object { $_.Name }) -join ", ") }
-    Check "payload skills present here" ($missingHere.Count -eq 0) $missingDetail -WarnOnly
-}
 
 # config.yaml is gitignored, so the payload is its only channel. A machine that
 # pulled the payload and did not get it will fail every model call with HTTP 400
@@ -301,18 +221,17 @@ foreach ($l in $links) {
     }
 }
 
-foreach ($f in @("CLAUDE.md", "play-sound.ps1", "settings.json")) {
-    Check $f (Test-Path (Join-Path $ClaudeHome $f))
-}
-
+# CLAUDE.md, the sound hook and the skills are machine-level and are checked by the
+# workstation repo's verify.ps1 - this script does not keep a second copy of that
+# inventory. settings.json IS checked here, but only for the two keys this engine's
+# own call path depends on: the proxy URL and agent teams (the 2026-10-02 failure was
+# a machine whose port was listening and whose every council call still returned 400).
 $settingsPath = Join-Path $ClaudeHome "settings.json"
 if (Test-Path $settingsPath) {
     $s = Get-Content $settingsPath -Raw | ConvertFrom-Json
     $env2 = $s.env
     Check "  ANTHROPIC_BASE_URL -> proxy" ($env2.ANTHROPIC_BASE_URL -eq "http://127.0.0.1:15721") "$($env2.ANTHROPIC_BASE_URL)"
     Check "  agent teams enabled" ($env2.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS -eq "1")
-    $hookOk = $s.hooks.PermissionRequest -and $s.hooks.Stop
-    Check "  sound hooks" ([bool]$hookOk) -WarnOnly
 }
 
 # ---- 4. data -----------------------------------------------------------------

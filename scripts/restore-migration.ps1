@@ -8,8 +8,11 @@ What it does
      growth files) BEFORE copying anything.
   2. Merges ~/.forge-council by session id (union by default, -Prune to let the
      payload win; review history + L1/L2/L3 growth data).
-  3. Restores the non-repo parts of ~/.claude (CLAUDE.md, play-sound.ps1, mp3
-     hooks, skills/, projects/*/memory/, settings.json).
+  3. Restores this project's persistent memory into
+     ~/.claude/projects/<this machine's slug>/memory/. That is the payload's entire
+     ~/.claude content; the other files there (CLAUDE.md, the sound hook,
+     settings.json, and every skill) are machine-level and are deployed by the
+     workstation repo's setup.ps1 - see docs/deployment.md section 4.
   4. Places the payload's config.yaml as <repo>/config.yaml when this machine has
      none (it is gitignored, so the payload is its only channel; a local file is
      never overwritten - the payload version lands as config.yaml.incoming).
@@ -19,11 +22,10 @@ What it does
 
 Payload scope
   A payload is a snapshot of the packing machine, and a restore re-materialises
-  whatever it holds, so the narrow default matters. Two rules:
-    - persistent memory: only THIS project's, unless -AllProjectMemory is passed.
-    - the seven council skills: never, whatever the payload holds (they come from
-      the repo through link-skills.ps1).
-  The own-project memory is also re-keyed to this machine's project slug: Claude Code
+  whatever it holds, so the narrow default matters: persistent memory for THIS
+  project only, unless -AllProjectMemory is passed. This memory is the payload's
+  entire ~/.claude content - no skill, no settings.json, no CLAUDE.md travels here.
+  The own-project memory is re-keyed to this machine's project slug: Claude Code
   reads memory only from ~/.claude/projects/<this machine's slug>/memory/, while the
   payload stores it under a path-independent project key.
 
@@ -31,12 +33,6 @@ Dry run
   -DryRun prints every copy it would make and writes nothing - it replaces the
   write primitives for the run instead of trusting each call site to check a flag,
   so a restore plan can be reviewed before it touches a machine.
-
-Skills
-  Only the ESSENTIAL skills are installed by default - the ones an instruction file
-  depends on (~/.claude/CLAUDE.md names vision). The payload carries the rest (~50
-  third-party skills) and they stay uninstalled until asked for: -Skill name1,name2,
-  or -AllSkills. "Install what is useful, not what is plentiful."
 
 Merge policy - never silently destroys local work
   - ~/.forge-council sessions: merged BY ID. The default is a union - every session
@@ -47,10 +43,8 @@ Merge policy - never silently destroys local work
     <target>.bak-<timestamp>.
   - growth/: the payload's snapshot is placed only when this machine has none - the
     repo's growth/ text baseline is the union channel (growth-import, below).
-  - ~/.claude files: copied when absent. When a local file differs, the payload
+  - memory files: copied when absent. When a local file differs, the payload
     version lands next to it as <name>.incoming instead of overwriting.
-  - ~/.claude/skills/<name>: a local REAL directory is never replaced; the
-    payload copy is skipped and reported.
   - growth/ baseline: a union. Nothing local is removed and a local evolution
     is never overwritten by a published one.
 
@@ -66,7 +60,7 @@ param(
     [switch]$SkipHashCheck,
     [switch]$SkipGrowthSync,
     # Restore EVERY project's memory found in the payload (default: only this project's
-    # -- see the scope note in step 3c for why the default is deliberately narrow).
+    # -- see the scope note in step 3a for why the default is deliberately narrow).
     [switch]$AllProjectMemory,
     # Print what a restore would do and write nothing. Named -DryRun rather than
     # -WhatIf: this script does not implement ShouldProcess, and a -WhatIf that
@@ -75,13 +69,7 @@ param(
     # Treat the payload as authoritative for sessions: delete local ones it does not
     # carry, together with their transcripts and their experiences (data-hygiene R5).
     # Off by default because it deletes; the default is a union.
-    [switch]$Prune,
-    # Install every skill the payload carries. Default: only the essential ones (the
-    # skills an instruction file depends on). The rest stay in the payload and are
-    # installable on demand, because this machine's rule is "install what is useful".
-    [switch]$AllSkills,
-    # Install specific skills by name, comma-separated: -Skill lark-doc,docx
-    [string]$Skill
+    [switch]$Prune
 )
 
 $ErrorActionPreference = "Stop"
@@ -94,21 +82,19 @@ $Payload = Join-Path $RepoRoot "migration"
 $PayloadData = Join-Path $Payload "forge-council"
 $PayloadClaude = Join-Path $Payload "claude-home"
 
-# Council-skill detection and the "is this our project?" predicate are shared with
-# pack-migration.ps1 and verify-deployment.ps1 -- see that file for why the payload
-# scope must be defined in exactly one place. The seven council skills come from the
-# repo through link-skills.ps1, never from the payload.
+# The "is this our project?" predicate is shared with pack-migration.ps1 and
+# verify-deployment.ps1 -- see that file for why it must be defined in exactly one
+# place.
 . (Join-Path $PSScriptRoot "lib\payload-common.ps1")
 
 # A dry run must be UNABLE to write, not merely careful. Rather than guard every
-# call site (thirteen of them, and the one nobody remembers is the bug), the write
+# call site (a dozen of them, and the one nobody remembers is the bug), the write
 # primitives themselves are replaced for the run: PowerShell resolves a function
 # before a cmdlet of the same name, and before an external command, so the copies
 # below become reporters. Defined only in this branch, so the real path is untouched.
 #
-# Two writes are not cmdlets and are guarded where they are: settings.json is
-# written through [System.IO.File]::WriteAllText, and the growth baseline step
-# shells out to forge-council growth-import.
+# One write is not a cmdlet and is guarded where it is: the growth baseline step
+# shells out to forge-council growth-import, which the shadow functions cannot see.
 $script:Planned = New-Object System.Collections.Generic.List[string]
 if ($DryRun) {
     function Copy-Item {
@@ -138,104 +124,16 @@ $script:Problems = 0
 function Report { param([string]$Message) Write-Host $Message }
 function Warn   { param([string]$Message) $script:Problems++; Write-Warning $Message }
 
-function ConvertTo-HashtableDeep {
-    param($Object)
-    if ($null -eq $Object) { return $null }
-    if ($Object -is [System.Management.Automation.PSCustomObject]) {
-        $ht = [ordered]@{}
-        foreach ($p in $Object.PSObject.Properties) { $ht[$p.Name] = ConvertTo-HashtableDeep $p.Value }
-        return $ht
-    }
-    if (($Object -is [System.Collections.IEnumerable]) -and ($Object -isnot [string])) {
-        $list = New-Object System.Collections.ArrayList
-        foreach ($item in $Object) { [void]$list.Add((ConvertTo-HashtableDeep $item)) }
-        return , $list
-    }
-    return $Object
-}
-
-function Merge-Missing {
-    param($Local, $Payload, [string]$Prefix, $Added)
-    foreach ($k in $Payload.Keys) {
-        $path = if ($Prefix) { "$Prefix.$k" } else { $k }
-        if (-not $Local.Contains($k)) {
-            $Local[$k] = $Payload[$k]
-            [void]$Added.Add($path)
-        } elseif (($Local[$k] -is [System.Collections.IDictionary]) -and
-                  ($Payload[$k] -is [System.Collections.IDictionary])) {
-            Merge-Missing -Local $Local[$k] -Payload $Payload[$k] -Prefix $path -Added $Added
-        }
-    }
-}
-
-# settings.json is rewritten by cc-switch on every provider switch, so it is
-# never copied over a local file: only keys the local file is missing get added.
-# Profile paths are retargeted when the new machine's user name differs. A
-# missing local file is the common case (fresh machine) and goes through the
-# same path so the retargeting always runs.
-function Merge-Settings {
-    param([string]$PayloadFile, [string]$TargetFile, [string]$SourceProfile)
-
-    $payloadText = [System.IO.File]::ReadAllText($PayloadFile)
-    $payload = ConvertTo-HashtableDeep ($payloadText | ConvertFrom-Json)
-
-    $existed = Test-Path $TargetFile
-    $local = $null
-    if ($existed) {
-        $local = ConvertTo-HashtableDeep ([System.IO.File]::ReadAllText($TargetFile) | ConvertFrom-Json)
-    } else {
-        $local = [ordered]@{}
-    }
-
-    if ($SourceProfile -and ($SourceProfile -ne $env:USERPROFILE)) {
-        $oldEsc = $SourceProfile.Replace('\', '\\')
-        $newEsc = $env:USERPROFILE.Replace('\', '\\')
-        $payloadText = $payloadText.Replace($oldEsc, $newEsc)
-        $payload = ConvertTo-HashtableDeep ($payloadText | ConvertFrom-Json)
-        Report ("  settings.json: retargeted {0} -> {1}" -f $SourceProfile, $env:USERPROFILE)
-    }
-
-    $added = New-Object System.Collections.Generic.List[string]
-    Merge-Missing -Local $local -Payload $payload -Prefix "" -Added $added
-
-    if ($existed -and $added.Count -eq 0) {
-        Report "  ok       settings.json (local file already has every key)"
-        return
-    }
-
-    if ($DryRun) {
-        # Not a cmdlet call, so the shadow functions above cannot cover it.
-        $action = if ($existed) { "merge into" } else { "create" }
-        Report ("  DRY      would {0} settings.json (added: {1})" -f $action, ($added -join ", "))
-        return
-    }
-
-    if ($existed) {
-        $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
-        Copy-Item $TargetFile -Destination "$TargetFile.bak-$stamp" -Force
-        Report ("  merged   settings.json (backup: settings.json.bak-{0})" -f $stamp)
-    } else {
-        Report "  created  settings.json"
-    }
-
-    $json = $local | ConvertTo-Json -Depth 20
-    [System.IO.File]::WriteAllText($TargetFile, $json, (New-Object System.Text.UTF8Encoding($false)))
-    Report ("           added: {0}" -f ($added -join ", "))
-    Report "           cc-switch rewrites the ANTHROPIC_* keys on its next provider switch"
-}
-
 if (-not (Test-Path $Payload)) {
     throw "Payload not found: $Payload - was the repo cloned with migration/ present?"
 }
 
 # ---- 1. Payload integrity ----------------------------------------------------
 $manifestPath = Join-Path $Payload "MANIFEST.txt"
-$sourceProfile = $null
 $payloadMemoryScope = $null      # 'this-project' / 'all-projects' / $null on older payloads
 if (Test-Path $manifestPath) {
     $manifest = Get-Content -Path $manifestPath -Encoding UTF8
     foreach ($line in $manifest) {
-        if ($line -match '^Source:\s+(\S.*)$') { $sourceProfile = $Matches[1].Trim() }
         if ($line -match '^Memory scope:\s+(\S+)') { $payloadMemoryScope = $Matches[1].Trim() }
     }
 }
@@ -445,68 +343,16 @@ Report "=== ~/.claude ==="
 if (-not (Test-Path $PayloadClaude)) {
     Warn "  payload has no claude-home/ - skipping"
 } else {
-    New-Item -ItemType Directory -Path $ClaudeHome -Force | Out-Null
+    # The payload's only ~/.claude content is this project's memory. Every other file
+    # there is machine-level, deployed by the workstation repo's setup.ps1 (2026-10-04):
+    # CLAUDE.md, the sound hook and its mp3s, settings.json, and all of the skills.
+    # There is nothing to copy here but the memory below - a missing CLAUDE.md or skill
+    # is not a gap in this payload, and saying where they come from is the point.
+    Report "  machine-level files (CLAUDE.md, sound hook, settings.json, skills):"
+    Report "    not in this payload - the workstation repo deploys them (run its setup.ps1)"
 
-    # 3a. top-level files
-    Get-ChildItem -Path $PayloadClaude -File -Force | ForEach-Object {
-        $dest = Join-Path $ClaudeHome $_.Name
+    # 3a. persistent memory
 
-        # settings.json always goes through the merge path, even when absent
-        # locally, so the profile paths get retargeted on a differently-named user.
-        if ($_.Name -eq "settings.json") {
-            Merge-Settings -PayloadFile $_.FullName -TargetFile $dest -SourceProfile $sourceProfile
-            return
-        }
-
-        if (-not (Test-Path $dest)) {
-            Copy-Item $_.FullName -Destination $dest -Force
-            Report ("  copied   {0}" -f $_.Name)
-            return
-        }
-        $same = (Get-FileHash $_.FullName -Algorithm SHA256).Hash -eq
-                (Get-FileHash $dest -Algorithm SHA256).Hash
-        if ($same) {
-            Report ("  ok       {0} (identical)" -f $_.Name)
-        } else {
-            Copy-Item $_.FullName -Destination "$dest.incoming" -Force
-            Report ("  CONFLICT {0} differs -> wrote {0}.incoming, kept local" -f $_.Name)
-        }
-    }
-
-    # 3b. skills - never clobber a local real directory
-    $ps = Join-Path $PayloadClaude "skills"
-    if (Test-Path $ps) {
-        $wanted = @()
-        if ($Skill) { $wanted = @($Skill -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
-        $copied = 0; $kept = 0; $deferred = @()
-        Get-ChildItem -Path $ps -Directory | Sort-Object Name | ForEach-Object {
-            if ($councilSkills -contains $_.Name -or (Test-CouncilSkill $_.FullName)) {
-                Warn ("  skills\{0} is a copy of a repo-owned council skill - skipped (the repo supplies it)" -f $_.Name)
-                return
-            }
-            if (-not $AllSkills -and -not (Test-EssentialSkill $_.Name) -and ($wanted -notcontains $_.Name)) {
-                $deferred += $_.Name
-                return
-            }
-            $dest = Join-Path (Join-Path $ClaudeHome "skills") $_.Name
-            if (Test-Path $dest) {
-                $kept++
-                Report ("  kept     skills\{0} (local copy exists)" -f $_.Name)
-            } else {
-                robocopy $_.FullName $dest /E /COPY:DAT /R:1 /W:1 /NFL /NDL /NP | Out-Null
-                if ($LASTEXITCODE -ge 8) { throw "skill copy failed: $($_.Name)" }
-                $copied++
-            }
-        }
-        Report ("  skills: {0} installed, {1} kept local, {2} left in the payload" -f
-                $copied, $kept, $deferred.Count)
-        if ($deferred.Count -gt 0) {
-            Report "  skills: install on demand - -AllSkills for all of them, or -Skill name1,name2"
-            Report ("          e.g. " + (($deferred | Select-Object -First 8) -join ", "))
-        }
-    }
-
-    # 3c. persistent memory
     #
     # SCOPE: only THIS project's memory by default. The payload is a *snapshot* of the
     # packing machine at pack time, so restoring every memory dir it happens to contain

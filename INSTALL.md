@@ -141,11 +141,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\restore-migration.ps
 - `reports/*.md` 不进载荷（派生品）：`forge-council report --id <session-id>` 随时重渲染
 - 载荷里的 `config.yaml` 会被放到仓库根（本地已有则不动，载荷版本落成 `config.yaml.incoming`）；
   它是 provider 要额外请求头时的落点，见 B6
-- 技能**只装必需的**：判据是"被指令文件引用"，目前只有 `vision`（`~/.claude/CLAUDE.md` 的识图路径）。
-  其余几十个第三方技能随载荷带着（不丢）但**不默认装**——需要时 `-Skill lark-doc,docx`，
-  或 `-AllSkills` 全装。清单与策略登记在机器级仓库 `workstation`（`D:/Projects/workstation/skills.md`）。别默认全装：这台机器的取向是"有用才安装"
-- 本地文件与载荷不同 → 载荷版本落成 `<名字>.incoming`，本地文件保留
-- `skills/<名字>` 本地已有真实目录 → 跳过并报告
+- 技能**不由本仓库恢复**：载荷不带任何技能（2026-10-04）。`~/.claude` 里的 `CLAUDE.md`、
+  提示音、`settings.json`、全部技能都是**机器级**的，由 `workstation` 仓库的 `setup.ps1`
+  部署；清单、出处与装法见 `D:/Projects/workstation/skills.md`。restore 只还原本项目的持久记忆
+- 本地记忆文件与载荷不同 → 载荷版本落成 `<名字>.incoming`，本地文件保留
 
 数据是**唯一不可再生**的部分（历史会话 + 模型看了历史后进化出的角色视角）。
 恢复后必须核对：
@@ -192,9 +191,9 @@ powershell -NoProfile -Command "Test-NetConnection 127.0.0.1 -Port 15721 -Inform
      x-opencode-session: "{uuid}"     # OpenCode Go 需要这个头，缺了就是 400 MissingSessionID
    ```
 
-   `config.yaml` 是 gitignored、**不随迁移载荷走**（见 docs/deployment.md 第 5 节），
-   换机器时要么手抄，要么让用户确认这台机器该用哪个 provider。形状转换由 cc-switch 负责，
-   引擎不需要也不应该加协议层——只补请求头。
+   `config.yaml` 是 gitignored，但**随迁移载荷走**（载荷是它唯一的自动通道，见
+   docs/deployment.md 第 5 节）：换机器时由 `restore-migration.ps1` 放到仓库根，本地已有则不动。
+   形状转换由 cc-switch 负责，引擎不需要也不应该加协议层——只补请求头。
 
 链路真实可用性由 B8 的冒烟调用验证，不要只看端口通不通。
 

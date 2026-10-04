@@ -21,5 +21,5 @@
 - [迁移载荷2026-09](forgecouncil-migration-payload-2026-09.md) - migration/已推私有仓库(3e42263)；427个pytest泄漏会话与.md.tmp残留已于09-28清掉
 - [载荷范围2026-10](forgecouncil-payload-scope-2026-10.md) - 载荷记忆改用项目名作键(4e2f980)、落点仍改写到本机slug；越界载荷+坏还原残留已清；载荷已在本机重打
 - [迁移密钥处理守则](migration-secret-handling-policy.md) - 扫描命中就打包期排除.env类文件，不放宽规则、不脱敏后提交
-- [迁移评审2026-10](forgecouncil-migration-review-2026-10.md) - 7专家结论+核实；三批全部落地(98b0286→2f519f3)：兼容上游/部署自证/引擎三件/按id合并+VACUUM；只剩载荷载体待定
+- [迁移评审2026-10](forgecouncil-migration-review-2026-10.md) - 7专家P0/P1全落地+核实；载荷载体留仓库、技能裁剪到2个、夹具泄漏(ceef741)、stdin UTF-8+哨兵顺序+tmp清扫(37faa4e)、空回包不再冒充发言(154d7da)、上限4096→8192(c64d261)、L3进化6角色+哨兵残留全库清零(14ca3a8)
 - [OpenAI形状provider兼容2026-10](provider-compat-openai-shaped-2026-10.md) - OpenCode Go要x-opencode-session头否则400；proxy_headers+build_async_client单接缝；Quant/NoteForge有同族缺口未改

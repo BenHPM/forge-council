@@ -80,7 +80,7 @@
 - `Makefile` 精简为 `install` / `validate` / `clean` 三个目标，委托给 `forge` 和 `.githooks/pre-commit`。
 - `defaults.yaml` 的 providers 部分使用 forge-cli 期望的 `models.{fast,strong}: [<id>]` 架构（之前为扁平列表）。
 - Council skill 名单从 `defaults.yaml` 中移除 — 每个 `skills/*/SKILL.md` 是其名单的权威来源。
-- **技能策略（2026-10-03）**：判据 = 是否被指令文件引用；只有 `vision` 默认安装，其余按需 `-Skill` / `-AllSkills`。技能登记表与"可回收来源"表移到机器级仓库 `BenHPM/workstation`，本仓库只留**承载方**角色（pack 带、restore 按需装、verify 报四行）。
+- **技能与 `~/.claude` 归机器级（2026-10-04 收尾）**：判据 = 有没有第二个消费者。机器级仓库 `BenHPM/workstation` 自此持有全局指令 `CLAUDE.md`、提示音钩子（`play-sound.ps1` + 两个 mp3）、`settings.json` 的非 `env` 参考件与全部技能（`vision` / `rag-skill` / `verify` 的源 + 登记表），由它的 `setup.ps1` 部署；本仓库只留**承载方**角色，且载荷里 `~/.claude` 的内容**只剩本项目记忆**一项。`restore-migration.ps1` 去掉 `-Skill` / `-AllSkills`；`verify-deployment.ps1` 的四条技能断言并为一条 `no skills in payload`；`payload-common.ps1` 删除技能判定（council 技能表、可重装表解析器、`$essentialSkills`）。
 - **载荷载体定在仓库里**（2026-10-02）：`.gitattributes` 给 `migration/**` 标 `linguist-vendored` 与 `-text`（保字节精确）；约定**交接时才重打载荷**，并集语义让陈旧载荷无害。
 - **载荷范围收窄**：默认只打包**本项目**的记忆与数据（越界的载荷会"复活"已删的记忆与技能副本）；记忆以项目名为键、还原时改写到本机 slug。
 - **模型调用约定** `docs/model-call-conventions.md`：不传 `thinking` 参数（部分 provider 会 400）、校准失败必须 `raise` 而不是假装 `unknown`。
@@ -94,6 +94,8 @@
 
 ### 移除
 
+- `migration/claude-home/` 里的机器级文件（`CLAUDE.md`、`play-sound.ps1`、两个 mp3、`settings.json`、`skills/`）——移交 `workstation` 仓库；载荷里 `~/.claude` 只剩本项目记忆。
+- `restore-migration.ps1` 的 `-Skill` / `-AllSkills` 参数，以及如今已无输入源的 `settings.json` 合并链路（`Merge-Settings` / `Merge-Missing` / `ConvertTo-HashtableDeep`）。
 - `lib/` git 子模块和 `.gitmodules` — 由 `forge-cli` 外部二进制工具替代。
 - `AgentTeams.md`（仓库根目录）— 由 `rules/AgentTeams.md` 替代，作为规则而非 `@` 包含方式部署。
 - `VERIFY.md` — 验证步骤已嵌入 `INSTALL.md`，遵循 Mintlify 标准。

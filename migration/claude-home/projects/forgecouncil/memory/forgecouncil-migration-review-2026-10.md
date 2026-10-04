@@ -1,11 +1,11 @@
 ---
 name: forgecouncil-migration-review-2026-10
-description: 7 专家迁移评审的结论与核实结果；P0 三件已落地(b37cdf5)，引擎侧三件与迁移大改待办
+description: 7 专家迁移评审的结论与核实结果；P0/P1 全部落地，技能裁剪到 2 个；仅剩需人判断的待办
 metadata:
   node_type: memory
   type: project
   originSessionId: 843a23e5-5ad8-45a6-b716-806eebbe0730
-  modified: 2026-10-02T14:23:48.654Z
+  modified: 2026-10-04T12:59:25.449Z
 ---
 
 2026-10-02 用本机（MATEBOOK-X-PRO，provider = cc-switch 的 OpenCode Go）跑了 7 专家 × 3 轮评审，
@@ -101,6 +101,54 @@ verify 报四行）。载荷 `MANIFEST.txt` 现在自述 `Owner:` / `Infra docs:
 - 机制：并行会话当时在改 `gotchas.md`（他们随后自己提交了 390a63d/3918397），我用
   `git update-index --cacheinfo` 只把我的那处对齐到 HEAD 提交，没把他们未完成的东西卷进来。
 
+**载荷技能裁剪 + 政策感知检查（2026-10-03，commits `f486887` / `1283871`）**：并行会话把载荷从
+52 个技能砍到 **2 个**（`rag-skill`/`verify`＝唯二没有公开出处的），其余改为按需从公开源装
+（`npx -y skills add <repo> -y -g`）。**可回收清单的权威版本在 `workstation/skills.md`**（那张
+"装回来"表），forge-council **读它、不复制它**。我做的两件事：
+- **verify 政策感知**：原来"本机有、载荷没有"就 WARN，裁剪后那 7 个（docx/pdf/pptx/xlsx/
+  feature-dev/frontend-design/skill-creator）是**设计结果**不是漂移。现在只对「既不在载荷、
+  **又不可回收**」报警；表读不到时明说读不到（不猜）。lib 里加了 `Get-InfraSkillsDoc`
+  （同目录兄弟仓库，无硬编码）+ `Get-RecoverableSkills`（容忍分组行：`lark-*`、`Anthropic … 6
+  (docx/xlsx/…)`；"没找到权威源"的行跳过；表头行按"个数列以数字开头"排除）+ `Test-RecoverableSkill`。
+- **pack 的另一半（我发现的真缺陷）**：pack 原本带"所有非 junction、非 council"的技能 ⇒ 在**装着
+  那些公开源技能的机器上重打一次，就把裁剪撤销了**（载荷自述"只带没有公开源的"当场变假话）。
+  现在 pack 也读同一张表，把可回收的留下并逐条报告，MANIFEST 记数。**表读不到时两者方向相反**：
+  verify 不敢断言可回收（只 WARN）、pack 不敢丢数据（全带 + 告警）——各自安全方向。
+  顺序有讲究：**junction 检查必须在可回收检查之前**，否则挂来的 `lark-*` 会被说成"公开源可装"
+  （结论对、理由错，MANIFEST 分类跟着错）。
+- 两个坑：.ps1 必须纯 ASCII（中文锚点用**码点**构造，`-join [char[]](0x88C5,...)`）；PowerShell
+  双引号串里 `` `a `` 是 **BEL**，夹具写 markdown 反引号要用 `[char]0x60` 拼。
+- 判据达成：verify **退出码 0** 且那 7 个不再报警（`local skills not in the payload 7 - 7
+  reinstallable from public sources, 0 other`）；harness **114/114**；pytest **478**。
+
+**夹具泄漏修复 + 临时残留清理（2026-10-04，commit `ceef741`）**：`%TEMP%` 里发现 12 个
+`fc-migration-test-*`（10-02~10-03 调试期崩溃泄漏，4.1 MB）——崩溃时脚本底部清理到不了
+（`ErrorActionPreference=Stop`）且**不吭声**，所以积累成隐形垃圾。修法三件：脚本级 `trap`
+打印完整错误记录（trap 会吞掉 PowerShell 自带错误显示，必须 `Out-String` 才有位置）并报出
+保留的夹具路径；启动时清扫**超过 24 小时**的兄弟夹具（并发运行的夹具只有几分钟大，不会误删）；
+`-KeepFixtures` 现在会报路径。同时清掉 forge-council 在 `%TEMP%` 的全部残留（13 MB：夹具 +
+更早的手写祖辈 `fc-scope-test-*`/`fc-*.ps1`、pre-vacuum 备份——内容已对照活库和 git 历史核实
+冗余、评审包——`forge-council report --id` 可重生成）。三关：harness 114/114（清扫用植入的
+3 天旧夹具验证过：删旧留新；崩溃路径用注入失败的副本验证：exit 1 + 位置 + 夹具保留）、
+pytest 478、verify ALL CHECKS PASSED。注：`%TEMP%` 另有约 2600 个 `tmp*` 目录属**别的项目**
+的测试泄漏（Quant 的 factor/ohlc、某 lecture 管道的 ep01.json 等），本仓库 0 命中，未动。
+
+**评审落地后修的两个真缺陷（2026-10-04，commit `37faa4e`）**：用户跑完真实评审后发现两处——
+① **`--context -` 用控制台编码读 stdin**（中文 Windows = GBK），管道进来的 UTF-8 上下文变乱码
+（评审时踩到的坑）；`_read_stdin_utf8` 改读 `sys.stdin.buffer` 解 UTF-8，解不开才退回控制台编码并
+在 stderr 告警。**GBK 坑是"一族"不是一条**：stdout/stderr 早已 reconfigure，stdin 当时漏了
+（见 [[forgecouncil-gbk-encoding-bug]]）。② **`--context - --project .` 静默丢上下文**：Step 0 在判
+`== '-'` 之前就把项目上下文拼到了字面量 `-` 上，导致管道文本被丢弃、话题里残留一个 `-`（在
+hos-ralph 某会话的 md 里实证）；抽 `_build_context` 先解哨兵再拼项目上下文。另修 `store.save`
+的 `except Exception` → `BaseException`（Ctrl+C 是 KeyboardInterrupt，窄子句放过它 → 0 字节
+`*.md.tmp` 残留），并加 `_sweep_stale_tmp`（>1h 的 `.md.tmp` 清掉——硬杀时根本没有清理代码
+运行）。三关：pytest 484、harness 114/114、verify ALL CHECKS PASSED。
+**顺带发现的配置项**：那几场评审多个成员 `completion=partial` 是**输出上限打满**不是 bug
+（`output_max_tokens`，当时的默认 member 4096/summary 256；**已在下一批上调，见文末**）。**我自己造的脏数据**：E2E 探针本意
+用死端口快速失败，但 CLI 仍走了活的 cc-switch 代理，在**活数据目录**建了 2 场垃圾会话
+（`870f41ce02a7`/`6d4181b8d23c`），已按 R4/R5 连带 6 轮 + 2 条 meta_review + 6 条经验 + 3 个 md
+清掉并验零孤儿。**教训：E2E 探针必须用临时 `--data-dir`，别赌"会失败"。**
+
 **待办（只剩这些，且都需要人判断）**：
 - 52 个按需技能里哪些**实际在用**（用得上就加进 `$essentialSkills`）；`vision` 与 HOS 的视觉能力
   可能重复，待 HOS 落地裁决；`lark-*`(4.6 MB)+`doc`(3.3 MB) 占 90%，若确认没被本地改过且有公开来源
@@ -108,5 +156,29 @@ verify 报四行）。载荷 `MANIFEST.txt` 现在自述 `Owner:` / `Infra docs:
 - 第 4 项（`growth/` 来源签名）按"暂不做"处理——单写者私有仓库下 `git log` 已提供 provenance。
 - 评审的 7 条 P0 / 7 条 P1 已全部落地或被显式否决（详见上面各批），无遗留。
 - 决策项：会话层到底迁不迁（见上）、`growth/` 是否要来源签名（SecurityArchitect vs SoftwareDeveloper 分歧）。
+
+**评审后跑 L2/L3（2026-10-04，commit `154d7da`）**：`calibrate --all` 把 7 条待校准清到 0
+（98 条经验 / 29 场会话；Growth 队列现在空）。校准暴露出第三个真缺陷并已修：**空回包被当成
+正常位置**——上游返回无 text 无 thinking 的响应，SDK 看来是干净的 `end_turn`（无异常），
+`extract_response_text` 于是回吐 16 字符占位符 `[empty response]`，round 把它当成员发言存下，
+`was_partial=0`、无 error（cc-connect `ec117ca2e858` 就这样丢了 SoftwareDeveloper 的整段
+Round 1，直到 L2 说 "largely empty in Round 1" 才暴露）。修法：`is_empty_response` 在调用接缝
+识别空包 → 抛 `EmptyResponseError` → 重试循环当瞬态重试（**不喂熔断器**，代理答得好好的只是没
+答内容）→ 重试尽仍空则记为成员 error。**这类"看着成功其实空"的静默失败是本仓库反复出现的一族**
+（对比评审模板回显、截断不标记）。
+
+**用户拍板后的三件（2026-10-04，commits `c64d261` / `14ca3a8`）**：
+① **输出上限上调** `member 4096→8192`、`summary 256→2048`（json 不变）——用户认可"会咬人的默认值
+不是有界是静默征税"；顺带删掉接缝里那个漂移的 `max_tokens=4096` 默认值（未指定就吃 member 预算，
+config.py 成为唯一定义处）。② **L3 `evolve --all --apply`** 6 角色（SystemArchitect/SoftwareDeveloper/
+TheOpponent/DevOpsEngineer/QaTester/DataAnalyst）已发布到 `growth/role_overrides.yaml`（+11.5 KB，
+只追加；但**加性设计会重复**——DataAnalyst 视角里 "Substantive Position First" 出现两次，是提示词
+膨胀的代价，未去重）。③ **哨兵残留修复**：`--context -` 的 bug（见上）在**更早的会话**也留了痕——
+扫描全部项目发现**共 3 场**（forge-council `390bebf29602` 10-02、hos-ralph `b9fa50a4569b` 08-21、
+`6ea178baed0b` 10-04）的话题里各有一个孤立 `-` 行；在**源头**修掉（各项目 db 的 `discussions.topic`、
+`growth/experiences.db`、渲染出的 `sessions/*.md`，并把 md 文件名里的 `注入-` 改回 `注入`），
+`growth-export` 后确认**全库零残留**。→ 回答用户问："不用去 HOS 项目发消息"——那不是 HOS 仓库里的
+东西，是 ForgeCouncil 自己的数据（`~/.forge-council/projects/hos-ralph/`），在这边直接改才对；
+去 HOS 发消息只会触发一场**新**讨论，改不了已存的记录。备份在 `%TEMP%/fc-hos-fix-20261004/`。
 
 相关：[[forgecouncil-payload-scope-2026-10]]、[[forgecouncil-migration-payload-2026-09]]。

@@ -1,7 +1,6 @@
 # Idiom-V6 启动前：评审 HOS-Ralph 与离线成语 App 从需求、AI编排、状态机、构建、验证到恢复的整套协同方式，防止第六次重蹈停滞和重启
 
 ## 上下文（由调用方注入）
--
 
 ### 项目路径
 `D:/ProgramData/Projects/HOS-Ralph`

@@ -1,69 +1,35 @@
 ﻿ForgeCouncil migration payload
-Packed:  2026-10-03 21:16:05
+Packed:  2026-10-04 23:55:48
 Host:    MATEBOOK-X-PRO
 Source:  C:\Users\BenH
 
 Owner:         BenHPM/forge-council (the payload carrier; this is machine-level data)
 Infra docs:    BenHPM/workstation (skills inventory, carry list, machine setup)
 Memory scope:  this-project
-Skills:        none installed by default; the rest are install-on-demand
-               carried: only skills with no public source - the recoverability
-               table (which skill comes back from where) is BenHPM/workstation skills.md
-Not carried:   7 skill(s) reinstallable from public sources (see the recoverability 
-               table in BenHPM/workstation skills.md); reports/*.md (derived - 'forge-council report --id <id>')
-               skills that are links into another repo (re-link them there instead)
-  linked skill: caihui-mcp -> D:\Projects\Quant\.claude\skills\caihui-mcp
-  linked skill: experiment-methodology -> D:\Projects\Quant\.claude\skills\experiment-methodology
-  linked skill: kline-data-health -> D:\Projects\Quant\.claude\skills\kline-data-health
-  linked skill: lark-approval -> C:\Users\BenH\.agents\skills\lark-approval
-  linked skill: lark-apps -> C:\Users\BenH\.agents\skills\lark-apps
-  linked skill: lark-attendance -> C:\Users\BenH\.agents\skills\lark-attendance
-  linked skill: lark-base -> C:\Users\BenH\.agents\skills\lark-base
-  linked skill: lark-calendar -> C:\Users\BenH\.agents\skills\lark-calendar
-  linked skill: lark-contact -> C:\Users\BenH\.agents\skills\lark-contact
-  linked skill: lark-doc -> C:\Users\BenH\.agents\skills\lark-doc
-  linked skill: lark-drive -> C:\Users\BenH\.agents\skills\lark-drive
-  linked skill: lark-event -> C:\Users\BenH\.agents\skills\lark-event
-  linked skill: lark-im -> C:\Users\BenH\.agents\skills\lark-im
-  linked skill: lark-mail -> C:\Users\BenH\.agents\skills\lark-mail
-  linked skill: lark-markdown -> C:\Users\BenH\.agents\skills\lark-markdown
-  linked skill: lark-meeting -> C:\Users\BenH\.agents\skills\lark-meeting
-  linked skill: lark-minutes -> C:\Users\BenH\.agents\skills\lark-minutes
-  linked skill: lark-note -> C:\Users\BenH\.agents\skills\lark-note
-  linked skill: lark-okr -> C:\Users\BenH\.agents\skills\lark-okr
-  linked skill: lark-openapi-explorer -> C:\Users\BenH\.agents\skills\lark-openapi-explorer
-  linked skill: lark-shared -> C:\Users\BenH\.agents\skills\lark-shared
-  linked skill: lark-sheets -> C:\Users\BenH\.agents\skills\lark-sheets
-  linked skill: lark-skill-maker -> C:\Users\BenH\.agents\skills\lark-skill-maker
-  linked skill: lark-slides -> C:\Users\BenH\.agents\skills\lark-slides
-  linked skill: lark-task -> C:\Users\BenH\.agents\skills\lark-task
-  linked skill: lark-vc -> C:\Users\BenH\.agents\skills\lark-vc
-  linked skill: lark-vc-agent -> C:\Users\BenH\.agents\skills\lark-vc-agent
-  linked skill: lark-whiteboard -> C:\Users\BenH\.agents\skills\lark-whiteboard
-  linked skill: lark-wiki -> C:\Users\BenH\.agents\skills\lark-wiki
-  linked skill: lark-workflow-meeting-summary -> C:\Users\BenH\.agents\skills\lark-workflow-meeting-summary
-  linked skill: lark-workflow-standup-report -> C:\Users\BenH\.agents\skills\lark-workflow-standup-report
-  linked skill: sim-trading-orchestrator -> D:\Projects\Quant\.claude\skills\sim-trading-orchestrator
-  linked skill: vision -> D:\Projects\workstation\skills\vision
+Not carried:   everything else in ~/.claude is machine-level and deployed by
+               BenHPM/workstation setup.ps1 (its claude-home/ and skills/ hold the
+               source): CLAUDE.md, the sound hook + its mp3s, settings.json, and
+               every skill. This payload carries no skill, under any name.
+               reports/*.md (derived - 'forge-council report --id <id>')
 Databases:     vacuumed (WAL checkpointed; freed pages reclaimed)
   memory dir: forgecouncil
 
-claude-home          37 file(s)      253,010 bytes
-forge-council        47 file(s)    9,684,341 bytes
+claude-home          26 file(s)       90,389 bytes
+forge-council        49 file(s)   10,747,288 bytes
 
-TOTAL                84 file(s)    9,937,351 bytes
+TOTAL                75 file(s)   10,837,677 bytes
 
 Per-project payload (session .md count must match the audit baseline):
   balloonstamp             db    425,984 bytes   sessions/    2 md
-  cc-connect               db    122,880 bytes   sessions/    1 md
+  cc-connect               db    446,464 bytes   sessions/    2 md
   forge-council            db  1,040,384 bytes   sessions/    7 md
-  hos-ralph                db    950,272 bytes   sessions/    6 md
+  hos-ralph                db  1,232,896 bytes   sessions/    7 md
   idiom-v6                 db          0 bytes   sessions/    0 md
   noteforge                db    495,616 bytes   sessions/    3 md
   quant                    db  2,371,584 bytes   sessions/   11 md
 
 Critical file hashes (SHA256) - verify after restore:
-  growth\experiences.db            4FE7F2743C9256A66419EB4376C6108423341ED33FB3CF9A12832858AC5D10FC
-  growth\role_overrides.yaml       05929938F41F927DE2072F3F2FFAFC84C4FA90558F6041C6E6FDDF3778563B91
+  growth\experiences.db            4653BBC207A5A37634DF29B30898DCCC4DD047B3D8FDF86329629CC73A02B0A8
+  growth\role_overrides.yaml       C60E80999B36A2239F668AF78F851806161C3812C73562DFDE78A5BC5A57A663
 
 Credential scan hits: 0
