@@ -33,6 +33,21 @@ param(
 $ErrorActionPreference = "Stop"
 if (-not $RepoRoot) { $RepoRoot = Split-Path -Parent $PSScriptRoot }
 
+# A run that dies mid-flight cannot reach the cleanup at the bottom of this file,
+# so its fixture stays behind - deliberately, it is the evidence. But it must say
+# so, or it becomes invisible litter (12 of these were found in %TEMP% on 2026-10-04,
+# from two days of debugging this harness).
+$script:FixturePath = ""
+trap {
+    # Out-String, not just .Exception.Message: a trap suppresses PowerShell's own
+    # error display, and without the position a crash is much harder to place.
+    Write-Host ($_ | Out-String).Trim()
+    if ($script:FixturePath -and (Test-Path $script:FixturePath)) {
+        Write-Host ("CRASH - fixture kept for inspection: " + $script:FixturePath)
+    }
+    exit 1
+}
+
 . (Join-Path $PSScriptRoot "lib\payload-common.ps1")
 . (Join-Path $PSScriptRoot "lib\secret-patterns.ps1")
 
@@ -132,6 +147,17 @@ con.close()
 }
 
 $Fixture = Join-Path $env:TEMP ("fc-migration-test-" + $PID)
+$script:FixturePath = $Fixture
+
+# Sweep what crashed runs left behind, so they cannot accumulate. Never a live one:
+# a concurrent run's fixture is minutes old, and only day-old orphans are touched.
+Get-ChildItem -Path $env:TEMP -Directory -Filter "fc-migration-test-*" -ErrorAction SilentlyContinue |
+    Where-Object { $_.LastWriteTime -lt (Get-Date).AddHours(-24) } |
+    ForEach-Object {
+        Write-Host ("sweeping stale fixture: " + $_.FullName)
+        Remove-Item $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
 $Repo = Join-Path $Fixture "forge-council"
 $Payload = Join-Path $Repo "migration"
 $Slug = Get-ProjectSlug $Repo
@@ -578,7 +604,8 @@ Assert "reports reclaimable space" (($out9 -replace "\s+", " ") -match "reclaima
 
 # -- summary -----------------------------------------------------------------
 Write-Host ""
-if (-not $KeepFixtures -and (Test-Path $Fixture)) { Remove-Item $Fixture -Recurse -Force }
+if ($KeepFixtures) { Write-Host ("fixture kept: " + $Fixture) }
+elseif (Test-Path $Fixture) { Remove-Item $Fixture -Recurse -Force }
 Write-Host ("RESULT: {0} passed, {1} failed" -f $script:Passed, $script:Failed)
 if ($script:Failed -gt 0) { exit 1 }
 exit 0
