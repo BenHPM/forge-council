@@ -112,14 +112,18 @@ def _normalize_api_key(raw_key: str | None) -> str:
 
 
 # Output ceilings (max_tokens) per call class. A ceiling only - billing is actual
-# usage. Configurable because the right ceiling depends on the upstream model:
-# 2026-10-02, a provider whose answers run long hit 4096 on EVERY member response
-# and 256 on EVERY round summary, so arguments were cut mid-sentence and the
-# summaries the next round reads were cut too. The engine marks truncation, but a
-# ceiling nobody can raise leaves the mark as the only remedy.
+# usage, so a generous ceiling costs nothing unless the model actually needs it.
+# Configurable because the right ceiling depends on the upstream model.
+#
+# Raised 2026-10-04: the original 4096/256 turned out to be a *binding* bound,
+# not a safety net. Two context-rich reviews (cc-connect ec117ca2e858,
+# hos-ralph 6ea178baed0b) truncated 21 and 17 responses respectively - every
+# member reply and both round summaries were cut mid-sentence, so round 2
+# argued from cut-off summaries. A default that a normal review cannot stay
+# under is not a bound, it is a silent tax on every discussion.
 DEFAULT_OUTPUT_BUDGETS: dict[str, int] = {
-    "member": 4096,     # one expert's response in one round
-    "summary": 256,     # per-member summary carried into the next round
+    "member": 8192,     # one expert's response in one round
+    "summary": 2048,    # per-member summary carried into the next round
     "json": 16384,      # synthesis / meta-review / calibration (JSON extraction paths)
 }
 

@@ -199,11 +199,15 @@ FORGE_COUNCIL_PROXY_HEADERS="x-opencode-session={uuid}"
 # config.yaml（或 FORGE_COUNCIL_MAX_TOKENS_MEMBER / _SUMMARY / _JSON）
 output_max_tokens:
   member: 8192      # 单个专家一轮的回复
-  summary: 512      # 喂给下一轮的成员摘要
+  summary: 2048     # 喂给下一轮的成员摘要
   json: 16384       # 综合 / 元评审 / 校准（JSON 提取路径，见 R1）
 ```
 
-默认 4096 / 256 / 16384；非法值（非数字、超出 16..200000）回落到默认并告警，不把垃圾上限发给上游。
+**默认 8192 / 2048 / 16384**（2026-10-04 上调）。原先 4096 / 256 被证明是**会咬人的默认值**：
+两场上下文很重的评审（cc-connect `ec117ca2e858`、hos-ralph `6ea178baed0b`）分别截断 **21 和 17**
+条响应——几乎全员全轮次，第二轮是读着被截断的摘要继续辩论的。一个**正常评审都待不住的默认值**
+不是"有界"，是对每场讨论静默征税。非法值（非数字、超出 16..200000）回落到默认并告警，不把垃圾
+上限发给上游。
 `_call_with_reliability` 每次遇到 `stop_reason == "max_tokens"` 都记一条账，讨论结束时若有账：
 **写入 `partial_reasons` + `completion=partial`**（CLI 会打印，事件即持久化），
 判据：任何一次讨论打满上限，会话记录里必须能查到原因，而不是只在某段文本尾部留个标记。

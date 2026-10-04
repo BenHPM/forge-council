@@ -471,7 +471,7 @@ the original task.  If a field has nothing to report, use an empty list ("[]")."
         model_id: str,
         messages: list[dict],
         system: str | None = None,
-        max_tokens: int = 4096,
+        max_tokens: int | None = None,
     ) -> str:
         """Call a model through the full reliability stack.
 
@@ -480,6 +480,9 @@ the original task.  If a field has nothing to report, use an empty list ("[]")."
         handling, and the circuit breaker apply uniformly — no call path
         bypasses the breaker.
         """
+        # No stale magic number here: an unspecified ceiling resolves to the
+        # member budget, so there is one source of truth (config.py).
+        max_tokens = max_tokens or self.output_budgets["member"]
         last_error: Exception | None = None
 
         for attempt in range(1, self.max_retries + 2):

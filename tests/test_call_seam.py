@@ -507,3 +507,36 @@ class TestEmptyResponse:
             # The only member failed, so the round raises rather than silently
             # storing "[empty response]" as its position.
             await engine._round(session, round_number=1)
+
+
+class TestSeamBudgetDefault:
+    """The seam's unspecified ceiling is the member budget, not a magic number.
+
+    It used to default to a hard-coded 4096 that drifted from
+    DEFAULT_OUTPUT_BUDGETS["member"]; an unspecified call now resolves the one
+    source of truth in config.py.
+    """
+
+    @pytest.mark.asyncio
+    async def test_unspecified_max_tokens_uses_member_budget(self) -> None:
+        from forge_council.config import DEFAULT_OUTPUT_BUDGETS
+
+        engine = CouncilEngine()
+        engine.client = MagicMock()
+        seen: dict[str, object] = {}
+
+        async def _create(**kwargs):
+            seen.update(kwargs)
+            block = MagicMock()
+            block.text = "ok"
+            response = MagicMock()
+            response.content = [block]
+            response.stop_reason = "end_turn"
+            return response
+
+        engine.client.messages.create = _create  # type: ignore[assignment]
+        await engine._call_with_reliability(
+            "some-model", messages=[{"role": "user", "content": "hi"}]
+        )
+        assert seen["max_tokens"] == DEFAULT_OUTPUT_BUDGETS["member"]
+        assert DEFAULT_OUTPUT_BUDGETS["member"] == 8192
