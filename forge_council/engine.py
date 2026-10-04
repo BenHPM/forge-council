@@ -11,7 +11,12 @@ from typing import Any
 from anthropic import APIConnectionError, APIStatusError, RateLimitError
 
 from forge_council.config import _normalize_api_key, build_async_client, get_output_budgets
-from forge_council.json_utils import extract_json, extract_response_text
+from forge_council.json_utils import (
+    EmptyResponseError,
+    extract_json,
+    extract_response_text,
+    is_empty_response,
+)
 from forge_council.memory import RoleMemory
 from forge_council.members import auto_select_roster, categorize_topic
 from forge_council.model_allocation import (
@@ -498,6 +503,17 @@ the original task.  If a field has nothing to report, use an empty list ("[]")."
                     timeout=self.timeout,
                 )
                 self._circuit_breaker.record_success()
+                # A silent empty reply (no text, no thinking) is a clean
+                # end_turn to the SDK, so nothing else flags it.  Treat it as
+                # a failed call: it retries here and, if it keeps happening,
+                # surfaces as this member's error instead of being stored as
+                # the "[empty response]" placeholder — which would masquerade
+                # as a position and poison the L1 experience store.
+                if is_empty_response(response):
+                    raise EmptyResponseError(
+                        f"{model_id} returned no content "
+                        f"(stop_reason={getattr(response, 'stop_reason', None)!r})"
+                    )
                 text = extract_response_text(response)
                 # Truncation honesty: a max_tokens stop means the response was
                 # cut mid-stream.  HOS-Ralph 2026-09-08 flagged a synthesis
@@ -541,6 +557,16 @@ the original task.  If a field has nothing to report, use an empty list ("[]")."
                     "[%s] connection error on attempt %d: %s", model_id, attempt, exc
                 )
                 self._circuit_breaker.record_failure()
+
+            except EmptyResponseError as exc:
+                # Empty content is usually a transient upstream hiccup, so
+                # retry.  It is deliberately NOT fed to the circuit breaker:
+                # the proxy answered fine, it just answered nothing, and
+                # tripping the breaker here would abort the whole discussion.
+                last_error = exc
+                logger.warning(
+                    "[%s] empty response on attempt %d — retrying", model_id, attempt
+                )
 
             except Exception as exc:
                 last_error = exc

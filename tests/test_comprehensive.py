@@ -1064,9 +1064,15 @@ class TestPublicAPI:
         engine = CouncilEngine()
         # Hermetic: replace the real AsyncAnthropic client and the
         # direct-client synthesis/meta-review paths so no proxy call is made.
+        # The stub must return a response with real content — an empty-content
+        # response is now treated as a failed call (see test_call_seam.py).
+        stub_block = MagicMock()
+        stub_block.text = "A mocked member position."
+        stub_response = MagicMock()
+        stub_response.content = [stub_block]
         engine.client = MagicMock()
         engine.client.messages = MagicMock()
-        engine.client.messages.create = AsyncMock()
+        engine.client.messages.create = AsyncMock(return_value=stub_response)
         engine._synthesize = AsyncMock(return_value="Mock synthesis.")
         engine._meta_review = AsyncMock(return_value=None)
         session = engine.build_session(

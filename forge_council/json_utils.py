@@ -6,7 +6,33 @@ import json
 import re
 from typing import Any
 
-__all__ = ["extract_json", "extract_response_text"]
+__all__ = ["extract_json", "extract_response_text", "is_empty_response", "EmptyResponseError"]
+
+
+class EmptyResponseError(RuntimeError):
+    """The model returned no text and no thinking content at all."""
+
+
+def is_empty_response(response: Any) -> bool:
+    """True when a response carries neither text nor thinking content.
+
+    A silent empty reply arrives as a perfectly clean SDK response
+    (``stop_reason=end_turn``, no exception), so nothing downstream notices
+    on its own: the engine would store the 16-char ``"[empty response]"``
+    placeholder as if it were the member's position.  That happened in the
+    2026-10-04 cc-connect review — a member lost its whole Round-1 position
+    and the loss only surfaced later, when L2 calibration called the note
+    "largely empty in Round 1".  Callers use this to fail the call instead,
+    so it retries and, if it persists, is recorded as a member error.
+
+    Thinking blocks count as content, matching ``extract_response_text``.
+    """
+    for block in getattr(response, "content", None) or []:
+        for attr in ("text", "thinking"):
+            value = getattr(block, attr, None)
+            if isinstance(value, str) and value.strip():
+                return False
+    return True
 
 
 def extract_response_text(response: Any) -> str:

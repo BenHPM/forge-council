@@ -402,3 +402,108 @@ class TestTruncationMarker:
             "some-model", messages=[{"role": "user", "content": "hi"}]
         )
         assert "truncated" not in text
+
+
+class TestEmptyResponse:
+    """A silent empty reply must fail the call, not become a fake position.
+
+    2026-10-04: the cc-connect review stored a member's Round-1 slot as the
+    16-char "[empty response]" placeholder and reported the round as clean
+    (was_partial=0, no error).  The member's whole first-round position was
+    lost, and it only surfaced later when L2 calibration described the note
+    as "largely empty in Round 1".  The seam now notices emptiness itself.
+    """
+
+    def _empty_response(self):
+        response = MagicMock()
+        response.content = []
+        response.stop_reason = "end_turn"
+        return response
+
+    def _text_response(self, text: str = "a real position"):
+        block = MagicMock()
+        block.text = text
+        response = MagicMock()
+        response.content = [block]
+        response.stop_reason = "end_turn"
+        return response
+
+    def test_is_empty_response_classifies(self) -> None:
+        from forge_council.json_utils import is_empty_response
+
+        assert is_empty_response(self._empty_response()) is True
+
+        blank = MagicMock()
+        blank_block = MagicMock()
+        blank_block.text = "   \n  "
+        blank.content = [blank_block]
+        assert is_empty_response(blank) is True
+
+        assert is_empty_response(self._text_response()) is False
+
+        # A thinking-only block still counts as content (matches extract_response_text).
+        thinking = MagicMock(spec=[])  # no `text` attribute
+        thinking.thinking = "deliberation"
+        resp = MagicMock()
+        resp.content = [thinking]
+        assert is_empty_response(resp) is False
+
+    @pytest.mark.asyncio
+    async def test_empty_response_is_retried_then_succeeds(self) -> None:
+        """A transient empty reply retries and does not trip the breaker."""
+        engine = CouncilEngine()
+        engine.client = MagicMock()
+        engine.max_retries = 2
+        engine.retry_delay = 0.0
+        calls = {"n": 0}
+
+        async def _create(**kwargs):
+            calls["n"] += 1
+            return self._empty_response() if calls["n"] == 1 else self._text_response()
+
+        engine.client.messages.create = _create  # type: ignore[assignment]
+        text = await engine._call_with_reliability(
+            "some-model", messages=[{"role": "user", "content": "hi"}]
+        )
+        assert text == "a real position"
+        assert calls["n"] == 2
+        assert engine._circuit_breaker.failures == 0, (
+            "an empty reply must not count as a proxy failure"
+        )
+
+    @pytest.mark.asyncio
+    async def test_persistent_empty_response_raises(self) -> None:
+        """Retries exhausted → EmptyResponseError, so the round records an error."""
+        from forge_council.json_utils import EmptyResponseError
+
+        engine = CouncilEngine()
+        engine.client = MagicMock()
+
+        async def _create(**kwargs):
+            return self._empty_response()
+
+        engine.client.messages.create = _create  # type: ignore[assignment]
+        engine.max_retries = 1
+        engine.retry_delay = 0.0
+        with pytest.raises(EmptyResponseError):
+            await engine._call_with_reliability(
+                "some-model", messages=[{"role": "user", "content": "hi"}]
+            )
+
+    @pytest.mark.asyncio
+    async def test_empty_member_response_marks_round_partial(self) -> None:
+        """End to end: an empty member reply becomes a recorded error."""
+        engine = CouncilEngine()
+        engine.client = MagicMock()
+
+        async def _create(**kwargs):
+            return self._empty_response()
+
+        engine.client.messages.create = _create  # type: ignore[assignment]
+        engine.max_retries = 0
+        engine.retry_delay = 0.0
+        session = engine.build_session("topic", [AgentRole.ARCHITECT])
+        with pytest.raises(RuntimeError):
+            # The only member failed, so the round raises rather than silently
+            # storing "[empty response]" as its position.
+            await engine._round(session, round_number=1)
