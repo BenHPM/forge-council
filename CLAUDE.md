@@ -145,7 +145,7 @@ ForgeCouncil 提供 7 个 skill，均通过 `USE WHEN` 描述中的关键词触�
 - Codex / Gemini CLI / OpenCode：由 `forge install` 部署到 `.codex/`、`.gemini/`、`.opencode/`（均 gitignore，视为构建产物，不手改）。
 - **不要把技能复制进 `.agents/` 等第三方发现目录——副本会漂移。** 需要时让工具直接读 `skills/`，或在工具侧建立指向 `skills/` 的链接/重定向。
 
-同一条原则适用于本仓库的指令文件：`CLAUDE.md` 是唯一维护源，`AGENTS.md` / `GEMINI.md` 只是指针。
+同一条原则适用于本仓库的指令文件：`CLAUDE.md` 是唯一维护源，`AGENTS.md` 只是指针。
 
 ## 智能体 Markdown 文件（`agents/*.md`）
 
