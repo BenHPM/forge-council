@@ -44,9 +44,21 @@ make install
 
 ## Git
 
-约定式提交：`type: description`。小写，末尾不加句号，不加 scope。
+约定式提交：`type(scope): description`。小写，末尾不加句号。scope 可省。
 
 类型：`feat`、`fix`、`docs`、`chore`、`refactor`、`test`。
+
+### 跳过 CI
+
+私人仓库里，纯备份用途的推送不必惊动流水线 —— 在提交信息里带上 `[skip ci]`（GitHub 原生识别，`[ci skip]` / `[no ci]` 同效）：
+
+```sh
+git commit -m "chore(memory): sync project memory [skip ci]"
+```
+
+也可以用末尾的 `skip-checks:true` trailer，须排在其他 trailer 之后（本仓库惯例是先写 `Co-Authored-By`）。跳过标记只作用于**带它的那一个 commit**，不影响后续推送。
+
+**真改了代码就别带。** 本机没装 gitleaks / shellcheck / pre-commit（见 [docs/deployment.md](docs/deployment.md)），`.github/workflows/quality.yaml` 是唯一的把关处 —— 跳过它，这次改动就没有任何检查。
 
 ## 拉取请求
 
