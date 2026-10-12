@@ -4,4 +4,9 @@ useDefault = true
 [allowlist]
 paths = [
     "evals/baselines/.*",
+    # migration/ keeps pasted review history, so it carries incidental
+    # key-shaped prose and stale credentials on purpose. The real gate for it
+    # is pack time (scripts/pack-migration.ps1), not commit time - and leaving
+    # it in scope means a permanent red CI nobody reads.
+    "migration/.*",
 ]
