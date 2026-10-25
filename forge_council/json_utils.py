@@ -25,7 +25,9 @@ def is_empty_response(response: Any) -> bool:
     "largely empty in Round 1".  Callers use this to fail the call instead,
     so it retries and, if it persists, is recorded as a member error.
 
-    Thinking blocks count as content, matching ``extract_response_text``.
+    Thinking blocks count as content: ``extract_response_text`` falls back to
+    them when a provider returns no text block, so a thinking-only reply is
+    usable rather than empty.
     """
     for block in getattr(response, "content", None) or []:
         for attr in ("text", "thinking"):
@@ -36,14 +38,34 @@ def is_empty_response(response: Any) -> bool:
 
 
 def extract_response_text(response: Any) -> str:
-    """Extract text content from an Anthropic API response."""
-    texts = []
+    """Extract the model's answer from an Anthropic API response.
+
+    Text blocks are the answer; thinking blocks are private deliberation.  The
+    old behaviour concatenated both, which leaked planning preambles ("The user
+    wants…", "Let me draft…") into round context, synthesis, saved reports and
+    the L1 experience store — and, because thinking shares the ``max_tokens``
+    ceiling, it silently spent the output budget before the answer was written.
+    The 2026-10-24 Quant and cc-connect reviews each carried 30-50 such lines.
+
+    Prefer text blocks.  Fall back to thinking only when the provider returned
+    no usable text at all (some gateways put the whole reply in a thinking
+    block); returning that is still better than ``"[empty response]"``.
+    """
+    texts: list[str] = []
+    thinking: list[str] = []
     for block in response.content:
-        if hasattr(block, "text"):
-            texts.append(block.text)
-        elif hasattr(block, "thinking"):
-            texts.append(block.thinking)
-    return "\n".join(texts) if texts else "[empty response]"
+        text = getattr(block, "text", None)
+        if isinstance(text, str) and text.strip():
+            texts.append(text)
+            continue
+        thought = getattr(block, "thinking", None)
+        if isinstance(thought, str) and thought.strip():
+            thinking.append(thought)
+    if texts:
+        return "\n".join(texts)
+    if thinking:
+        return "\n".join(thinking)
+    return "[empty response]"
 
 
 def extract_json(text: str) -> dict[str, Any]:

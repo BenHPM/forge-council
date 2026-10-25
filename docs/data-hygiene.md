@@ -21,6 +21,19 @@
 | 渲染测试 | hos-ralph 库"测试话题 │ box-drawing"等 3 条 | GBK 修复期的验证运行，话题以"测试"开头 |
 | L1 错标 | 3 条经验标 `documents` 实属 hos-ralph | CWD autodetect 与显式 --data-dir 分叉（已修，engine 级 project_name 贯通） |
 
+## 污染事件实录（2026-10-25：思考块泄漏进报告与 L1）
+
+| 类型 | 规模 | 根因 |
+|------|------|------|
+| L1 position 是计划前言 | 115 条中 74 条（64%），其中 58 条已校准 | `extract_response_text` 把 `thinking` 块和正文块拼在一起；`_record_experiences` 直接取首行，于是 "The user wants…/Let me draft…" 成了专家立场 |
+| 报告/综合含思考前言 | 2026-10-24 两次调用分别 48 / 32 处 | 同上：轮次上下文、synthesis、落盘报告都拿到了拼接文本 |
+| 项目归属错位 | cc-connect 的部署对齐评审落在 `forge-council` 库 | 调用方为了执行 CLI 而 `cd` 进本仓库；数据身份只看 CWD 的 git origin |
+
+处理：`extract_response_text` 改为优先正文块、仅无正文时回退思考块；新增
+`data_quality.py`（前言检测 + 旧数据标记法修复）；`forge-council audit --repair`
+修复 60 条可从会话响应重建的 L1 文本，并**重置这 60 条的 L2 校准**（旧 outcome
+是对着前言判的，必须重判）。14 条响应里找不到判据标记，保持原样并报告。
+
 ## 规则
 
 ### R1：测试永不触碰真实数据根
@@ -81,6 +94,13 @@ R3 与 R5 不再只靠人记得：`scripts/verify-deployment.ps1` 的 `data hygi
 3. 删除会话时同步删经验（R5），并把所在库回收掉——否则刚删的内容又留在文件里。
 
 R4（重复话题保留最完整一条）仍是人工判断，没有自动化——它需要语义判断，规则化会误伤。
+
+### R8：L1 文本必须是立场，不是模型的提纲
+
+`position` 若以 "The user wants / Let me / We need…" 开头，说明捕获到的是思考块或
+计划前言。L2 会把它当立场评分，L3 会据此进化角色——噪声会被放大成"经验"。
+新数据由提取层保证；旧数据用 `forge-council audit` 自查，`--repair` 修复并重置校准。
+修复后必须重跑 `forge-council calibrate --all`，否则成长层会缺一段 L2。
 
 ## 基线快照（2026-09-09 清理后）
 

@@ -35,6 +35,7 @@ forge-council dimension-add <name> --display-name "名称" --description "描述
 forge-council growth-status                                           # 成长基线：本地 vs 仓库（pull/push 各会带进什么）
 forge-council growth-export                                           # 发布本机成长到 growth/（然后 git add growth && git commit）
 forge-council growth-import                                           # 吸收仓库成长基线（新机器 / git pull 之后）
+forge-council audit [--repair]                                        # 数据质量审计：L1 计划前言/未校准积压/退化会话；--repair 重建旧经验文本并重置其 L2
 ```
 
 ## 可用角色
@@ -68,6 +69,7 @@ forge_council/      运行时引擎（Python 包，提供 forge-council CLI）
   config.py         配置加载
   data_dir.py       集中式数据目录解析（按项目自动隔离）
   memory.py         角色经验存储（L1）
+  data_quality.py   L1 文本质量检测与旧数据修复（计划前言/模板行识别）
   evolution.py      L3 角色进化（只追加：视角加句、提示框架插在 {perspective} 前）
   growth_sync.py    成长基线同步（growth/ 的并集导出与吸收）
   calibration.py    L2 校准

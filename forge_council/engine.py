@@ -11,6 +11,7 @@ from typing import Any
 from anthropic import APIConnectionError, APIStatusError, RateLimitError
 
 from forge_council.config import _normalize_api_key, build_async_client, get_output_budgets
+from forge_council.data_quality import derive_experience_text
 from forge_council.json_utils import (
     EmptyResponseError,
     extract_json,
@@ -43,6 +44,7 @@ from forge_council.roles import REVIEW_DIMENSIONS, ROLE_PERSPECTIVES, ROLE_PROMP
 logger = logging.getLogger(__name__)
 
 __all__ = ["CouncilEngine", "ModelTier"]
+
 
 
 def _log_event(level: str, event: str, **fields: Any) -> None:
@@ -1343,11 +1345,9 @@ the original task.  If a field has nothing to report, use an empty list ("[]")."
             if member.id in last_round.errors:
                 continue
 
-            # Extract position (first line) and reasoning (rest) separately
-            lines = response.strip().split("\n")
-            position = lines[0][:200] if lines else ""
-            # Reasoning: remaining lines, condensed
-            reasoning = " ".join(line.strip() for line in lines[1:5])[:300] if len(lines) > 1 else position[:200]
+            position, reasoning = derive_experience_text(response)
+            if not position:
+                continue
 
             experience = Experience(
                 role=member.role,

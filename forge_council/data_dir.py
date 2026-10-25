@@ -46,6 +46,7 @@ __all__ = [
     "resolve_growth_db_path",
     "resolve_growth_overrides_path",
     "detect_project_name",
+    "detect_project_name_at",
     "project_identity",
 ]
 
@@ -90,6 +91,50 @@ def detect_project_name() -> str:
     if root is not None:
         return _sanitize_name(root.name)
     return _sanitize_name(Path.cwd().name)
+
+
+def detect_project_name_at(path: str | Path) -> str:
+    """Detect the project name of *path* without changing the process CWD.
+
+    Same resolution order as :func:`detect_project_name` (git origin, then repo
+    root, then directory name), but evaluated inside *path*.  Used to warn when
+    the reviewed project and the session's data project diverge — e.g. a caller
+    ``cd``-ing into the ForgeCouncil repo to run the CLI while reviewing another
+    project, which records the discussion under the wrong project.
+    """
+    target = Path(path)
+    if not target.exists():
+        return _sanitize_name(target.name)
+
+    remote = _git_output(target, ["git", "remote", "get-url", "origin"])
+    if remote:
+        name = remote.rstrip("/").split("/")[-1]
+        if name.endswith(".git"):
+            name = name[:-4]
+        if name:
+            return _sanitize_name(name)
+
+    root = _git_output(target, ["git", "rev-parse", "--show-toplevel"])
+    if root:
+        return _sanitize_name(Path(root).name)
+    return _sanitize_name(target.resolve().name if target.exists() else target.name)
+
+
+def _git_output(cwd: str | Path, command: list[str]) -> str | None:
+    """Run a git command in *cwd* and return stripped stdout, or None."""
+    try:
+        result = subprocess.run(
+            command,
+            cwd=str(cwd),
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+        return None
+    if result.returncode == 0:
+        return result.stdout.strip() or None
+    return None
 
 
 def _git_remote_url() -> str | None:

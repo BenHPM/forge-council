@@ -239,6 +239,46 @@ class RoleMemory:
 
         return _with_retry(_do_update)
 
+    def update_text(self, experience_id: str, position: str, reasoning_summary: str) -> bool:
+        """Rewrite an experience's position/reasoning (data-quality repair).
+
+        Used by ``forge-council audit --repair`` for rows recorded before the
+        thinking-block extraction fix, where ``position`` held the model's
+        planning preamble instead of its stance.
+        """
+        def _do_update():
+            with sqlite3.connect(self.db_path) as conn:
+                cursor = conn.execute(
+                    """UPDATE experiences
+                       SET position = ?, reasoning_summary = ?
+                       WHERE id = ?""",
+                    (position, reasoning_summary, experience_id),
+                )
+                conn.commit()
+                return cursor.rowcount > 0
+
+        return _with_retry(_do_update)
+
+    def reset_calibration(self, experience_id: str) -> bool:
+        """Clear an outcome that was judged against corrupted position text.
+
+        Repair without a reset would leave an outcome whose evidence (the old
+        position) no longer exists, which is worse than uncalibrated: L3 would
+        evolve from a verdict about text the store no longer contains.
+        """
+        def _do_update():
+            with sqlite3.connect(self.db_path) as conn:
+                cursor = conn.execute(
+                    """UPDATE experiences
+                       SET outcome = NULL, outcome_notes = '', calibrated_at = NULL
+                       WHERE id = ?""",
+                    (experience_id,),
+                )
+                conn.commit()
+                return cursor.rowcount > 0
+
+        return _with_retry(_do_update)
+
     def delete_session(self, session_id: str) -> int:
         """Remove all experiences recorded for a session (orphan cleanup).
 

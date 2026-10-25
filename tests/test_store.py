@@ -118,3 +118,32 @@ class TestDiscussionStore:
             store.save(session)
 
         assert list((tmp_path / "sessions").glob("*.md.tmp")) == []
+
+
+def test_list_degraded_reports_partial_and_failed_only(tmp_path):
+    """The audit needs degradation reasons; list_recent carries neither."""
+    from forge_council.engine import CouncilEngine
+    from forge_council.models import AgentRole, DiscussionRound
+
+    store = DiscussionStore(db_path=tmp_path / "test.db")
+    engine = CouncilEngine()
+
+    def _save(topic: str, completion: str, reasons: list[str]):
+        session = engine.build_session(topic, [AgentRole.ARCHITECT])
+        session.rounds.append(
+            DiscussionRound(round_number=1, responses={"m": "r"})
+        )
+        session.synthesis = "s"
+        session.completion = completion
+        session.partial_reasons = reasons
+        store.save(session)
+
+    _save("clean", "complete", [])
+    _save("degraded", "partial", ["one member hit the output ceiling"])
+    _save("broken", "failed", ["all members failed"])
+
+    rows = store.list_degraded()
+    by_topic = {r["topic"]: r for r in rows}
+    assert set(by_topic) == {"degraded", "broken"}
+    assert "output ceiling" in by_topic["degraded"]["partial_reasons"]
+    assert by_topic["broken"]["completion"] == "failed"

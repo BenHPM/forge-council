@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import sys
 from pathlib import Path
 from typing import Any, Callable, Sequence
@@ -20,7 +21,15 @@ from rich.text import Text
 
 from forge_council.calibration import calibrate_session
 from forge_council.config import get_default_roles, get_defaults, get_proxy_url
-from forge_council.data_dir import resolve_data_dir, resolve_db_path, resolve_growth_overrides_path
+from forge_council.data_dir import (
+    DEFAULT_DATA_ROOT,
+    detect_project_name,
+    detect_project_name_at,
+    resolve_data_dir,
+    resolve_db_path,
+    resolve_growth_overrides_path,
+)
+from forge_council.data_quality import derive_legacy_experience_text, looks_like_planning
 from forge_council.engine import CouncilEngine, ModelTier
 from forge_council.evolution import EvolutionReport, EvolutionWriter
 from forge_council.members import auto_select_roster
@@ -37,6 +46,7 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
 
 console = Console()
+logger = logging.getLogger(__name__)
 
 
 # ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -803,7 +813,7 @@ def _save_report(session: DiscussionSession, path: Path):
     console.print(f"[green]Report saved to {path}[/green]")
 
 
-def _print_json(session: DiscussionSession):
+def _print_json(session: DiscussionSession, project: str | None = None):
     member_count = len(session.members)
     round_count = len(session.rounds)
     data: dict[str, Any] = {
@@ -811,11 +821,16 @@ def _print_json(session: DiscussionSession):
                      "roles": [m.role.value for m in session.members],
                      "description": f"{member_count} experts, {round_count} rounds"},
         "id": session.id, "topic": session.topic, "mode": session.mode,
+        "project": project or detect_project_name(),
         "members": [{"id": m.id, "role": m.role.value, "model": m.model.model_id, "perspective": m.perspective}
                     for m in session.members],
         "rounds": [{"round": r.round_number, "responses": r.responses, "errors": r.errors}
                     for r in session.rounds],
         "success": bool(session.synthesis),
+        # Degradation is part of the result: a scheduler that only reads
+        # "success" would treat a partial discussion as a clean one.
+        "completion": session.completion,
+        "partial_reasons": session.partial_reasons,
         "synthesis": session.synthesis,
         "meta_review": session.meta_review.model_dump() if session.meta_review else None,
         "created_at": session.created_at.isoformat(),
@@ -846,6 +861,10 @@ def cli(ctx: click.Context):
 @click.option("--quiet", "-q", is_flag=True, help="Minimal output.")
 @click.option("--context", "context_text", default=None, help="Additional context (code, project info) to inject into the discussion. Pipe with - to read from stdin.")
 @click.option("--project", "project_path", type=click.Path(exists=True), help="Project path to auto-collect code context from. CLI will read key files and inject them as context for experts.")
+@click.option("--project-name", "project_name", default=None,
+              help="Record this discussion under this project name (store directory and L1 growth tag). "
+                   "Use it when running the CLI from outside the project under review; otherwise the name "
+                   "is auto-detected from the CWD's git origin. Same effect as FORGE_COUNCIL_PROJECT.")
 @click.option("--exclude", "exclude_dirs", multiple=True,
               help="Directories to exclude from --project context (comma-separated). "
                    "Example: --exclude FinRL,vendor. "
@@ -904,7 +923,8 @@ def cli(ctx: click.Context):
                    "response within N words. Bounds review scope architecturally.")
 def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | None,
             output: str | None, as_json: bool, quiet: bool, context_text: str | None,
-            project_path: str | None, exclude_dirs: tuple[str, ...], triggered_by: str | None, auto_calibrate: bool, auto_evolve: bool,
+            project_path: str | None, project_name: str | None,
+            exclude_dirs: tuple[str, ...], triggered_by: str | None, auto_calibrate: bool, auto_evolve: bool,
             min_calibrations: int, min_sessions: int,
             data_dir: str | None, council_type: str | None, session_mode: str | None,
             persist_only: bool, synthesis_text: str | None, member_responses_json: str | None,
@@ -917,6 +937,11 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
     if not topic.strip():
         console.print("[red]Topic cannot be empty.[/red]")
         sys.exit(1)
+
+    # Identity override must land before ANY resolve_data_dir()/_make_engine()
+    # call so the store directory, report path and L1 growth tag all agree.
+    if project_name:
+        os.environ["FORGE_COUNCIL_PROJECT"] = project_name
 
     # ── Persist-only mode: bridge from skill layer ──────────────────────────
     # When the skill layer has already run the discussion via agents (Agent
@@ -1005,6 +1030,7 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
 
         if not as_json:
             console.print(f"[green]Persisted discussion: {session.id[:8]}[/green]")
+            console.print(f"[dim]  Project: {resolve_data_dir(data_dir).name}[/dim]")
             console.print(f"[dim]  Roles: {', '.join(m.role.value for m in session.members)}[/dim]")
             console.print(f"[dim]  Synthesis: {synthesis_text[:100]}{'...' if len(synthesis_text) > 100 else ''}[/dim]")
         else:
@@ -1012,6 +1038,7 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
                 "id": session.id,
                 "topic": session.topic,
                 "mode": session.mode,
+                "project": resolve_data_dir(data_dir).name,
                 "roles": [m.role.value for m in session.members],
                 "synthesis_length": len(synthesis_text),
                 "persisted": True,
@@ -1022,6 +1049,24 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
 
     # Step 0: Resolve context — the stdin sentinel first, then any auto-collected
     # project context (see _build_context for why the order matters).
+    if not quiet and not as_json:
+        # Make attribution visible.  A caller that `cd`s into the ForgeCouncil
+        # repo just to reach the command silently records the discussion under
+        # forge-council (2026-10-24 cc-connect review); showing the resolved
+        # project and warning on a reviewed-project mismatch makes that
+        # recoverable at call time instead of at audit time.
+        resolved = resolve_data_dir(data_dir)
+        console.print(f"[dim]Project: {resolved.name} · data: {resolved}[/dim]")
+        explicit_identity = bool(project_name) or bool(os.environ.get("FORGE_COUNCIL_PROJECT", "").strip())
+        if project_path and data_dir is None and not explicit_identity:
+            reviewed = detect_project_name_at(project_path)
+            if reviewed and reviewed != resolved.name:
+                console.print(
+                    f"[yellow]Note: context is from project '{reviewed}' but this discussion "
+                    f"will be recorded under '{resolved.name}' (CWD). Pass "
+                    f"--project-name {reviewed} to attribute it to the reviewed project.[/yellow]"
+                )
+
     if project_path and not quiet:
         console.print(f"[dim]Collecting context from {project_path}...[/dim]")
     context_text, collected_chars = _build_context(context_text, project_path, exclude_dirs)
@@ -1203,7 +1248,7 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
         _save_report(session, Path(output))
 
     if as_json:
-        _print_json(session)
+        _print_json(session, project=resolve_data_dir(data_dir).name)
     else:
         _print_results(session)
 
@@ -1934,6 +1979,130 @@ def project_cmd():
                       "project; data is isolated under the hash-disambiguated path above.[/yellow]")
 
 
+@cli.command(name="audit")
+@click.option("--repair", is_flag=True,
+              help="Rewrite L1 positions that are planning preambles from the stored round "
+                   "response, and reset the calibration of every row whose text changed.")
+@click.option("--json", "as_json", is_flag=True, help="Output as JSON.")
+def audit_cmd(repair: bool, as_json: bool):
+    """Audit data quality across sessions and the L1 growth store.
+
+    The 2026-10-25 usage audit found 74/115 L1 experiences carried a planning
+    preamble ("The user wants…", "Let me draft…") instead of a stance, because
+    ``extract_response_text`` used to concatenate thinking blocks with answers.
+    That text fed L2 calibration and L3 evolution.  New rows are clean; this
+    command finds the legacy rows, reports the uncalibrated backlog and degraded
+    sessions, and (with --repair) rebuilds positions from the stored responses.
+    """
+    from collections import defaultdict
+
+    memory = RoleMemory()
+    records = memory.all_records()
+    contaminated = [r for r in records if looks_like_planning(r.get("position", ""))]
+
+    # Resolve each contaminated row's session at most once.
+    _cache: dict[tuple[str, str], dict[str, str]] = {}
+
+    def role_responses(project: str, session_id: str) -> dict[str, str]:
+        key = (project, session_id)
+        if key in _cache:
+            return _cache[key]
+        result: dict[str, str] = {}
+        db_path = DEFAULT_DATA_ROOT / project / "forge_council.db"
+        if project and db_path.exists():
+            try:
+                session = DiscussionStore(str(db_path)).load(session_id)
+            except Exception as exc:  # a corrupt/legacy store must not abort the audit
+                logger.warning("audit: cannot read %s: %s", db_path, exc)
+                session = None
+            if session and session.rounds:
+                last = session.rounds[-1]
+                for member in session.members:
+                    text = last.responses.get(member.id, "")
+                    if text:
+                        result[member.role.value] = text
+        _cache[key] = result
+        return result
+
+    repairable: list[tuple[dict[str, Any], str, str]] = []
+    unrepairable: list[dict[str, Any]] = []
+    for record in contaminated:
+        text = role_responses(
+            record.get("project_name", ""), record.get("session_id", "")
+        ).get(record.get("role", ""))
+        if not text:
+            unrepairable.append(record)
+            continue
+        position, reasoning = derive_legacy_experience_text(text)
+        if not position or looks_like_planning(position):
+            unrepairable.append(record)
+            continue
+        repairable.append((record, position, reasoning))
+
+    degraded: list[dict[str, Any]] = []
+    for db_path in sorted(DEFAULT_DATA_ROOT.glob("*/forge_council.db")):
+        for row in DiscussionStore(str(db_path)).list_degraded():
+            row["project"] = db_path.parent.name
+            degraded.append(row)
+
+    calibrated_contaminated = sum(1 for r in contaminated if r.get("calibrated_at"))
+    uncalibrated = sum(1 for r in records if not r.get("calibrated_at"))
+
+    applied = {"repaired": 0, "calibration_reset": 0}
+    if repair:
+        for record, position, reasoning in repairable:
+            if not memory.update_text(record["id"], position, reasoning):
+                continue
+            applied["repaired"] += 1
+            if record.get("calibrated_at"):
+                if memory.reset_calibration(record["id"]):
+                    applied["calibration_reset"] += 1
+
+    by_project: dict[str, int] = defaultdict(int)
+    for r in contaminated:
+        by_project[r.get("project_name") or "<untagged>"] += 1
+
+    if as_json:
+        console.print(json.dumps({
+            "experiences": {
+                "total": len(records),
+                "planning_preamble": len(contaminated),
+                "calibrated_among_contaminated": calibrated_contaminated,
+                "repairable": len(repairable),
+                "unrepairable": len(unrepairable),
+                "uncalibrated_backlog": uncalibrated,
+                "by_project": dict(by_project),
+            },
+            "degraded_sessions": degraded,
+            "repair": applied if repair else None,
+        }, indent=2, ensure_ascii=False))
+        return
+
+    console.print("[bold]Data quality audit[/bold]")
+    console.print(f"  L1 experiences: {len(records)}")
+    console.print(f"  Planning-preamble positions: {len(contaminated)} "
+                  f"(calibrated: {calibrated_contaminated})")
+    if by_project:
+        console.print("    " + ", ".join(f"{name}: {n}" for name, n in
+                                          sorted(by_project.items(), key=lambda kv: -kv[1])))
+    console.print(f"    repairable from stored response: {len(repairable)}")
+    console.print(f"    no stored response: {len(unrepairable)}")
+    console.print(f"  Uncalibrated backlog: {uncalibrated}")
+    console.print(f"  Degraded sessions (partial/failed): {len(degraded)}")
+    for row in degraded[:5]:
+        console.print(f"    {row['created_at'][:10]} {row['project']}: "
+                      f"{row['completion']} — {row['topic'][:50]}")
+    if repair:
+        console.print(f"[green]Repaired {applied['repaired']} position(s); "
+                      f"reset calibration on {applied['calibration_reset']}.[/green]")
+        if applied["repaired"]:
+            console.print("[dim]Re-run L2 so the outcomes are judged against the repaired "
+                          "text: forge-council calibrate --all[/dim]")
+    elif repairable:
+        console.print("[dim]Dry run. Add --repair to rewrite the positions and reset "
+                      "their stale calibration.[/dim]")
+
+
 def _collect_meta_reviews(data_dir: str | None, all_projects: bool = False,
                           limit: int = 200) -> list[tuple[str, dict[str, Any]]]:
     """Load meta_reviews from the current project (default) or all projects.
@@ -2192,7 +2361,7 @@ def history(limit: int, discussion_id: str | None, data_dir: str | None, as_json
             console.print(f"[red]Discussion '{discussion_id}' not found.[/red]")
             sys.exit(1)
         if as_json:
-            _print_json(session)
+            _print_json(session, project=resolve_data_dir(data_dir).name)
         else:
             console.print(f"[bold cyan]Topic:[/bold cyan] {session.topic}")
             console.print(f"[dim]ID: {session.id} | Mode: {session.mode} | "

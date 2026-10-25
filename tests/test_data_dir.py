@@ -14,6 +14,7 @@ from forge_council.data_dir import (
     GROWTH_DATA_ROOT,
     _sanitize_name,
     detect_project_name,
+    detect_project_name_at,
     resolve_data_dir,
     resolve_db_path,
     resolve_growth_db_path,
@@ -86,6 +87,30 @@ class TestDetectProjectName:
                     stdout="git@github.com:user/quant-strategy.git\n",
                 )
                 assert detect_project_name() == "quant-strategy"
+
+
+class TestDetectProjectNameAt:
+    """Detect a reviewed project's identity without trusting the caller's CWD."""
+
+    def test_uses_git_origin_of_given_path(self, tmp_path):
+        from subprocess import CompletedProcess
+
+        with patch("forge_council.data_dir.subprocess.run") as mock_run:
+            mock_run.return_value = CompletedProcess(
+                args=[], returncode=0,
+                stdout="https://github.com/user/cc-connect.git\n",
+            )
+            assert detect_project_name_at(tmp_path) == "cc-connect"
+            assert mock_run.call_args.kwargs["cwd"] == str(tmp_path)
+
+    def test_falls_back_to_directory_name(self, tmp_path):
+        from subprocess import CompletedProcess
+
+        target = tmp_path / "Some Project"
+        target.mkdir()
+        with patch("forge_council.data_dir.subprocess.run") as mock_run:
+            mock_run.return_value = CompletedProcess(args=[], returncode=1, stdout="")
+            assert detect_project_name_at(target) == "some-project"
 
 
 class TestResolveDataDir:

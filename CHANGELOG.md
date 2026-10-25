@@ -113,6 +113,12 @@
 
 ### 修复
 
+- **思考块混进正文**：cc-switch 对 sonnet/fable 强制返回 `thinking` 块，`extract_response_text` 原先把 thinking 和 text 拼在一起，于是 "The user wants…/Let me draft…" 进入轮次上下文、综合、落盘报告和 L1 经验（2026-10-24 两次外部调用分别 48/32 处；115 条经验中 74 条 position 是计划前言）。现在优先取正文块，仅当没有正文时才回退 thinking。
+- **L1 经验文本取首行不可靠**：新增 `data_quality.py`（前言检测 + 裸标签跳过 + 旧数据标记法修复）；`_record_experiences` 改用 `derive_experience_text`。
+- **新增 `forge-council audit`**：跨项目审计 L1 文本质量、未校准积压、退化会话；`--repair` 从存储的轮次响应重建旧经验的 position/reasoning，并重置这些行的 L2 校准（旧 outcome 是对着前言判的）。本次修复 60 条，14 条响应无判据标记保持原样并报告。
+- **项目归属不可见**：`discuss` 现在打印 `Project: <name> · data: <dir>`；新增 `--project-name`（等价 `FORGE_COUNCIL_PROJECT`）；当 `--project` 指向的项目与 CWD 项目不一致时显式警告。修复 2026-10-24 调用方 `cd` 进本仓库导致 cc-connect 评审落进 `forge-council` 库的错位。
+- **`--json` 缺少降级信息**：输出新增 `completion` / `partial_reasons` / `project`，调度器不必再只凭 `success` 把 partial 当成功。
+
 - **自我迭代闭环静默失效**：cc-switch 代理忽略 `thinking={"type":"disabled"}` 并对 sonnet 强制 extended thinking；过小的 `max_tokens`（1024/2048/8192）让思考 block 饿死 JSON text block，所有 JSON 提取路径（校准/进化/元评审/综合裁决）静默 collapse 为 `Expecting value at char 0`，L2/L3 看起来"死了"却不报错。统一改为 `max_tokens=16384`（仅上限，按实际用量计费）。约定见 `docs/model-call-conventions.md`。
 - **解析失败保留原始输出**：校准/进化/元评审的 JSON 解析失败不再静默 fallback（校准静默归 `unknown` 是闭环断裂元凶），改为保留 `CALIBRATION_ERROR:` / `EVOLUTION_ERROR:` / `META_REVIEW_ERROR:` 前缀 + 原始模型输出预览，CLI 据此显式警告。
 - **校准 outcome 证据改用头尾窗口**：`_build_outcome_summary` 只取 synthesis 头部会漏掉末尾的最终推荐（低质量 session 开头是模型元评论"Need produce the Council Lead synthesis..."），迫使评估器答 `unknown`（false unknown）。改为超 4000 字符时取头 2000 + 尾 2000。`calibrate_all_uncalibrated` 复用同一逻辑。

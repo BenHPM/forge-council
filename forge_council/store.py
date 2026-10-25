@@ -443,6 +443,23 @@ class DiscussionStore:
             ).fetchall()
             return [dict(row) for row in rows]
 
+    def list_degraded(self, limit: int = 50) -> list[dict[str, Any]]:
+        """List discussions that are partial or failed, newest first.
+
+        ``list_recent`` deliberately carries only summary columns; the data
+        audit needs the degradation state and the exact reasons.
+        """
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                """SELECT id, topic, completion, partial_reasons, created_at
+                   FROM discussions
+                   WHERE completion != 'complete'
+                   ORDER BY created_at DESC LIMIT ?""",
+                (limit,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
     def stats(self) -> dict[str, Any]:
         """Get discussion statistics."""
         with sqlite3.connect(self.db_path) as conn:

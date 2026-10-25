@@ -75,6 +75,21 @@ Run the forge-council CLI:
 forge-council discuss "<topic>" [OPTIONS]
 ```
 
+### Project attribution (read before running)
+
+The discussion is stored under the project detected from the **current working
+directory** (git origin), not from `--project`. That is a silent trap:
+
+- Run the command **from the project being reviewed** (its own working directory).
+- Do **not** `cd` into the ForgeCouncil repo just to reach the CLI — it is
+  installed globally, so `forge-council` works from any directory, but data
+  would then be recorded under `forge-council`.
+- When you must run from elsewhere, pass `--project-name <project>` (same as
+  setting `FORGE_COUNCIL_PROJECT`) so the store directory, the saved report and
+  the L1 growth tag all attribute to the reviewed project.
+- If the CLI prints `Project: <a> · data: <path>` and `<a>` is not the project
+  you are reviewing, stop and rerun with `--project-name`.
+
 ### Default Roles
 
 If the user does not specify roles, use this sensible default:
@@ -136,6 +151,7 @@ without asking.
 | `--meta-review/--no-meta-review` | flag | enabled | Run meta-review self-check after synthesis (default: enabled) |
 | `--meta-review-json` | JSON | none | Pre-computed meta-review JSON to persist (used with --persist-only) |
 | `--output` / `-o` | path | none | Save discussion report to file |
+| `--project-name` | name | CWD git origin | Attribute the store dir / report / L1 growth tag to this project (use when not running from the reviewed project) |
 | `--json` | flag | false | Output as JSON for programmatic use |
 | `--triggered-by` | skill | none | Internal: emit machine-readable marker on stderr |
 | `--context` | text | none | Additional context (code, project info) to inject into the discussion |

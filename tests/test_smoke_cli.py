@@ -46,7 +46,7 @@ def test_root_help_lists_all_commands() -> None:
     assert result.exit_code == 0, result.output
     for name in ("discuss", "calibrate", "evolve", "config", "dimensions",
                  "dimension-add", "history", "scan", "migrate", "project",
-                 "growth-status", "growth-export", "growth-import"):
+                 "audit", "growth-status", "growth-export", "growth-import"):
         assert name in result.output
 
 
@@ -58,6 +58,32 @@ def test_discuss_help_shows_boundedness_flags() -> None:
     assert "--discussion-timeout" in result.output
     assert "--max-words" in result.output
     assert "--no-health-check" in result.output
+    assert "--project-name" in result.output
+
+
+def test_json_output_reports_completion_and_project(capsys) -> None:
+    """Scheduled callers must see degradation and attribution in --json.
+
+    Without these fields a cron job could only read ``success`` and would treat
+    a partial (truncated / member-failed) discussion as a clean result — the
+    exact failure class the 2026-10-24 audit found in cross-project calls.
+    """
+    import json as _json
+
+    from forge_council.models import DiscussionSession
+
+    engine = CouncilEngine()
+    session = DiscussionSession(
+        topic="t", members=[engine.create_member(AgentRole.ARCHITECT)]
+    )
+    session.completion = "partial"
+    session.partial_reasons = ["one member hit the output ceiling"]
+    cli_module._print_json(session, project="quant")
+
+    data = _json.loads(capsys.readouterr().out)
+    assert data["completion"] == "partial"
+    assert data["partial_reasons"] == ["one member hit the output ceiling"]
+    assert data["project"] == "quant"
 
 
 def test_all_members_failed_emits_marker_from_session_state(tmp_path: Path, monkeypatch) -> None:

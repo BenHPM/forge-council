@@ -426,6 +426,23 @@ class TestModels:
         result = extract_response_text(mock_response)
         assert result == "Hidden reasoning"
 
+    def testextract_response_text_prefers_text_over_thinking(self):
+        """Thinking is private deliberation; the text block is the answer.
+
+        Concatenating both leaked planning preambles ("The user wants…",
+        "Let me draft…") into round context, synthesis, reports and the L1
+        experience store — see the 2026-10-24 usage audit.
+        """
+        class ThinkingBlock:
+            thinking = "The user wants a System Architect review. Let me draft."
+
+        class TextBlock:
+            text = "Verdict: split the file at its seams."
+
+        mock_response = MagicMock()
+        mock_response.content = [ThinkingBlock(), TextBlock()]
+        assert extract_response_text(mock_response) == "Verdict: split the file at its seams."
+
     def testextract_response_text_empty(self):
         """extract_response_text returns '[empty response]' for empty content."""
         mock_response = MagicMock()

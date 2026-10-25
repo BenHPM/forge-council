@@ -540,3 +540,41 @@ class TestSeamBudgetDefault:
         )
         assert seen["max_tokens"] == DEFAULT_OUTPUT_BUDGETS["member"]
         assert DEFAULT_OUTPUT_BUDGETS["member"] == 8192
+
+
+# ─── L1 experience text derivation ───────────────────────────────────────────
+
+class TestExperienceTextDerivation:
+    """L1 must record a stance, never the model's planning trailer.
+
+    The 2026-10-24 audit found every experience from the Quant and cc-connect
+    reviews had ``position`` = "The user wants my refined perspective…" — the
+    thinking block, captured as the first line.  These guard the extraction.
+    """
+
+    def test_skips_planning_preamble_and_fences(self) -> None:
+        from forge_council.data_quality import derive_experience_text
+
+        response = (
+            "The user wants a System Architect review of five items.\n"
+            "Let me draft tightly.\n"
+            "```markdown\n"
+            "## Verdict\n"
+            "Split the file at its seams.\n"
+            "\n"
+            "[FORGE_COUNCIL: response truncated — output budget exhausted mid-sentence]"
+        )
+        position, reasoning = derive_experience_text(response)
+        assert position == "Split the file at its seams."
+        assert reasoning == position
+
+    def test_blank_response_yields_empty_text(self) -> None:
+        from forge_council.data_quality import derive_experience_text
+
+        assert derive_experience_text("   \n\n") == ("", "")
+
+    def test_single_preamble_line_is_kept_rather_than_dropped(self) -> None:
+        from forge_council.data_quality import derive_experience_text
+
+        position, _ = derive_experience_text("Let me think about this.")
+        assert position == "Let me think about this."
