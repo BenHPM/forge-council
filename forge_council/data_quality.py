@@ -1,11 +1,11 @@
 """Detection and repair of low-quality L1 experience text.
 
-The 2026-10-25 usage audit found 69 of 115 L1 experiences carried a planning
-preamble ("The user wants…", "Let me draft…") as their ``position``.  Root
-cause: ``extract_response_text`` concatenated thinking blocks with the answer,
-and ``_record_experiences`` took the first line verbatim.  The extraction fix
-keeps new rows clean; this module holds the detector plus a marker-aware repair
-path for rows recorded before the fix.
+The 2026-10-25 usage audit found 74 of 115 L1 experiences carried a planning
+preamble ("The user wants…", "Let me draft…") as their ``position``, and 31 more
+carried only the empty label ``"## Position"``.  Root cause: ``extract_response_text``
+concatenated thinking blocks with the answer, and ``_record_experiences`` took
+the first line verbatim.  The extraction fix keeps new rows clean; this module
+holds the detector plus repair paths for rows recorded before the fix.
 """
 
 from __future__ import annotations
