@@ -259,6 +259,24 @@ class RoleMemory:
 
         return _with_retry(_do_update)
 
+    def delete(self, experience_id: str) -> bool:
+        """Delete one experience row (data-quality cleanup).
+
+        Used by ``forge-council audit --delete-unrepairable`` for rows whose
+        position is a planning preamble and whose stored response has no
+        recoverable stance.  Such a row cannot be calibrated honestly, so
+        keeping it only feeds L3 noise.
+        """
+        def _do_delete():
+            with sqlite3.connect(self.db_path) as conn:
+                cursor = conn.execute(
+                    "DELETE FROM experiences WHERE id = ?", (experience_id,)
+                )
+                conn.commit()
+                return cursor.rowcount > 0
+
+        return _with_retry(_do_delete)
+
     def reset_calibration(self, experience_id: str) -> bool:
         """Clear an outcome that was judged against corrupted position text.
 

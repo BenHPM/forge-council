@@ -83,3 +83,32 @@ class TestDeriveLegacyExperienceText:
         )
         position, _ = derive_legacy_experience_text(response)
         assert position == "Approve with conditions — the skeleton is right-sized."
+
+
+class TestRepairBareLabel:
+    def test_promotes_first_sentence_from_reasoning(self) -> None:
+        from forge_council.data_quality import repair_bare_label_experience
+
+        assert repair_bare_label_experience(
+            "## Position", "Approve with conditions. Second sentence."
+        ) == ("Approve with conditions.", "Second sentence.")
+
+    def test_chinese_sentence(self) -> None:
+        from forge_council.data_quality import repair_bare_label_experience
+
+        position, _ = repair_bare_label_experience(
+            "## Position", "有条件通过。理由是证据充分。"
+        )
+        assert position == "有条件通过。"
+
+    def test_substantive_position_is_left_alone(self) -> None:
+        from forge_council.data_quality import repair_bare_label_experience
+
+        assert repair_bare_label_experience(
+            "Approve with conditions.", "Reasoning"
+        ) is None
+
+    def test_no_reasoning_is_not_repairable(self) -> None:
+        from forge_council.data_quality import repair_bare_label_experience
+
+        assert repair_bare_label_experience("## Position", "") is None

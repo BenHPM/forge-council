@@ -155,6 +155,19 @@ class TestRoleMemory:
         memory = RoleMemory(db_path=tmp_path / "memory.db")
         assert memory.delete_session("nonexistent") == 0
 
+    def test_delete_removes_only_that_experience(self, tmp_path):
+        memory = RoleMemory(db_path=tmp_path / "memory.db")
+        keep = Experience(role=AgentRole.ARCHITECT, topic="keep",
+                          position="Keep me", session_id="s")
+        drop = Experience(role=AgentRole.DEVELOPER, topic="drop",
+                          position="Let me draft", session_id="s")
+        memory.record(keep)
+        memory.record(drop)
+
+        assert memory.delete(drop.id) is True
+        assert [r["id"] for r in memory.all_records()] == [keep.id]
+        assert memory.delete(drop.id) is False
+
     def test_count_sessions_distinct(self, tmp_path):
         """count_sessions counts distinct discussions, not experiences."""
         memory = RoleMemory(db_path=tmp_path / "memory.db")

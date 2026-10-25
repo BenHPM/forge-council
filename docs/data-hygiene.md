@@ -32,7 +32,8 @@
 处理：`extract_response_text` 改为优先正文块、仅无正文时回退思考块；新增
 `data_quality.py`（前言检测 + 旧数据标记法修复）；`forge-council audit --repair`
 修复 60 条可从会话响应重建的 L1 文本，并**重置这 60 条的 L2 校准**（旧 outcome
-是对着前言判的，必须重判）。14 条响应里找不到判据标记，保持原样并报告。
+是对着前言判的，必须重判）。14 条响应里找不到判据标记、无法重建，用
+`audit --delete-unrepairable` 删除并从基线 prune（其中 13 条带着基于噪声的校准）。
 
 ## 规则
 

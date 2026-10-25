@@ -29,7 +29,11 @@ from forge_council.data_dir import (
     resolve_db_path,
     resolve_growth_overrides_path,
 )
-from forge_council.data_quality import derive_legacy_experience_text, looks_like_planning
+from forge_council.data_quality import (
+    derive_legacy_experience_text,
+    looks_like_planning,
+    repair_bare_label_experience,
+)
 from forge_council.engine import CouncilEngine, ModelTier
 from forge_council.evolution import EvolutionReport, EvolutionWriter
 from forge_council.members import auto_select_roster
@@ -1983,8 +1987,11 @@ def project_cmd():
 @click.option("--repair", is_flag=True,
               help="Rewrite L1 positions that are planning preambles from the stored round "
                    "response, and reset the calibration of every row whose text changed.")
+@click.option("--delete-unrepairable", is_flag=True,
+              help="Delete L1 rows whose position is a planning preamble and whose stored "
+                   "response has no recoverable stance. Destructive: back up experiences.db first.")
 @click.option("--json", "as_json", is_flag=True, help="Output as JSON.")
-def audit_cmd(repair: bool, as_json: bool):
+def audit_cmd(repair: bool, delete_unrepairable: bool, as_json: bool):
     """Audit data quality across sessions and the L1 growth store.
 
     The 2026-10-25 usage audit found 74/115 L1 experiences carried a planning
@@ -1993,12 +2000,24 @@ def audit_cmd(repair: bool, as_json: bool):
     That text fed L2 calibration and L3 evolution.  New rows are clean; this
     command finds the legacy rows, reports the uncalibrated backlog and degraded
     sessions, and (with --repair) rebuilds positions from the stored responses.
+    Rows that cannot be rebuilt can be removed with --delete-unrepairable.
     """
     from collections import defaultdict
 
     memory = RoleMemory()
     records = memory.all_records()
     contaminated = [r for r in records if looks_like_planning(r.get("position", ""))]
+
+    # Same failure, different shape: position is an empty label ("## Position")
+    # while the stance sits at the head of reasoning_summary.  Calibration read
+    # both, so the outcome stays valid; only the stored position needs fixing.
+    bare_labeled: list[tuple[dict[str, Any], str, str]] = []
+    for record in records:
+        repaired = repair_bare_label_experience(
+            record.get("position", ""), record.get("reasoning_summary", "")
+        )
+        if repaired:
+            bare_labeled.append((record, repaired[0], repaired[1]))
 
     # Resolve each contaminated row's session at most once.
     _cache: dict[tuple[str, str], dict[str, str]] = {}
@@ -2048,8 +2067,16 @@ def audit_cmd(repair: bool, as_json: bool):
     calibrated_contaminated = sum(1 for r in contaminated if r.get("calibrated_at"))
     uncalibrated = sum(1 for r in records if not r.get("calibrated_at"))
 
-    applied = {"repaired": 0, "calibration_reset": 0}
+    applied = {"repaired": 0, "calibration_reset": 0, "deleted": 0,
+               "bare_label_repaired": 0}
+    if delete_unrepairable:
+        for record in unrepairable:
+            if memory.delete(record["id"]):
+                applied["deleted"] += 1
     if repair:
+        for record, position, reasoning in bare_labeled:
+            if memory.update_text(record["id"], position, reasoning):
+                applied["bare_label_repaired"] += 1
         for record, position, reasoning in repairable:
             if not memory.update_text(record["id"], position, reasoning):
                 continue
@@ -2067,6 +2094,7 @@ def audit_cmd(repair: bool, as_json: bool):
             "experiences": {
                 "total": len(records),
                 "planning_preamble": len(contaminated),
+                "bare_label_positions": len(bare_labeled),
                 "calibrated_among_contaminated": calibrated_contaminated,
                 "repairable": len(repairable),
                 "unrepairable": len(unrepairable),
@@ -2074,7 +2102,7 @@ def audit_cmd(repair: bool, as_json: bool):
                 "by_project": dict(by_project),
             },
             "degraded_sessions": degraded,
-            "repair": applied if repair else None,
+            "repair": applied if (repair or delete_unrepairable) else None,
         }, indent=2, ensure_ascii=False))
         return
 
@@ -2087,20 +2115,25 @@ def audit_cmd(repair: bool, as_json: bool):
                                           sorted(by_project.items(), key=lambda kv: -kv[1])))
     console.print(f"    repairable from stored response: {len(repairable)}")
     console.print(f"    no stored response: {len(unrepairable)}")
+    console.print(f"  Bare-label positions ('## Position'): {len(bare_labeled)}")
     console.print(f"  Uncalibrated backlog: {uncalibrated}")
     console.print(f"  Degraded sessions (partial/failed): {len(degraded)}")
     for row in degraded[:5]:
         console.print(f"    {row['created_at'][:10]} {row['project']}: "
                       f"{row['completion']} — {row['topic'][:50]}")
-    if repair:
-        console.print(f"[green]Repaired {applied['repaired']} position(s); "
-                      f"reset calibration on {applied['calibration_reset']}.[/green]")
-        if applied["repaired"]:
+    if repair or delete_unrepairable:
+        if repair:
+            console.print(f"[green]Repaired {applied['repaired']} preamble position(s); "
+                          f"reset calibration on {applied['calibration_reset']}; "
+                          f"repaired {applied['bare_label_repaired']} bare-label position(s).[/green]")
+        if delete_unrepairable:
+            console.print(f"[green]Deleted {applied['deleted']} unrepairable row(s).[/green]")
+        if applied["repaired"] or applied["deleted"] or applied["bare_label_repaired"]:
             console.print("[dim]Re-run L2 so the outcomes are judged against the repaired "
                           "text: forge-council calibrate --all[/dim]")
-    elif repairable:
+    elif repairable or bare_labeled:
         console.print("[dim]Dry run. Add --repair to rewrite the positions and reset "
-                      "their stale calibration.[/dim]")
+                      "stale calibration.[/dim]")
 
 
 def _collect_meta_reviews(data_dir: str | None, all_projects: bool = False,
