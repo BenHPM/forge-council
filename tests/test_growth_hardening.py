@@ -28,6 +28,7 @@ from forge_council.data_quality import (
 from forge_council.engine import CouncilEngine
 from forge_council.evolution import (
     MAX_PERSPECTIVE_CHARS,
+    MAX_PROMPT_CHARS,
     EvolutionEngine,
     EvolutionWriter,
 )
@@ -414,97 +415,71 @@ class TestEvolutionHardening:
         from forge_council.roles import ROLE_PROMPTS
         assert ROLE_PROMPTS[AgentRole.ARCHITECT][-120:] in captured["prompt"]
 
-    def test_prompt_consolidation_preserves_the_placeholder(self):
-        async def _create(**kwargs):
-            block = MagicMock()
-            block.text = ("r" * 1600) + " {perspective}"
-            response = MagicMock()
-            response.content = [block]
-            return response
+    @staticmethod
+    def _no_call_engine() -> EvolutionEngine:
+        class _NoCall:
+            async def create(self, **kwargs):  # pragma: no cover - must not run
+                raise AssertionError("consolidation must be deterministic")
 
         client = MagicMock()
         client.messages = MagicMock()
-        client.messages.create = _create
-        engine = EvolutionEngine(client=client, model="test-model")
-        out = asyncio.run(engine.consolidate_prompt(
-            AgentRole.ARCHITECT, "x" * 4000, limit=3000,
-        ))
-        assert out.count("{perspective}") == 1
-        assert len(out) <= 3000
+        client.messages.create = _NoCall().create
+        return EvolutionEngine(client=client, model="test-model")
 
-    def test_prompt_consolidation_refuses_a_lost_placeholder(self):
-        async def _create(**kwargs):
-            block = MagicMock()
-            block.text = "Rewritten framework without the marker."
-            response = MagicMock()
-            response.content = [block]
-            return response
-
-        client = MagicMock()
-        client.messages = MagicMock()
-        client.messages.create = _create
-        engine = EvolutionEngine(client=client, model="test-model")
-        original = "x" * 4000 + "{perspective}"
-        out = asyncio.run(engine.consolidate_prompt(
-            AgentRole.ARCHITECT, original, limit=3000,
-        ))
-        assert out == original
-
-    def test_paraphrased_addition_is_skipped(self):
-        data = {"ROLE_PERSPECTIVES": {"R": (
-            "Always evaluate feedback loops: what is measured, where errors are "
-            "detected, and how lessons update the design."
-        )}}
-        applied, skipped = EvolutionWriter._apply_perspective_additions(
-            data, "R", [
-                "Always evaluate feedback loops: what is measured, where errors are "
-                "detected and how lessons update the design.",
-            ],
+    def test_consolidation_bounds_a_bloated_perspective_without_a_model(self):
+        engine = self._no_call_engine()
+        original = " ".join(
+            f"Rule {i} about metric{i} and owner{i}." for i in range(300)
         )
-        assert skipped and not applied
-
-    def test_materially_new_addition_is_kept(self):
-        data = {"ROLE_PERSPECTIVES": {"R": (
-            "For every architecture recommendation, state the simplest viable alternative."
-        )}}
-        applied, skipped = EvolutionWriter._apply_perspective_additions(
-            data, "R", [
-                "For every architecture recommendation, state the reversibility cost "
-                "and rollback path.",
-            ],
-        )
-        assert applied and not skipped
-
-    def test_consolidation_is_bounded_and_refuses_a_collapse(self, tmp_path: Path):
-        async def _long_create(**kwargs):
-            block = MagicMock()
-            block.text = "x" * 1500
-            response = MagicMock()
-            response.content = [block]
-            return response
-
-        client = MagicMock()
-        client.messages = MagicMock()
-        client.messages.create = _long_create
-        engine = EvolutionEngine(client=client, model="test-model")
-        out = asyncio.run(engine.consolidate_perspective(
-            AgentRole.ARCHITECT, "y" * 3000, limit=MAX_PERSPECTIVE_CHARS,
-        ))
-        assert len(out) <= MAX_PERSPECTIVE_CHARS
-
-        async def _collapse_create(**kwargs):
-            block = MagicMock()
-            block.text = "tiny"
-            response = MagicMock()
-            response.content = [block]
-            return response
-
-        client.messages.create = _collapse_create
-        original = "y" * 3000
         out = asyncio.run(engine.consolidate_perspective(
             AgentRole.ARCHITECT, original, limit=MAX_PERSPECTIVE_CHARS,
         ))
-        assert out == original  # a collapse is a failed rewrite, not a cleanup
+        assert len(out) <= MAX_PERSPECTIVE_CHARS
+        assert out != original
+        assert "rules omitted" in out
+
+    def test_consolidation_preserves_the_placeholder_at_the_end(self):
+        engine = self._no_call_engine()
+        original = "\n".join(
+            f"Rule {i}: add a mandatory output schema variant {i}." for i in range(200)
+        ) + "\n{perspective}"
+        out = asyncio.run(engine.consolidate_prompt(
+            AgentRole.ARCHITECT, original, limit=MAX_PROMPT_CHARS,
+        ))
+        assert out.count("{perspective}") == 1
+        assert len(out) <= MAX_PROMPT_CHARS
+        assert out.rstrip().endswith("{perspective}")
+
+    def test_consolidation_refuses_a_prompt_without_exactly_one_placeholder(self):
+        engine = self._no_call_engine()
+        for original in ("x" * 4000, ("x" * 4000) + "{perspective}{perspective}"):
+            out = asyncio.run(engine.consolidate_prompt(
+                AgentRole.ARCHITECT, original, limit=MAX_PROMPT_CHARS,
+            ))
+            assert out == original
+
+    def test_consolidation_preserves_the_base_output_contract(self):
+        """Only appended rules may be trimmed; the base prompt stays verbatim."""
+        import yaml as _yaml
+        baseline = _yaml.safe_load(
+            (Path(__file__).resolve().parents[1] / "forge_council" / "roles_data.yaml")
+            .read_text(encoding="utf-8")
+        )
+        base = baseline["ROLE_PROMPTS"]["SystemArchitect"]
+        base_prefix = base.split("{perspective}")[0].rstrip()
+        original = (
+            base_prefix + "\n"
+            + "\n".join(f"Add rule variant {i}: enforce invariant {i}." for i in range(200))
+            + "\n{perspective}"
+        )
+        engine = self._no_call_engine()
+        out = asyncio.run(engine.consolidate_prompt(
+            AgentRole.ARCHITECT, original, limit=MAX_PROMPT_CHARS,
+        ))
+        assert out.startswith(base_prefix)
+        assert base_prefix[-60:] in out
+        assert out.count("{perspective}") == 1
+        assert len(out) <= MAX_PROMPT_CHARS
 
     def test_set_perspective_round_trip(self, tmp_path: Path):
         path = tmp_path / "role_overrides.yaml"

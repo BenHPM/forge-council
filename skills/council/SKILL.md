@@ -376,11 +376,11 @@ forge-council evolve --role SystemArchitect --min-sessions 10
 ```
 
 Use `--dry-run` to preview changes before applying, and `--apply` to write them
-back to the project's own role definitions. When `--apply` pushes a role's
-perspective past the 2000-character budget, L3 consolidates it (merges duplicate
-and paraphrased guidance, keeps every distinct instruction) instead of growing
-the prompt without bound. `evolve --all --apply` does this for every qualifying
-role in one pass.
+back to the project's own role definitions. When `--apply` pushes a role past
+the 2000-char perspective / 3000-char framework budget, L3 dedupes near-identical
+guidance and keeps the base output contract plus the newest rules (the omitted
+count is labelled). `evolve --all --apply` does this for every qualifying role in
+one pass.
 
 ### Project data isolation
 

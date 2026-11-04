@@ -68,6 +68,87 @@ def _jaccard(a: set[str], b: set[str]) -> float:
         return 0.0
     return len(a & b) / len(a | b)
 
+
+def _dedupe_text(text: str, joiner: str = " ") -> str:
+    """Drop near-duplicate sentences without calling a model.
+
+    Deterministic fallback for consolidation: append-only evolution repeats the
+    same rule in paraphrase form, and an LLM rewrite is not guaranteed to be
+    shorter.  This keeps the first occurrence of each unit and preserves the
+    ``{perspective}`` placeholder.
+    """
+    units = [u.strip() for u in re.split(r"(?<=[.!?。！？])\s+|\n+", text or "") if u.strip()]
+    kept: list[str] = []
+    kept_tokens: list[set[str]] = []
+    for unit in units:
+        tokens = _token_set(unit)
+        if "{perspective}" not in unit and tokens and any(
+            _jaccard(tokens, other) >= _DUPLICATE_SIMILARITY for other in kept_tokens
+        ):
+            continue
+        kept.append(unit)
+        if tokens:
+            kept_tokens.append(tokens)
+    return joiner.join(kept)
+
+
+def _bounded_text(
+    text: str, limit: int, joiner: str = " ", marker: str | None = None,
+) -> str:
+    """Dedupe, then fit *text* into *limit* chars deterministically.
+
+    The upstream model asked to "rewrite shorter" returned 17k-29k-char
+    analyses on cc-switch, so consolidation cannot depend on it.  This is the
+    guaranteed bound: keep the first occurrence of each instruction, then keep
+    a head slice (core role definition / output format) and a tail slice (the
+    newest evolved guidance), dropping the middle with an explicit note.
+    ``marker`` (the ``{perspective}`` placeholder) is always re-appended last.
+    """
+    marker = marker or ""
+    budget = max(1, limit - (len(marker) + 2 if marker else 0))
+    deduped = _dedupe_text(text, joiner)
+    if len(deduped) + (len(marker) + 2 if marker else 0) <= limit:
+        if marker:
+            units = [u for u in re.split(r"\n+", deduped) if marker not in u]
+            return "\n".join(units).rstrip() + "\n\n" + marker
+        return deduped
+
+    units = [u.strip() for u in re.split(r"(?<=[.!?。！？])\s+|\n+", deduped) if u.strip()]
+    if marker:
+        units = [u for u in units if marker not in u]
+    note_len = 64
+    head_budget = int((budget - note_len) * 0.4)
+    tail_budget = (budget - note_len) - head_budget
+
+    head: list[str] = []
+    used = 0
+    for unit in units:
+        if used + len(unit) + 1 > head_budget:
+            break
+        head.append(unit)
+        used += len(unit) + 1
+
+    tail: list[str] = []
+    used = 0
+    for unit in reversed(units[len(head):]):
+        if used + len(unit) + 1 > tail_budget:
+            break
+        tail.append(unit)
+        used += len(unit) + 1
+    tail.reverse()
+
+    omitted = len(units) - len(head) - len(tail)
+    note = (
+        f"[... {omitted} rules omitted to stay within {limit} chars ...]"
+        if omitted > 0 else ""
+    )
+    parts = head + ([note] if note else []) + tail
+    body = joiner.join(parts).strip()
+    if marker:
+        body = body.rstrip() + "\n\n" + marker
+    return body[:limit]
+
+
 EVOLUTION_PROMPT = """You are analyzing calibration data for a council expert role to identify how their evaluation framework can improve.
 
 ## Role: {role}
@@ -105,39 +186,6 @@ Respond with ONLY a JSON object:
   "confidence": "high|medium|low",
   "summary": "2-3 sentence analysis"
 }}"""
-
-CONSOLIDATION_PROMPT = """Rewrite the expert perspective below so it is at most {limit} characters.
-
-Rules:
-- Preserve EVERY distinct instruction, constraint, and evaluation lens.
-- Remove duplicated and near-duplicated guidance (the same idea restated).
-- Do not add new guidance, examples, or roles.
-- Keep the original voice and language (do not translate).
-- Write one flowing paragraph; no headings, bullets, or preamble.
-
-## Role: {role}
-
-## Perspective to rewrite
-{perspective}
-
-Output only the rewritten perspective."""
-
-PROMPT_CONSOLIDATION_PROMPT = """Rewrite the expert's evaluation framework below so it is at most {limit} characters.
-
-Rules:
-- Preserve EVERY distinct instruction, constraint, output-format section, and lens.
-- Remove duplicated and near-duplicated guidance (the same rule restated).
-- Keep the literal `{{perspective}}` placeholder exactly once, at the end.
-- Do not add new guidance, examples, or roles. Do not change the base output format.
-- Write plain text; no preamble, no commentary.
-
-## Role: {role}
-
-## Framework to rewrite
-{prompt}
-
-Output only the rewritten framework."""
-
 
 class EvolutionReport:
     """Result of an evolution analysis for a role."""
@@ -290,52 +338,22 @@ class EvolutionEngine:
         perspective: str,
         limit: int = MAX_PERSPECTIVE_CHARS,
     ) -> str:
-        """Rewrite an over-budget perspective, merging duplicates.
+        """Bound an over-budget perspective deterministically.
 
-        Append-only evolution is safe but grows without bound.  This is the
-        bounded rewrite: keep every distinct instruction, delete repeated and
-        near-repeated guidance, stay under *limit*.  Returns the original text
-        unchanged when the rewrite fails or somehow grows.
+        The model is not in this path: cc-switch returned 17k-29k-char
+        "rewrites" for a 4k perspective.  Dedupe near-duplicate instructions,
+        then keep a head/tail slice within the budget.
         """
         if len(perspective) <= limit:
             return perspective
-
-        prompt = CONSOLIDATION_PROMPT.format(
-            role=role.value,
-            limit=limit,
-            perspective=perspective,
-        )
-        try:
-            response = await self.client.messages.create(
-                model=self.model,
-                max_tokens=get_output_budgets()["json"],
-                messages=[{"role": "user", "content": prompt}],
-            )
-            text = extract_response_text(response).strip()
-            text = re.sub(r"^```(?:markdown|text)?\s*|\s*```$", "", text).strip()
-            text = " ".join(text.split())
-        except Exception as exc:
-            logger.warning("Perspective consolidation failed for %s: %s", role.value, exc)
-            return perspective
-
-        if not text or len(text) >= len(perspective):
+        bounded = _bounded_text(perspective, limit, " ")
+        if len(bounded) >= len(perspective):
             logger.warning(
-                "Consolidation for %s did not shrink the perspective (%d -> %d); "
-                "keeping the original",
-                role.value, len(perspective), len(text),
+                "Consolidation for %s could not shrink %d chars; keeping original",
+                role.value, len(perspective),
             )
             return perspective
-        # A rewrite is allowed to trim duplicates, not to drop the role's core
-        # guidance.  A collapse to a fraction of the original is treated as a
-        # failed rewrite, not as a successful cleanup.
-        if len(text) < limit // 2:
-            logger.warning(
-                "Consolidation for %s collapsed to %d chars (< half the budget); "
-                "keeping the original",
-                role.value, len(text),
-            )
-            return perspective
-        return text[:limit]
+        return bounded
 
     async def consolidate_prompt(
         self,
@@ -343,51 +361,46 @@ class EvolutionEngine:
         prompt: str,
         limit: int = MAX_PROMPT_CHARS,
     ) -> str:
-        """Rewrite an over-budget evaluation framework, merging duplicates.
-
-        The framework carries the output contract, so a rewrite is only accepted
-        when it keeps the ``{perspective}`` placeholder exactly once and stays in
-        the same size band.
-        """
+        """Bound an over-budget framework, preserving {perspective} exactly once."""
         if len(prompt) <= limit:
             return prompt
+        marker = "{perspective}"
+        if prompt.count(marker) != 1:
+            logger.warning(
+                "Prompt consolidation for %s: expected exactly one {perspective} "
+                "placeholder, found %d; keeping original",
+                role.value, prompt.count(marker),
+            )
+            return prompt
 
-        request = PROMPT_CONSOLIDATION_PROMPT.format(
-            role=role.value, limit=limit, prompt=prompt,
-        )
+        # Preserve the base prompt (role definition + output contract) verbatim;
+        # only the appended framework rules may be trimmed.  A pure head/tail
+        # bound can drop the "## Output Format" section in the middle, which
+        # changes how the role answers.
         try:
-            response = await self.client.messages.create(
-                model=self.model,
-                max_tokens=get_output_budgets()["json"],
-                messages=[{"role": "user", "content": request}],
+            baseline_raw = yaml.safe_load(
+                (Path(__file__).resolve().parent / "roles_data.yaml").read_text(encoding="utf-8")
             )
-            text = extract_response_text(response).strip()
-            text = re.sub(r"^```(?:markdown|text)?\s*|\s*```$", "", text).strip()
-            text = text.replace("{ perspective }", "{perspective}")
-        except Exception as exc:
-            logger.warning("Prompt consolidation failed for %s: %s", role.value, exc)
-            return prompt
+            baseline_prompt = (baseline_raw or {}).get("ROLE_PROMPTS", {}).get(role.value, "")
+        except Exception:
+            baseline_prompt = ""
+        base_prefix = baseline_prompt.split(marker)[0].rstrip()
+        if base_prefix and prompt.startswith(base_prefix):
+            extras = prompt[len(base_prefix):].replace(marker, "").strip()
+            extra_budget = max(1, limit - len(base_prefix) - len(marker) - 4)
+            bounded_extras = _bounded_text(extras, extra_budget, "\n") if extras else ""
+            final = base_prefix.rstrip() + "\n\n" + bounded_extras.rstrip() + "\n\n" + marker
+            if len(final) <= limit and len(final) < len(prompt):
+                return final
 
-        if not text or len(text) >= len(prompt):
+        bounded = _bounded_text(prompt, limit, "\n", marker=marker)
+        if len(bounded) >= len(prompt):
             logger.warning(
-                "Prompt consolidation for %s did not shrink (%d -> %d); keeping original",
-                role.value, len(prompt), len(text),
+                "Prompt consolidation for %s could not shrink %d chars; keeping original",
+                role.value, len(prompt),
             )
             return prompt
-        if text.count("{perspective}") != 1:
-            logger.warning(
-                "Prompt consolidation for %s lost/duplicated the {perspective} "
-                "placeholder; keeping original",
-                role.value,
-            )
-            return prompt
-        if len(text) < limit // 2:
-            logger.warning(
-                "Prompt consolidation for %s collapsed to %d chars; keeping original",
-                role.value, len(text),
-            )
-            return prompt
-        return text[:limit]
+        return bounded
 
 
 class EvolutionWriter:

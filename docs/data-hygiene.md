@@ -146,11 +146,13 @@ confirmed/partial。2026-11-04 审计：101 条校准里 **0 条 `rejected`**，
 同一句话会以不同措辞重复出现：2026-11-04 六个角色已到 1.6k–2.8k 字，
 SystemArchitect 的 feedback loops / data contracts / operational readiness 各重复 2–3 次。
 
-- 进化 prompt 现在给模型看**完整** perspective（旧版只给前 500 字，模型看不到
-  后半段，自然重复）。
+- 进化 prompt 现在给模型看**完整** perspective 与 framework（旧版只给前 500 字，
+  模型看不到后半段，自然重复）。
 - 去重从"句子子串"升级为 token Jaccard（阈值 0.7），能拦住改写型重复。
-- 超过 `MAX_PERSPECTIVE_CHARS=2000` 时自动做一次合并重写；重写若坍缩到不足预算
-  一半，按失败处理并保留原文。
+- 超过 `MAX_PERSPECTIVE_CHARS=2000` / `MAX_PROMPT_CHARS=3000` 时做**确定性**收缩：
+  先去重，再保留头 40%（角色定义 / output contract）与尾 60%（最新规则），
+  中间被省略的条数显式标注；`{perspective}` 永远保留在末尾。**不再让模型改写**——
+  实测 cc-switch 对 4k 文本返回 17k–29k 字的自我分析，接受它只会让提示词更大。
 
 ### R12：元评审的空对象不是成功
 
