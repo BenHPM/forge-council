@@ -72,7 +72,7 @@
 `calibrate/evolve --min-sessions` 的数据门槛只在真实底册上有意义。审计底册时
 以本档"基线快照"为对照，异常增长（如一夜多出数百会话）先查测试泄漏。
 
-### 自动检查（2026-10-02 起）
+### 自动检查（2026-10-02 起；2026-11-04 扩展）
 
 R3 与 R5 不再只靠人记得：`scripts/verify-deployment.ps1` 的 `data hygiene` 段直接读库。
 
@@ -82,6 +82,19 @@ R3 与 R5 不再只靠人记得：`scripts/verify-deployment.ps1` 的 `data hygi
 | 孤儿经验（R5） | 成长层 `experiences.session_id` 不在任何库的 discussions 里 | **FAIL**（说明删会话时没同步删经验，直接污染 L2/L3 底册） |
 | L2 队列（R6） | 成长层 `experiences.calibrated_at is null` 的条数 | **WARN** + 条数（待校准是工作量不是缺陷；但**迁移前应先校准**，否则会话一旦被 `-Prune` 掉，证据就没了） |
 | 已删内容残留（R7） | 各库 `freelist_count x page_size` | **WARN** + MB（>512 KB 才报） |
+
+`forge-council audit` 覆盖的失败类（全部有回归测试）：
+
+| 检查 | 判据 | 处理 |
+|------|------|------|
+| 计划前言（R8） | position 以 "The user…/Let me…" 开头 | `--repair` 重建并重置 L2 |
+| 标题当立场（R9） | position 以 `#` 开头 | `--repair` 重建并重置 L2 |
+| 思考泄漏（R9） | reasoning 以 "Then…/Let me…/We need…" 开头 | `--repair` 重建并重置 L2 |
+| 截断（R9） | position/reasoning 正好 200/300 字 | 重建并**保留** L2（旧文本是新文本的前缀） |
+| 元评审空返回（R12） | 六组字段全空且无 `META_REVIEW_ERROR` | WARN + 会话 id |
+| 测试话题（R2） | 短话题（≤200 字）命中 test/smoke/测试/冒烟 | WARN + 条数（不自动删） |
+| 校准无区分度（R10） | 角色 ≥10 次校准且 0 次 rejected | WARN + 角色名 |
+| 长期未校准 | 未校准且创建超过 7 天 | WARN + 条数 |
 
 ### R7：删除要真的消失（VACUUM）
 
@@ -103,6 +116,67 @@ R4（重复话题保留最完整一条）仍是人工判断，没有自动化—
 新数据由提取层保证；旧数据用 `forge-council audit` 自查，`--repair` 修复并重置校准。
 修复后必须重跑 `forge-council calibrate --all`，否则成长层会缺一段 L2。
 
+### R9：标题不是立场
+
+`## Scope Guard`、`## 核心决策问题与范围界定`、`## 1. Substantive Position（…）`
+这类 Markdown 标题只是结构，不是专家立场。`position` 以 `#` 开头说明提取层把
+标题当成了答案；L2 会拿标题去评分，L3 会学到"专家只写标题"。
+
+- 新数据：`_position_and_reasoning` 跳过任意标题，只保留带判词内容的一行
+  （如 `## Verdict: Reject`）。
+- 旧数据：`forge-council audit --repair` 从会话响应重建，列为"Heading positions"。
+- 同类：`reasoning_summary` 以 "Then table…/Let me…/We need…" 开头也是思考泄漏，
+  audit 的 "Leaked-thinking reasoning" 会列出。
+
+### R10：L2 必须有真实结果，否则只是"与综合意见的一致度"
+
+校准的 outcome 证据默认取本次 synthesis。这不是事实真值：评审团集体错时，
+坚持异议的专家反而会被判 `rejected`；而只要立场不与综合硬顶，就总能拿到
+confirmed/partial。2026-11-04 审计：101 条校准里 **0 条 `rejected`**，说明信号
+没有区分度。
+
+- 推荐：讨论结果落地后用 `forge-council outcome --session-id <id> --result "..."`
+  回填真实结果，再校准；L2 会把它当 ground truth。
+- 自查：`forge-council audit` 的 "Calibration without discrimination" 会列出
+  ≥10 次校准仍 0 次 `rejected` 的角色。看到就要检查是不是又退回了 synthesis 兜底。
+
+### R11：L3 只增不减会稀释提示词
+
+`evolve` 默认追加建议。追加本身是安全的（不会丢已有指导），但没有上限时，
+同一句话会以不同措辞重复出现：2026-11-04 六个角色已到 1.6k–2.8k 字，
+SystemArchitect 的 feedback loops / data contracts / operational readiness 各重复 2–3 次。
+
+- 进化 prompt 现在给模型看**完整** perspective（旧版只给前 500 字，模型看不到
+  后半段，自然重复）。
+- 去重从"句子子串"升级为 token Jaccard（阈值 0.7），能拦住改写型重复。
+- 超过 `MAX_PERSPECTIVE_CHARS=2000` 时自动做一次合并重写；重写若坍缩到不足预算
+  一半，按失败处理并保留原文。
+
+### R12：元评审的空对象不是成功
+
+模型在 thinking 里打转、`extract_json` 只找到 `{}` 时，旧解析器会返回一个
+"全空但成功"的 MetaReview，`raw_response` 存着推理文本，covered/signals/gaps
+全空。2026-10-24 quant 出现过一次。现在全空对象按解析失败处理：触发一次修复重试，
+仍失败则写入 `META_REVIEW_ERROR` 并由 audit 列为 "Empty meta-reviews"。
+
+## 污染事件实录（2026-11-04：成长回路加固）
+
+| 类型 | 规模 | 根因 |
+|------|------|------|
+| L1 position 是标题 | 15/121 | 提取层只跳过裸 `## Position`，不跳过其他标题 |
+| L1 reasoning 是思考 | 4/121 | `derive_experience_text` 只看首行，reasoning 取后续 4 行 |
+| 旧 200/300 字截断 | 89/121 | 存储上限把多从句判词切在半句 |
+| 元评审全空 | 1 条 | 全空对象被当作成功解析 |
+| 校准无区分度 | 3 个角色 | outcome 永远取 synthesis，101 条 0 rejected |
+| L3 提示词膨胀 | 6 个角色 | 进化只看前 500 字 + 子串去重 + 只追加 |
+| 输出截断 | 最近 4 次评审中 2 次 partial | member 8192 / summary 2048 仍是绑定上限 |
+
+处理：提取层标题感知 + 400/600 字上限；`audit` 新增 6 类检查与两类修复
+（错误文本重置校准、纯截断扩展保留校准）；元评审空对象判失败；新增
+`forge-council outcome` 回填真实结果；L3 全量视角 + 相似度去重 + 2000 字合并；
+member/summary 上限抬到 16384/4096。全部有回归测试（`tests/test_growth_hardening.py`）。
+
+
 ## 基线快照（2026-09-09 清理后）
 
 | 项目 | 会话 | 备注 |
@@ -116,3 +190,11 @@ R4（重复话题保留最完整一条）仍是人工判断，没有自动化—
 
 成长层：83 条经验全部 calibrated（quant 34 / hos-ralph 15 / noteforge 12 /
 forge-council 10 / balloonstamp 8 / cc-connect 4），0 孤儿。
+
+### 基线快照（2026-11-04 加固后）
+
+成长层：121 条经验全部 calibrated（confirmed 73 / partial 46 / rejected 1 /
+superseded 1），0 未校准、0 孤儿、0 标题立场、0 思考泄漏；3 条短测试话题仍保留
+（audit 只告警，不自动删）。L3 覆盖 7 个角色（新增 SecurityArchitect）。
+`audit` 仍会提示 4 个角色 ≥10 次校准且 0 次 `rejected`——这是合成意见兜底的
+语义限制，不是数据缺陷；用 `forge-council outcome` 回填真实结果后再校准即可改善。

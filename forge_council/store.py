@@ -132,6 +132,20 @@ class DiscussionStore:
                 "INSERT OR IGNORE INTO schema_version (version) VALUES (?)",
                 (4,),
             )
+            # v5: caller-supplied real-world outcome.  Without it, L2 can only
+            # judge an expert against the council's own synthesis — a
+            # self-referential signal that produced 0 "rejected" verdicts in
+            # 101 calibrations (2026-11-04 audit).
+            try:
+                conn.execute(
+                    "ALTER TABLE discussions ADD COLUMN actual_outcome TEXT NOT NULL DEFAULT ''"
+                )
+            except sqlite3.OperationalError:
+                pass  # Column already exists
+            conn.execute(
+                "INSERT OR IGNORE INTO schema_version (version) VALUES (?)",
+                (5,),
+            )
             conn.commit()
 
     def save(self, session: DiscussionSession) -> str:
@@ -164,8 +178,8 @@ class DiscussionStore:
                 conn.execute(
                     """INSERT OR REPLACE INTO discussions
                        (id, topic, mode, members, rounds_count, synthesis, created_at,
-                        completion, partial_reasons)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        completion, partial_reasons, actual_outcome)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         session.id,
                         session.topic,
@@ -176,6 +190,7 @@ class DiscussionStore:
                         session.created_at.isoformat(),
                         session.completion,
                         json.dumps(session.partial_reasons),
+                        session.actual_outcome,
                     ),
                 )
                 # Delete existing rounds first to prevent accumulation on re-save
@@ -419,6 +434,9 @@ class DiscussionStore:
             partial_reasons = (
                 json.loads(row["partial_reasons"]) if row["partial_reasons"] else []
             )
+            actual_outcome = (
+                row["actual_outcome"] if "actual_outcome" in row.keys() else ""
+            )
 
             return DiscussionSession(
                 id=row["id"],
@@ -427,6 +445,7 @@ class DiscussionStore:
                 members=members,
                 rounds=rounds,
                 synthesis=row["synthesis"],
+                actual_outcome=actual_outcome or "",
                 created_at=datetime.fromisoformat(row["created_at"]),
                 meta_review=meta_review,
                 completion=completion,
@@ -459,6 +478,21 @@ class DiscussionStore:
                 (limit,),
             ).fetchall()
             return [dict(row) for row in rows]
+
+    def set_actual_outcome(self, discussion_id: str, outcome: str) -> bool:
+        """Attach the caller-supplied real-world outcome to a discussion.
+
+        This is the only non-Council ground truth L2 can calibrate against.
+        Returns ``False`` when the session does not exist in this store, so the
+        CLI can report a wrong project/data-dir instead of silently doing nothing.
+        """
+        with sqlite3.connect(self.db_path) as conn:
+            cursor = conn.execute(
+                "UPDATE discussions SET actual_outcome = ? WHERE id = ?",
+                (outcome, discussion_id),
+            )
+            conn.commit()
+            return cursor.rowcount > 0
 
     def stats(self) -> dict[str, Any]:
         """Get discussion statistics."""

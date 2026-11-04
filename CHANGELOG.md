@@ -143,6 +143,18 @@
 - **空回包冒充发言**：上游返回既无 text 也无 thinking 的响应时，SDK 视为干净的 `end_turn`（无异常），旧代码把它存成占位符 `[empty response]` 当作成员位置（`was_partial=0`、无 error）；现在抛 `EmptyResponseError` 重试，持续为空则记为成员 error。
 - **输出上限默认值过低**：`member` 4096 / `summary` 256 对上下文较重的评审是**会咬人的默认值**（两场真实评审各截断 21 / 17 条响应），上调为 8192 / 2048。
 
+### 修复（2026-11-04：成长回路一次夯实）
+
+- **L1 把 Markdown 标题当立场**：`_position_and_reasoning` 只跳过裸 `## Position`，`## Scope Guard` / `## 核心决策问题与范围界定` / `## 1. Substantive Position（…）` 等 15/121 条被当成专家立场存进 L1，L2 拿标题评分。现在跳过任意标题，只保留带判词内容的一行（`## Verdict: Reject`）；position/reasoning 存储上限从 200/300 提高到 400/600，并按句界裁剪避免半句。
+- **`audit` 升级为失败类自检**：新增标题立场、思考泄漏、旧 200/300 截断、元评审空返回、测试话题、校准无区分度、超过 7 天未校准七类检查；`--repair` 从会话响应重建文本——错误文本重置 L2，纯截断扩展保留 L2（旧文本是新文本前缀）。
+- **元评审空对象冒充成功**：模型在 thinking 里打转、`extract_json` 只找到 `{}` 时，旧解析器返回"成功但全空"的元评审。现在六组字段全空 = 解析失败 → 修复重试 → `META_REVIEW_ERROR` 诊断降级。
+- **L2 校准自指**：outcome 一直取本次 synthesis，101 条校准里 0 条 `rejected`。新增 `forge-council outcome --session-id <id> --result "..."` 回填真实结果；校准优先用它，缺省时把 synthesis 明确标注为"非独立真值"；rubric 收紧（核心建议不一致即 `rejected`，不能用 `partial` 兜底）。
+- **盲区 `contradiction` 噪声**：旧关键词扫描把 "I do not accept the framing" / "Blocking on one point only" 当成否决。改为对立场行分类，只有显式 Reject/Block 才触发；`dimensions --signals` 同时聚合 `unintentional_gaps`，被反复漏掉的维度不再只是报告里的一行。
+- **L3 只增不减**：进化 prompt 只给前 500 字，模型看不到后半段所以重复追加；去重只做子串，改写型重复拦不住。现在给完整 perspective、token Jaccard（≥0.7）近重复检测、超过 2000 字自动合并重写（坍缩到不足预算一半视为失败并保留原文）。
+- **输出上限仍是绑定约束**：10-04 上调到 8192/2048 后，最近两次 noteforge/quant 评审仍各截断 5/2 条，hos-ralph、zmedia 也在上限——10-04 以来每次 partial 都是它。`member`/`summary` 再上调到 16384/4096。
+- **回归测试**：新增 `tests/test_growth_hardening.py`（34 条），覆盖上述每个失败类；`audit --json` 长话题可解析、`outcome` 命令、`actual_outcome` 表迁移、L3 全量视角/去重/合并均有断言。测试总数 510 → 544。
+
+
 ## [0.4.0]
 
 ### 新增

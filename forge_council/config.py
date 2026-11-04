@@ -121,9 +121,16 @@ def _normalize_api_key(raw_key: str | None) -> str:
 # member reply and both round summaries were cut mid-sentence, so round 2
 # argued from cut-off summaries. A default that a normal review cannot stay
 # under is not a bound, it is a silent tax on every discussion.
+#
+# Raised again 2026-11-04: 8192/2048 still truncated the two most recent
+# context-rich reviews (noteforge 5 responses, quant 2 responses; hos-ralph and
+# zmedia also at the ceiling).  Every partial session since 10-04 was a ceiling,
+# not an API failure.  Billing is actual usage, so a higher ceiling costs nothing
+# unless the model needs it; with the cc-switch proxy's forced thinking block
+# sharing the budget, 16k member / 4k summary is the honest floor.
 DEFAULT_OUTPUT_BUDGETS: dict[str, int] = {
-    "member": 8192,     # one expert's response in one round
-    "summary": 2048,    # per-member summary carried into the next round
+    "member": 16384,    # one expert's response in one round
+    "summary": 4096,    # per-member summary carried into the next round
     "json": 16384,      # synthesis / meta-review / calibration (JSON extraction paths)
 }
 

@@ -24,6 +24,7 @@ forge-council config --model haiku=claude-haiku-4-5                    # 覆盖�
 forge-council config --alias-mode tier                                  # tier=发裸名让cc-switch映射, full_id=发完整Claude ID
 forge-council calibrate --session-id <id>                             # L2: 校准专家判断
 forge-council calibrate --all                                         # L2: 批量校准跨项目未校准经验（含可进化角色提示）
+forge-council outcome --session-id <id> --result "上线后实际发生了什么"  # 回填真实结果（L2 的 ground truth；缺省则只能对综合意见校准）
 forge-council evolve --role <name>                                    # L3: 进化专家角色
 forge-council history                                                 # 查看讨论历史
 forge-council dimensions                                             # 列出已知评审维度
@@ -35,7 +36,7 @@ forge-council dimension-add <name> --display-name "名称" --description "描述
 forge-council growth-status                                           # 成长基线：本地 vs 仓库（pull/push 各会带进什么）
 forge-council growth-export                                           # 发布本机成长到 growth/（然后 git add growth && git commit）
 forge-council growth-import                                           # 吸收仓库成长基线（新机器 / git pull 之后）
-forge-council audit [--repair]                                        # 数据质量审计：L1 计划前言/未校准积压/退化会话；--repair 重建旧经验文本并重置其 L2
+forge-council audit [--repair]                                        # 数据质量审计：L1 计划前言/标题立场/思考泄漏/截断/未校准积压/空元评审/测试话题/校准无区分度；--repair 重建文本并重置受影响的 L2
 ```
 
 ## 可用角色

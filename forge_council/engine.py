@@ -11,7 +11,11 @@ from typing import Any
 from anthropic import APIConnectionError, APIStatusError, RateLimitError
 
 from forge_council.config import _normalize_api_key, build_async_client, get_output_budgets
-from forge_council.data_quality import derive_experience_text
+from forge_council.data_quality import (
+    classify_verdict,
+    derive_experience_text,
+    experience_topic,
+)
 from forge_council.json_utils import (
     EmptyResponseError,
     extract_json,
@@ -986,6 +990,26 @@ the original task.  If a field has nothing to report, use an empty list ("[]")."
                 "- treating it as unparsed so the repair attempt runs"
             )
             return None
+        # An all-empty object is the other silent no-op: the model rambles in its
+        # thinking block, extract_json finds "{}" (or a bare object with no keys),
+        # and the parser used to return a "successful" review that covered
+        # nothing.  Found in quant 2026-10-24 with the reasoning text stored as
+        # raw_response.  Treat it as unparsed so the repair retry runs; if the
+        # retry is also empty, the caller's diagnostic fallback records
+        # META_REVIEW_ERROR instead of a clean-looking blank.
+        if not (
+            meta.covered_dimensions
+            or meta.skipped_dimensions
+            or meta.unintentional_gaps
+            or meta.next_review_suggestions
+            or meta.gut_feelings
+        ):
+            logger.warning(
+                "Meta-review parsed to an all-empty object - treating it as "
+                "unparsed so the repair attempt runs (raw preview: %r)",
+                text[:200],
+            )
+            return None
         return meta
 
     # ─── Blind-Spot Signal Detection (Layer 2: intra-session) ───────────────────
@@ -1035,8 +1059,11 @@ the original task.  If a field has nothing to report, use an empty list ("[]")."
         # ANY recommendation word — but TheOpponent's job is to oppose and the
         # synthesizer's job is to make a call, so the pair matched in nearly
         # every session (12+ cross-project occurrences) and became noise no
-        # one acted on.  Only fire when the synthesis never acknowledges the
-        # dissent (neither the role nor its objection is mentioned anywhere).
+        # one acted on.
+        # 2026-11-04 precision fix #2: the remaining keyword scan still fired on
+        # "I do not accept the framing" and "Blocking on one point only", which
+        # are partial/conditional positions, not rejections.  Classify the
+        # stance line instead of scanning the whole response for substrings.
         if session.synthesis and session.rounds:
             last_round = session.rounds[-1]
             synthesis_lower = session.synthesis.lower()
@@ -1050,16 +1077,17 @@ the original task.  If a field has nothing to report, use an empty list ("[]")."
             )
             for member in session.members:
                 response = last_round.responses.get(member.id, "")
-                if response and any(w in response.lower() for w in ["reject", "do not", "should not", "oppose"]):
-                    if member.role.value.lower() in synthesis_lower or dissent_acknowledged:
-                        continue  # dissent is addressed in the synthesis — not a blind spot
-                    if any(w in synthesis_lower for w in ["recommend", "proceed", "approve", "adopt"]):
-                        signals.append(BlindSpotSignal(
-                            signal_type="contradiction",
-                            description=f"Synthesis recommends proceeding despite {member.role.value}'s rejection",
-                            severity="medium",
-                        ))
-                        break  # One signal is enough
+                if not response or classify_verdict(response) != "reject":
+                    continue
+                if member.role.value.lower() in synthesis_lower or dissent_acknowledged:
+                    continue  # dissent is addressed in the synthesis — not a blind spot
+                if any(w in synthesis_lower for w in ["recommend", "proceed", "approve", "adopt"]):
+                    signals.append(BlindSpotSignal(
+                        signal_type="contradiction",
+                        description=f"Synthesis recommends proceeding despite {member.role.value}'s rejection",
+                        severity="medium",
+                    ))
+                    break  # One signal is enough
 
         # Signal: execution gap — discussion focused on strategy/design but
         # nobody asked about execution reliability (who ensures it actually runs).
@@ -1336,6 +1364,7 @@ the original task.  If a field has nothing to report, use an empty list ("[]")."
 
         last_round = session.rounds[-1]
         category = categorize_topic(session.topic)
+        memory_topic = experience_topic(session.topic)
         recorded = 0
 
         for member in session.members:
@@ -1351,7 +1380,7 @@ the original task.  If a field has nothing to report, use an empty list ("[]")."
 
             experience = Experience(
                 role=member.role,
-                topic=session.topic[:100],
+                topic=memory_topic,
                 topic_category=category,
                 position=position,
                 reasoning_summary=reasoning,
@@ -1381,3 +1410,21 @@ the original task.  If a field has nothing to report, use an empty list ("[]")."
         opus_model = resolve_model_id(SYNTHESIZER_TIER, self.model_overrides)
         engine = EvolutionEngine(client=self.client, model=opus_model)
         return await engine.evolve_role(role, memory, self, min_calibrations)
+
+    async def _async_consolidate_role(self, role: AgentRole, perspective: str,
+                                      limit: int = 2000) -> str:
+        """Async wrapper for EvolutionEngine.consolidate_perspective."""
+        from forge_council.evolution import EvolutionEngine
+
+        opus_model = resolve_model_id(SYNTHESIZER_TIER, self.model_overrides)
+        engine = EvolutionEngine(client=self.client, model=opus_model)
+        return await engine.consolidate_perspective(role, perspective, limit=limit)
+
+    async def _async_consolidate_prompt(self, role: AgentRole, prompt: str,
+                                        limit: int = 3000) -> str:
+        """Async wrapper for EvolutionEngine.consolidate_prompt."""
+        from forge_council.evolution import EvolutionEngine
+
+        opus_model = resolve_model_id(SYNTHESIZER_TIER, self.model_overrides)
+        engine = EvolutionEngine(client=self.client, model=opus_model)
+        return await engine.consolidate_prompt(role, prompt, limit=limit)

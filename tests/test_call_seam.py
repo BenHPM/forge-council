@@ -165,7 +165,12 @@ class TestMetaReviewDiagnostics:
         async def _capture_create(**kwargs):
             seen_models.append(kwargs.get("model"))
             block = MagicMock()
-            block.text = '{"covered_dimensions": [], "skipped_dimensions": [], "unintentional_gaps": [], "next_review_suggestions": [], "gut_feelings": []}'
+            block.text = (
+                '{"covered_dimensions": [{"name": "security", "display_name": "Security", '
+                '"covered_by": ["SystemArchitect"]}], "skipped_dimensions": [], '
+                '"unintentional_gaps": [], "next_review_suggestions": [], '
+                '"gut_feelings": []}'
+            )
             response = MagicMock()
             response.content = [block]
             return response
@@ -539,7 +544,7 @@ class TestSeamBudgetDefault:
             "some-model", messages=[{"role": "user", "content": "hi"}]
         )
         assert seen["max_tokens"] == DEFAULT_OUTPUT_BUDGETS["member"]
-        assert DEFAULT_OUTPUT_BUDGETS["member"] == 8192
+        assert DEFAULT_OUTPUT_BUDGETS["member"] == 16384
 
 
 # ─── L1 experience text derivation ───────────────────────────────────────────

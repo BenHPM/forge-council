@@ -1079,7 +1079,7 @@ class TestCalibrateAll:
 
         memory = self._make_batch_scenario(tmp_path)
 
-        async def mock_calibrate(exp, outcome_summary):
+        async def mock_calibrate(exp, outcome_summary, outcome_label=None):
             return {"outcome": "confirmed", "notes": "auto-batch"}
 
         with self._fake_resolve(tmp_path):
@@ -1516,7 +1516,10 @@ class TestRegressionModelCallFixes:
             seen["max_tokens"] = kwargs.get("max_tokens")
             block = MagicMock()
             block.text = json.dumps({
-                "covered_dimensions": [],
+                "covered_dimensions": [
+                    {"name": "security", "display_name": "Security",
+                     "covered_by": ["SystemArchitect"]}
+                ],
                 "skipped_dimensions": [],
                 "unintentional_gaps": [],
                 "next_review_suggestions": [],

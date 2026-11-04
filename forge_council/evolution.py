@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -22,10 +23,58 @@ logger = logging.getLogger(__name__)
 
 __all__ = ["EvolutionReport", "EvolutionEngine", "EvolutionWriter"]
 
+# L3 is append-only by design (an evolution must never silently delete guidance),
+# but unbounded appending produced six perspectives of 1.6k-2.8k chars with the
+# same instructions repeated 2-3 times.  Past this budget the writer consolidates
+# instead of appending: rewrite to the budget, preserve every distinct
+# instruction, drop duplicates.
+MAX_PERSPECTIVE_CHARS = 2000
+# ROLE_PROMPTS carries the evaluation framework (output format + appended rules).
+# It grew 2-4x its baseline because the evolution prompt never showed the model
+# the existing framework, so every run re-added overlapping rules.  Keep a
+# bounded framework too, and consolidate instead of appending past this.
+MAX_PROMPT_CHARS = 3000
+# Near-duplicate threshold for sentence-level Jaccard similarity.  Paraphrases
+# ("always evaluate feedback loops" / "define the feedback loop explicitly")
+# score well above this; genuinely new guidance scores well below it.
+_DUPLICATE_SIMILARITY = 0.7
+
+
+_STOPWORDS = {
+    "the", "a", "an", "and", "or", "but", "for", "to", "of", "in", "on", "at",
+    "by", "with", "from", "as", "is", "are", "be", "it", "its", "this", "that",
+    "these", "those", "if", "then", "when", "what", "which", "where", "how",
+    "not", "no", "do", "does", "did", "can", "should", "must", "may", "will",
+    "would", "could", "every", "each", "all", "any", "some", "more", "most",
+    "other", "than", "so", "such", "also", "only", "into", "over", "under",
+    "about", "after", "before", "between", "per", "via", "use", "using",
+}
+
+
+def _token_set(text: str) -> set[str]:
+    """Content tokens for near-duplicate detection (English words + CJK bigrams)."""
+    text = (text or "").lower()
+    words = {
+        word for word in re.findall(r"[a-z0-9_]+", text)
+        if len(word) >= 3 and word not in _STOPWORDS
+    }
+    cjk = re.findall(r"[一-鿿]", text)
+    bigrams = {"".join(pair) for pair in zip(cjk, cjk[1:])}
+    return words | bigrams
+
+
+def _jaccard(a: set[str], b: set[str]) -> float:
+    if not a or not b:
+        return 0.0
+    return len(a & b) / len(a | b)
+
 EVOLUTION_PROMPT = """You are analyzing calibration data for a council expert role to identify how their evaluation framework can improve.
 
 ## Role: {role}
 ## Current Perspective: {current_perspective}
+
+## Current Evaluation Framework (output format + rules already in force)
+{current_framework}
 
 ## Calibration History ({total_calibrations} records)
 {calibration_summary}
@@ -43,6 +92,10 @@ Analyze the calibration patterns and propose prompt improvements. Focus on:
 2. **Bias patterns** — Does the role over-weight certain factors? Under-weight others?
 3. **Prompt adjustments** — What specific changes to the role's evaluation framework would improve accuracy?
 
+The current perspective and evaluation framework are shown in full. Do NOT
+repeat guidance either already contains — including paraphrases. An addition
+must say something materially new.
+
 Respond with ONLY a JSON object:
 {{
   "blinders": ["list of identified blind spots"],
@@ -52,6 +105,38 @@ Respond with ONLY a JSON object:
   "confidence": "high|medium|low",
   "summary": "2-3 sentence analysis"
 }}"""
+
+CONSOLIDATION_PROMPT = """Rewrite the expert perspective below so it is at most {limit} characters.
+
+Rules:
+- Preserve EVERY distinct instruction, constraint, and evaluation lens.
+- Remove duplicated and near-duplicated guidance (the same idea restated).
+- Do not add new guidance, examples, or roles.
+- Keep the original voice and language (do not translate).
+- Write one flowing paragraph; no headings, bullets, or preamble.
+
+## Role: {role}
+
+## Perspective to rewrite
+{perspective}
+
+Output only the rewritten perspective."""
+
+PROMPT_CONSOLIDATION_PROMPT = """Rewrite the expert's evaluation framework below so it is at most {limit} characters.
+
+Rules:
+- Preserve EVERY distinct instruction, constraint, output-format section, and lens.
+- Remove duplicated and near-duplicated guidance (the same rule restated).
+- Keep the literal `{{perspective}}` placeholder exactly once, at the end.
+- Do not add new guidance, examples, or roles. Do not change the base output format.
+- Write plain text; no preamble, no commentary.
+
+## Role: {role}
+
+## Framework to rewrite
+{prompt}
+
+Output only the rewritten framework."""
 
 
 class EvolutionReport:
@@ -144,10 +229,16 @@ class EvolutionEngine:
         )
 
         current_perspective = ROLE_PERSPECTIVES.get(role, "")
+        current_framework = ROLE_PROMPTS.get(role, "")
 
         prompt = EVOLUTION_PROMPT.format(
             role=role.value,
-            current_perspective=current_perspective[:500],
+            # Full perspective + framework, not a 500-char head: the old
+            # truncation hid the last 2k chars from the model that was proposing
+            # additions, so it could not see (and therefore repeated) what was
+            # already there.
+            current_perspective=current_perspective,
+            current_framework=current_framework,
             total_calibrations=len(calibrated),
             calibration_summary=calibration_summary,
             outcome_distribution=outcome_str,
@@ -192,6 +283,111 @@ class EvolutionEngine:
                 report.summary += f"\n--- raw output ---\n{preview}"
 
         return report
+
+    async def consolidate_perspective(
+        self,
+        role: AgentRole,
+        perspective: str,
+        limit: int = MAX_PERSPECTIVE_CHARS,
+    ) -> str:
+        """Rewrite an over-budget perspective, merging duplicates.
+
+        Append-only evolution is safe but grows without bound.  This is the
+        bounded rewrite: keep every distinct instruction, delete repeated and
+        near-repeated guidance, stay under *limit*.  Returns the original text
+        unchanged when the rewrite fails or somehow grows.
+        """
+        if len(perspective) <= limit:
+            return perspective
+
+        prompt = CONSOLIDATION_PROMPT.format(
+            role=role.value,
+            limit=limit,
+            perspective=perspective,
+        )
+        try:
+            response = await self.client.messages.create(
+                model=self.model,
+                max_tokens=get_output_budgets()["json"],
+                messages=[{"role": "user", "content": prompt}],
+            )
+            text = extract_response_text(response).strip()
+            text = re.sub(r"^```(?:markdown|text)?\s*|\s*```$", "", text).strip()
+            text = " ".join(text.split())
+        except Exception as exc:
+            logger.warning("Perspective consolidation failed for %s: %s", role.value, exc)
+            return perspective
+
+        if not text or len(text) >= len(perspective):
+            logger.warning(
+                "Consolidation for %s did not shrink the perspective (%d -> %d); "
+                "keeping the original",
+                role.value, len(perspective), len(text),
+            )
+            return perspective
+        # A rewrite is allowed to trim duplicates, not to drop the role's core
+        # guidance.  A collapse to a fraction of the original is treated as a
+        # failed rewrite, not as a successful cleanup.
+        if len(text) < limit // 2:
+            logger.warning(
+                "Consolidation for %s collapsed to %d chars (< half the budget); "
+                "keeping the original",
+                role.value, len(text),
+            )
+            return perspective
+        return text[:limit]
+
+    async def consolidate_prompt(
+        self,
+        role: AgentRole,
+        prompt: str,
+        limit: int = MAX_PROMPT_CHARS,
+    ) -> str:
+        """Rewrite an over-budget evaluation framework, merging duplicates.
+
+        The framework carries the output contract, so a rewrite is only accepted
+        when it keeps the ``{perspective}`` placeholder exactly once and stays in
+        the same size band.
+        """
+        if len(prompt) <= limit:
+            return prompt
+
+        request = PROMPT_CONSOLIDATION_PROMPT.format(
+            role=role.value, limit=limit, prompt=prompt,
+        )
+        try:
+            response = await self.client.messages.create(
+                model=self.model,
+                max_tokens=get_output_budgets()["json"],
+                messages=[{"role": "user", "content": request}],
+            )
+            text = extract_response_text(response).strip()
+            text = re.sub(r"^```(?:markdown|text)?\s*|\s*```$", "", text).strip()
+            text = text.replace("{ perspective }", "{perspective}")
+        except Exception as exc:
+            logger.warning("Prompt consolidation failed for %s: %s", role.value, exc)
+            return prompt
+
+        if not text or len(text) >= len(prompt):
+            logger.warning(
+                "Prompt consolidation for %s did not shrink (%d -> %d); keeping original",
+                role.value, len(prompt), len(text),
+            )
+            return prompt
+        if text.count("{perspective}") != 1:
+            logger.warning(
+                "Prompt consolidation for %s lost/duplicated the {perspective} "
+                "placeholder; keeping original",
+                role.value,
+            )
+            return prompt
+        if len(text) < limit // 2:
+            logger.warning(
+                "Prompt consolidation for %s collapsed to %d chars; keeping original",
+                role.value, len(text),
+            )
+            return prompt
+        return text[:limit]
 
 
 class EvolutionWriter:
@@ -311,6 +507,34 @@ class EvolutionWriter:
 
     # ── internal helpers ───────────────────────────────────────────────────
 
+    def set_perspective(self, role: AgentRole, perspective: str) -> None:
+        """Replace a role's perspective wholesale (bounded consolidation)."""
+        data = self._load_yaml()
+        baseline = self._load_baseline()
+        data.setdefault("ROLE_PROMPTS", {}).setdefault(
+            role.value, baseline["ROLE_PROMPTS"].get(role.value, "")
+        )
+        data.setdefault("ROLE_PERSPECTIVES", {})[role.value] = perspective
+        self._save_yaml(data)
+
+    def get_perspective(self, role: AgentRole) -> str:
+        """Read the role's effective perspective from this override file."""
+        return self._load_yaml().get("ROLE_PERSPECTIVES", {}).get(role.value, "")
+
+    def set_prompt(self, role: AgentRole, prompt: str) -> None:
+        """Replace a role's evaluation framework wholesale (bounded consolidation)."""
+        data = self._load_yaml()
+        baseline = self._load_baseline()
+        data.setdefault("ROLE_PERSPECTIVES", {}).setdefault(
+            role.value, baseline["ROLE_PERSPECTIVES"].get(role.value, "")
+        )
+        data.setdefault("ROLE_PROMPTS", {})[role.value] = prompt
+        self._save_yaml(data)
+
+    def get_prompt(self, role: AgentRole) -> str:
+        """Read the role's effective framework from this override file."""
+        return self._load_yaml().get("ROLE_PROMPTS", {}).get(role.value, "")
+
     def _load_yaml(self) -> dict[str, Any]:
         """Load the YAML data file, returning a structured dict."""
         if not self.data_file.exists():
@@ -371,12 +595,17 @@ class EvolutionWriter:
         perspectives: dict[str, str] = data.get("ROLE_PERSPECTIVES", {})
         current = perspectives.get(role_key, "")
 
-        # Collect existing content for dedup
+        # Collect existing sentences for dedup.  A pure substring check missed
+        # paraphrases ("always evaluate feedback loops" vs "for each feedback
+        # loop, define metric/detection/threshold"), which is how the same
+        # instruction ended up in the perspective three times.
         existing_parts: set[str] = set()
-        for sentence in current.split("."):
+        existing_tokens: list[set[str]] = []
+        for sentence in re.split(r"(?<=[.!?。！？])\s+", current):
             stripped = sentence.strip().strip('"').strip("'")
             if stripped:
                 existing_parts.add(stripped.lower())
+                existing_tokens.append(_token_set(stripped))
 
         applied: list[str] = []
         skipped: list[str] = []
@@ -385,10 +614,16 @@ class EvolutionWriter:
             normalized = addition.strip().rstrip('". ').rstrip("'. ")
             if not normalized:
                 continue
-            # Check if already present (case-insensitive substring match)
+            normalized_tokens = _token_set(normalized)
+            # Exact/containment match, or a paraphrase close enough to be noise.
             already_present = normalized.lower() in existing_parts or any(
                 normalized.lower() in part for part in existing_parts
             )
+            if not already_present and normalized_tokens:
+                already_present = any(
+                    _jaccard(normalized_tokens, tokens) >= _DUPLICATE_SIMILARITY
+                    for tokens in existing_tokens
+                )
             if already_present:
                 skipped.append(addition)
             else:
@@ -401,6 +636,8 @@ class EvolutionWriter:
                 else:
                     current = current + text
                 existing_parts.add(normalized.lower())
+                if normalized_tokens:
+                    existing_tokens.append(normalized_tokens)
                 applied.append(addition)
 
         if applied:

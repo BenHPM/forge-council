@@ -160,6 +160,10 @@ class DiscussionSession(BaseModel):
     members: list[CouncilMember]
     rounds: list[DiscussionRound] = Field(default_factory=list)
     synthesis: str = ""
+    # Real-world result supplied after the fact via `forge-council outcome`.
+    # L2 calibrates against this when present; otherwise it can only compare the
+    # expert with the council's own synthesis (which is not ground truth).
+    actual_outcome: str = ""
     created_at: datetime = Field(default_factory=datetime.now)
     mode: str = "standard"
     model_allocation: dict[str, dict[str, str]] | None = Field(

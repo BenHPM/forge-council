@@ -310,15 +310,33 @@ To add a custom dimension to the project:
 forge-council dimension-add knowledge_management --display-name "知识管理" --description "Knowledge capture and documentation" --roles DocumentationWriter,SystemArchitect
 ```
 
+### Record the real outcome (best signal for L2)
+
+Calibration can only learn from ground truth. When the result of a
+recommendation becomes known, record it against the session:
+
+```bash
+forge-council outcome --session-id <discussion-id> --result "上线后第二天出现 X；我们最终采用了 Y"
+```
+
+Then calibrate. Without a recorded outcome, L2 falls back to comparing each
+expert with the council's own synthesis — which is **not** ground truth and
+cannot penalize a dissenting expert who later turns out to be right. (The
+2026-11-04 audit found 101 calibrations with **zero** `rejected` verdicts under
+the synthesis-only fallback, which is why the loop kept appending generic
+advice instead of correcting wrong judgments.)
+
 ### Calibrate (L2)
 
-After a discussion, you can calibrate each expert's judgment against the actual outcome:
+After a discussion, calibrate each expert's judgment:
 
 ```bash
 forge-council calibrate --session-id <discussion-id>
 ```
 
-This asks each expert to self-assess how their position related to the final recommendation. Results are stored automatically.
+This uses the recorded real outcome when present; otherwise it labels the
+council's final recommendation explicitly as non-ground-truth and judges
+whether the expert's central recommendation survived into it.
 
 The growth loop is only as honest as its data — fitting noise fits noise. To
 enforce a floor on accumulated discussions before calibrating (the growth DB is
@@ -330,6 +348,15 @@ forge-council calibrate --session-id <discussion-id> --min-sessions 10
 
 With `--min-sessions`, calibration refuses (exit 1) until experiences span at
 least N distinct discussions. Default is 0 (no gate, legacy behavior).
+
+To clear the whole backlog across every project:
+
+```bash
+forge-council calibrate --all
+```
+
+For automation, `discuss --auto-calibrate` calibrates the session that just
+finished. It is opt-in because each calibration is a model call.
 
 ### Evolve (L3)
 
@@ -349,7 +376,11 @@ forge-council evolve --role SystemArchitect --min-sessions 10
 ```
 
 Use `--dry-run` to preview changes before applying, and `--apply` to write them
-back to the project's own role definitions.
+back to the project's own role definitions. When `--apply` pushes a role's
+perspective past the 2000-character budget, L3 consolidates it (merges duplicate
+and paraphrased guidance, keeps every distinct instruction) instead of growing
+the prompt without bound. `evolve --all --apply` does this for every qualifying
+role in one pass.
 
 ### Project data isolation
 
@@ -387,6 +418,24 @@ forge-council evolve --role SystemArchitect --apply
 ```
 
 Apply the suggestions when ready.
+
+### Closing the loop (when the result is known)
+
+A discussion is only half the loop. When the recommendation's real result
+becomes known, record it and calibrate:
+
+```bash
+forge-council outcome --session-id <discussion-id> --result "上线后实际发生了什么"
+forge-council calibrate --session-id <discussion-id>
+```
+
+Without a recorded outcome, L2 falls back to "did the expert agree with the
+council's own synthesis", which cannot reward a dissenting expert who was right.
+A weekly `forge-council calibrate --all` (and a monthly `evolve --all` dry-run)
+keeps the backlog from stalling; run them manually if no schedule is installed.
+`forge-council audit` is the health check: it flags L1 text that is a heading or
+thinking leak, uncalibrated backlog, empty meta-reviews, test topics, and roles
+whose calibration has never produced a `rejected`.
 
 ## After the Discussion
 

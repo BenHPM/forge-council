@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
@@ -30,12 +31,21 @@ from forge_council.data_dir import (
     resolve_growth_overrides_path,
 )
 from forge_council.data_quality import (
+    derive_experience_text,
     derive_legacy_experience_text,
+    looks_like_heading_position,
     looks_like_planning,
+    looks_like_test_topic,
+    looks_like_thinking,
     repair_bare_label_experience,
 )
 from forge_council.engine import CouncilEngine, ModelTier
-from forge_council.evolution import EvolutionReport, EvolutionWriter
+from forge_council.evolution import (
+    MAX_PERSPECTIVE_CHARS,
+    MAX_PROMPT_CHARS,
+    EvolutionReport,
+    EvolutionWriter,
+)
 from forge_council.members import auto_select_roster
 from forge_council.memory import RoleMemory
 from forge_council.models import AgentRole, DiscussionSession
@@ -817,6 +827,16 @@ def _save_report(session: DiscussionSession, path: Path):
     console.print(f"[green]Report saved to {path}[/green]")
 
 
+def _write_json_text(text: str) -> None:
+    """Write already-serialized JSON without Rich line-wrapping.
+
+    ``console.print`` soft-wraps long lines, which inserts real newlines inside
+    JSON strings and makes the output unparseable (2026-10-25: ``audit --json``
+    failed to parse because a topic string was wrapped).
+    """
+    sys.stdout.write(text.rstrip("\n") + "\n")
+
+
 def _print_json(session: DiscussionSession, project: str | None = None):
     member_count = len(session.members)
     round_count = len(session.rounds)
@@ -1038,7 +1058,7 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
             console.print(f"[dim]  Roles: {', '.join(m.role.value for m in session.members)}[/dim]")
             console.print(f"[dim]  Synthesis: {synthesis_text[:100]}{'...' if len(synthesis_text) > 100 else ''}[/dim]")
         else:
-            console.print(json.dumps({
+            _write_json_text(json.dumps({
                 "id": session.id,
                 "topic": session.topic,
                 "mode": session.mode,
@@ -1297,7 +1317,7 @@ def _run_auto_calibrate(data_dir: str | None, session_id: str, as_json: bool = F
         result = asyncio.run(calibrate_session(session_id, store=store, memory=memory))
     except Exception as e:
         if as_json:
-            console.print(json.dumps({"error": str(e), "calibrations": [],
+            _write_json_text(json.dumps({"error": str(e), "calibrations": [],
                                       "status": "failed"}, ensure_ascii=False))
         else:
             console.print(f"[yellow]Auto-calibration failed: {e}[/yellow]")
@@ -1307,7 +1327,7 @@ def _run_auto_calibrate(data_dir: str | None, session_id: str, as_json: bool = F
         return
 
     if as_json:
-        console.print(json.dumps(result, indent=2, ensure_ascii=False))
+        _write_json_text(json.dumps(result, indent=2, ensure_ascii=False))
         return
 
     calibrated = [c for c in result.get("calibrations", []) if "outcome" in c and "error" not in c]
@@ -1373,6 +1393,15 @@ def _run_auto_evolve(data_dir: str | None, as_json: bool, dry_run: bool = True,
     evolved_roles: list[str] = []
     waiting_roles: list[str] = []
 
+    # Evolution analyzes cross-project data, so write to the shared growth
+    # overrides by default (all projects pick it up); --scope project targets
+    # this project's data dir instead.  Created outside the loop so the
+    # post-loop consolidation works even when no role qualifies.
+    if scope == "project":
+        writer = EvolutionWriter(data_file=resolve_data_dir(data_dir) / "role_overrides.yaml")
+    else:
+        writer = EvolutionWriter(data_file=resolve_growth_overrides_path())
+
     for role in AgentRole:
         count = calibrated_by_role.get(role.value, 0)
         if count < min_calibrations:
@@ -1405,13 +1434,7 @@ def _run_auto_evolve(data_dir: str | None, as_json: bool, dry_run: bool = True,
                 console.print(f"  [dim]{role.value}: no suggestions this round[/dim]")
             continue
 
-        # Apply or preview changes — evolution analyzes cross-project data, so
-        # write to the shared growth overrides by default (all projects pick it
-        # up); --scope project targets this project's data dir instead.
-        if scope == "project":
-            writer = EvolutionWriter(data_file=resolve_data_dir(data_dir) / "role_overrides.yaml")
-        else:
-            writer = EvolutionWriter(data_file=resolve_growth_overrides_path())
+        # Apply or preview changes (writer resolved once, before the loop).
         try:
             result = writer.apply(report, dry_run=dry_run)
             applied = result.get("applied", [])
@@ -1433,10 +1456,19 @@ def _run_auto_evolve(data_dir: str | None, as_json: bool, dry_run: bool = True,
             if not as_json:
                 console.print(f"  [yellow]{role.value}: apply failed — {e}[/yellow]")
 
+    if not dry_run:
+        # Consolidate every role already in the override file, including roles
+        # that had no new suggestions this round: the bloat is cumulative.
+        for agent_role in AgentRole:
+            changes = _consolidate_if_needed(engine, writer, agent_role)
+            if changes and not as_json:
+                detail = ", ".join(f"{part}={chars}" for part, chars in changes.items())
+                console.print(f"  [green]{agent_role.value}: consolidated ({detail})[/green]")
+
     if as_json:
         # Structured output so programmatic callers can distinguish failures from
         # a legitimate no-op. Never empty output (regression: was silent in --json).
-        console.print(json.dumps({
+        _write_json_text(json.dumps({
             "evolved": evolved_roles,
             "waiting": waiting_roles,
             "failed": [{"role": r, "error": err} for r, err in failures],
@@ -1462,6 +1494,36 @@ def _run_auto_evolve(data_dir: str | None, as_json: bool, dry_run: bool = True,
                       "NOT a 'no roles qualified' state.[/yellow]")
     else:
         console.print("\n[dim]No roles qualified for evolution this round.[/dim]")
+
+
+def _consolidate_if_needed(engine: "CouncilEngine", writer: EvolutionWriter,
+                           role: AgentRole) -> dict[str, int]:
+    """Rewrite over-budget perspective/framework, or leave them.
+
+    L3 is append-only so it never silently drops guidance; the cost is that the
+    same instruction gets appended in paraphrase form every few runs.  Once a
+    part exceeds its budget we ask the strongest model to merge duplicates while
+    preserving every distinct instruction.  Returns the parts that changed and
+    their new lengths.
+    """
+    changes: dict[str, int] = {}
+    perspective = writer.get_perspective(role)
+    if len(perspective) > MAX_PERSPECTIVE_CHARS:
+        consolidated = asyncio.run(
+            engine._async_consolidate_role(role, perspective, MAX_PERSPECTIVE_CHARS)
+        )
+        if consolidated and consolidated != perspective:
+            writer.set_perspective(role, consolidated)
+            changes["perspective"] = len(consolidated)
+    prompt = writer.get_prompt(role)
+    if len(prompt) > MAX_PROMPT_CHARS:
+        consolidated = asyncio.run(
+            engine._async_consolidate_prompt(role, prompt, MAX_PROMPT_CHARS)
+        )
+        if consolidated and consolidated != prompt:
+            writer.set_prompt(role, consolidated)
+            changes["framework"] = len(consolidated)
+    return changes
 
 
 def _roles_eligible_for_evolution(memory: "RoleMemory", min_calibrations: int = 5) -> dict[str, int]:
@@ -1548,7 +1610,7 @@ def calibrate(session_id: str | None, calibrate_all: bool, limit: int,
             sys.exit(1)
 
         if as_json:
-            console.print(json.dumps(result, indent=2, ensure_ascii=False))
+            _write_json_text(json.dumps(result, indent=2, ensure_ascii=False))
             return
 
         calibrated = [c for c in result.get("calibrations", []) if "outcome" in c and "error" not in c]
@@ -1617,7 +1679,7 @@ def calibrate(session_id: str | None, calibrate_all: bool, limit: int,
         sys.exit(1)
 
     if as_json:
-        console.print(json.dumps(result, indent=2, ensure_ascii=False))
+        _write_json_text(json.dumps(result, indent=2, ensure_ascii=False))
         return
 
     if result.get("note"):
@@ -1642,6 +1704,38 @@ def calibrate(session_id: str | None, calibrate_all: bool, limit: int,
             console.print(f"  [red]![/red] {c['role']}: {c['error'][:80]}")
 
     console.print(f"\n[green]Calibrated {len(calibrated)}/{len(result.get('calibrations', []))} experiences.[/green]")
+
+
+@cli.command(name="outcome")
+@click.option("--session-id", "-s", required=True, help="Discussion session ID.")
+@click.option("--result", required=True,
+              help="What actually happened after the discussion (real-world result). "
+                   "L2 calibrates against this instead of the council's own synthesis.")
+@click.option("--data-dir", "data_dir", type=click.Path(file_okay=False, dir_okay=True),
+              help="Directory for ForgeCouncil data. Defaults to "
+                   "~/.forge-council/projects/<project-name>/.")
+def outcome(session_id: str, result: str, data_dir: str | None):
+    """Record the real-world outcome of a past discussion.
+
+    Without this, L2 can only judge an expert against the council's own
+    synthesis — a self-referential signal that confirmed 56 and rejected 0 of
+    101 experiences (2026-11-04 audit).  Record the actual result here, then run
+    ``forge-council calibrate --session-id`` / ``--all``; calibration uses this
+    text as ground truth.
+
+    Run from the project the discussion belongs to (or pass --data-dir).
+    """
+    store = _get_store(data_dir)
+    if not store.set_actual_outcome(session_id, result):
+        console.print(
+            f"[red]Session {session_id} not found in {store.db_path}.[/red]\n"
+            "[dim]Run from the project the discussion belongs to, or pass "
+            "--data-dir. The session may have been stored under another project.[/dim]"
+        )
+        sys.exit(1)
+    console.print(f"[green]Actual outcome recorded for session {session_id}.[/green]")
+    console.print("[dim]Next: forge-council calibrate --session-id "
+                  f"{session_id}  (or --all)[/dim]")
 
 
 @cli.command(name="evolve")
@@ -1767,7 +1861,7 @@ def evolve(role: str | None, evolve_all: bool, auto_mode: bool, min_calibrations
             r.value: rep.to_dict() if rep else None
             for r, rep in reports.items()
         }
-        console.print(json.dumps(output, indent=2, ensure_ascii=False))
+        _write_json_text(json.dumps(output, indent=2, ensure_ascii=False))
         return
 
     # Print reports
@@ -1819,6 +1913,15 @@ def evolve(role: str | None, evolve_all: bool, auto_mode: bool, min_calibrations
         all_applied.extend(result.get("applied", []))
         all_skipped.extend(result.get("skipped", []))
 
+    consolidated_roles: list[tuple[str, dict[str, int]]] = []
+    if not dry_run:
+        # Every role in the override file, not just this round's actionable set:
+        # an already-bloated perspective needs cleanup even without new advice.
+        for agent_role in AgentRole:
+            changes = _consolidate_if_needed(engine, writer, agent_role)
+            if changes:
+                consolidated_roles.append((agent_role.value, changes))
+
     if dry_run:
         console.print(f"\n[cyan]Dry run — {len(all_applied)} changes would be applied to {evolution_file.name}[/cyan]")
         for item in all_applied:
@@ -1827,6 +1930,9 @@ def evolve(role: str | None, evolve_all: bool, auto_mode: bool, min_calibrations
         console.print(f"\n[green]Applied {len(all_applied)} changes to {evolution_file}[/green]")
         for item in all_applied:
             console.print(f"  ✓ {item}")
+        for role_name, changes in consolidated_roles:
+            detail = ", ".join(f"{part}={chars}" for part, chars in changes.items())
+            console.print(f"  [green]~ {role_name}: consolidated ({detail})[/green]")
         console.print("[dim]Review: 'git diff --no-index /dev/null "
                       f"{evolution_file}' (or read the file).[/dim]")
 
@@ -1994,23 +2100,48 @@ def project_cmd():
 def audit_cmd(repair: bool, delete_unrepairable: bool, as_json: bool):
     """Audit data quality across sessions and the L1 growth store.
 
-    The 2026-10-25 usage audit found 74/115 L1 experiences carried a planning
-    preamble ("The user wants…", "Let me draft…") instead of a stance, because
-    ``extract_response_text`` used to concatenate thinking blocks with answers.
-    That text fed L2 calibration and L3 evolution.  New rows are clean; this
-    command finds the legacy rows, reports the uncalibrated backlog and degraded
-    sessions, and (with --repair) rebuilds positions from the stored responses.
-    Rows that cannot be rebuilt can be removed with --delete-unrepairable.
+    The audit covers every failure class that has silently degraded the growth
+    loop so far, not just the 2026-10-25 planning-preamble incident:
+
+    * planning preamble stored as the position ("Let me draft...")
+    * a bare label ("## Position") with the stance in reasoning
+    * any markdown heading stored as the position ("## Scope Guard")
+    * leaked deliberation in reasoning_summary ("Then table. Then: ...")
+    * old 200/300-char caps that cut a stance mid-sentence
+    * meta-reviews that parsed to an all-empty object (silent no-op)
+    * test/smoke topics that became growth data
+    * roles whose calibrations have never produced a "rejected"
+    * uncalibrated experiences older than a week
+
+    ``--repair`` rebuilds text from the stored round responses.  A materially
+    wrong position resets its calibration (the old outcome judged different
+    text); a pure truncation extension keeps it (the old text is a prefix).
     """
-    from collections import defaultdict
+    from collections import Counter, defaultdict
+    # Import here, not from the module-level binding: tests and callers
+    # monkeypatch ``data_dir.DEFAULT_DATA_ROOT`` to isolate the real tree.
+    from forge_council.data_dir import DEFAULT_DATA_ROOT
 
     memory = RoleMemory()
     records = memory.all_records()
+
+    # -- Failure classes ---------------------------------------------------
     contaminated = [r for r in records if looks_like_planning(r.get("position", ""))]
+    heading_positions = [
+        r for r in records if looks_like_heading_position(r.get("position", ""))
+    ]
+    thinking_reasoning = [
+        r for r in records if looks_like_thinking(r.get("reasoning_summary", ""))
+    ]
+    at_old_cap = [
+        r for r in records
+        if len(r.get("position") or "") == 200
+        or len(r.get("reasoning_summary") or "") == 300
+    ]
+    test_like = [r for r in records if looks_like_test_topic(r.get("topic", ""))]
 
     # Same failure, different shape: position is an empty label ("## Position")
-    # while the stance sits at the head of reasoning_summary.  Calibration read
-    # both, so the outcome stays valid; only the stored position needs fixing.
+    # while the stance sits at the head of reasoning_summary.
     bare_labeled: list[tuple[dict[str, Any], str, str]] = []
     for record in records:
         repaired = repair_bare_label_experience(
@@ -2019,7 +2150,7 @@ def audit_cmd(repair: bool, delete_unrepairable: bool, as_json: bool):
         if repaired:
             bare_labeled.append((record, repaired[0], repaired[1]))
 
-    # Resolve each contaminated row's session at most once.
+    # -- Session responses (loaded once per project/session) ---------------
     _cache: dict[tuple[str, str], dict[str, str]] = {}
 
     def role_responses(project: str, session_id: str) -> dict[str, str]:
@@ -2043,97 +2174,234 @@ def audit_cmd(repair: bool, delete_unrepairable: bool, as_json: bool):
         _cache[key] = result
         return result
 
-    repairable: list[tuple[dict[str, Any], str, str]] = []
-    unrepairable: list[dict[str, Any]] = []
-    for record in contaminated:
+    def derive_for(record: dict[str, Any]) -> tuple[str, str] | None:
+        """Re-derive a usable (position, reasoning) from the stored response."""
         text = role_responses(
             record.get("project_name", ""), record.get("session_id", "")
         ).get(record.get("role", ""))
         if not text:
-            unrepairable.append(record)
-            continue
-        position, reasoning = derive_legacy_experience_text(text)
-        if not position or looks_like_planning(position):
-            unrepairable.append(record)
-            continue
-        repairable.append((record, position, reasoning))
+            return None
+        candidates: list[tuple[str, str]] = []
+        if looks_like_planning(text) or looks_like_thinking(text):
+            candidates.append(derive_legacy_experience_text(text))
+        candidates.append(derive_experience_text(text))
+        for position, reasoning in candidates:
+            if (
+                position
+                and not looks_like_heading_position(position)
+                and not looks_like_planning(position)
+                and not looks_like_thinking(position)
+                and not looks_like_planning(reasoning)
+                and not looks_like_thinking(reasoning)
+            ):
+                return position, reasoning
+        return None
 
+    # -- Material repairs: wrong text -> reset calibration ------------------
+    needs_rebuild = {r["id"]: r for r in contaminated}
+    for record in heading_positions + thinking_reasoning:
+        needs_rebuild.setdefault(record["id"], record)
+
+    repairable: list[tuple[dict[str, Any], str, str]] = []
+    unrepairable: list[dict[str, Any]] = []
+    for record in needs_rebuild.values():
+        derived = derive_for(record)
+        if derived:
+            repairable.append((record, derived[0], derived[1]))
+        else:
+            unrepairable.append(record)
+
+    # Fallback for bare labels whose session response is gone: the stance is at
+    # the head of reasoning_summary, which L2 already read, so no reset.
+    label_fallback: list[tuple[dict[str, Any], str, str]] = []
+    still_unrepairable: list[dict[str, Any]] = []
+    for record in unrepairable:
+        fixed = repair_bare_label_experience(
+            record.get("position", ""), record.get("reasoning_summary", "")
+        )
+        if fixed:
+            label_fallback.append((record, fixed[0], fixed[1]))
+        else:
+            still_unrepairable.append(record)
+    unrepairable = still_unrepairable
+
+    # -- Truncation extensions: same text, more of it -> keep calibration ---
+    rebuilt_ids = {record["id"] for record, _, _ in repairable}
+    rebuilt_ids |= {record["id"] for record, _, _ in label_fallback}
+    extensions: list[tuple[dict[str, Any], str, str]] = []
+    for record in at_old_cap:
+        if record["id"] in rebuilt_ids:
+            continue
+        derived = derive_for(record)
+        if not derived:
+            continue
+        old_pos = (record.get("position") or "").strip()
+        old_rea = (record.get("reasoning_summary") or "").strip()
+        new_pos, new_rea = derived
+        same_prefix = (
+            (old_pos and new_pos.startswith(old_pos[: max(20, len(old_pos) - 5)]))
+            or (old_pos and old_pos.startswith(new_pos))
+        )
+        if not same_prefix:
+            continue
+        if len(new_pos) <= len(old_pos) and len(new_rea) <= len(old_rea):
+            continue
+        extensions.append((record, new_pos, new_rea))
+        rebuilt_ids.add(record["id"])
+
+    # -- Sessions / meta-reviews / calibration health -----------------------
     degraded: list[dict[str, Any]] = []
+    empty_meta: list[dict[str, Any]] = []
     for db_path in sorted(DEFAULT_DATA_ROOT.glob("*/forge_council.db")):
-        for row in DiscussionStore(str(db_path)).list_degraded():
-            row["project"] = db_path.parent.name
+        try:
+            project = db_path.parent.name
+            store = DiscussionStore(str(db_path))
+        except Exception:
+            continue
+        for row in store.list_degraded():
+            row["project"] = project
             degraded.append(row)
+        for mr in store.load_meta_reviews(limit=1000):
+            raw = mr.get("raw_response") or ""
+            if raw.startswith("META_REVIEW_ERROR"):
+                continue
+            fields = [
+                mr.get("covered_dimensions"), mr.get("skipped_dimensions"),
+                mr.get("unintentional_gaps"), mr.get("blind_spot_signals"),
+                mr.get("gut_feelings"), mr.get("next_suggestions"),
+            ]
+            if all((field or "[]") in ("[]", "") for field in fields):
+                empty_meta.append({
+                    "project": project,
+                    "discussion_id": mr.get("discussion_id"),
+                    "created_at": mr.get("created_at"),
+                })
 
-    calibrated_contaminated = sum(1 for r in contaminated if r.get("calibrated_at"))
-    uncalibrated = sum(1 for r in records if not r.get("calibrated_at"))
+    calibrated_total = sum(1 for r in records if r.get("calibrated_at"))
+    uncalibrated = [r for r in records if not r.get("calibrated_at")]
+    now = datetime.now()
+    stale_uncalibrated = []
+    for record in uncalibrated:
+        try:
+            created = datetime.fromisoformat(record["created_at"])
+        except (TypeError, ValueError):
+            continue
+        if (now - created).days >= 7:
+            stale_uncalibrated.append(record)
 
-    applied = {"repaired": 0, "calibration_reset": 0, "deleted": 0,
-               "bare_label_repaired": 0}
+    role_total: Counter[str] = Counter()
+    role_rejected: Counter[str] = Counter()
+    for record in records:
+        if record.get("outcome"):
+            role_total[record["role"]] += 1
+            if record["outcome"] == "rejected":
+                role_rejected[record["role"]] += 1
+    non_discriminating = [
+        role for role, total in role_total.items()
+        if total >= 10 and role_rejected[role] == 0
+    ]
+
+    # -- Apply --------------------------------------------------------------
+    applied = {
+        "repaired": 0, "calibration_reset": 0, "deleted": 0,
+        "bare_label_repaired": 0, "extended": 0,
+    }
     if delete_unrepairable:
         for record in unrepairable:
             if memory.delete(record["id"]):
                 applied["deleted"] += 1
     if repair:
-        for record, position, reasoning in bare_labeled:
+        for record, position, reasoning in label_fallback:
             if memory.update_text(record["id"], position, reasoning):
                 applied["bare_label_repaired"] += 1
         for record, position, reasoning in repairable:
             if not memory.update_text(record["id"], position, reasoning):
                 continue
             applied["repaired"] += 1
-            if record.get("calibrated_at"):
-                if memory.reset_calibration(record["id"]):
-                    applied["calibration_reset"] += 1
+            if record.get("calibrated_at") and memory.reset_calibration(record["id"]):
+                applied["calibration_reset"] += 1
+        for record, position, reasoning in extensions:
+            if memory.update_text(record["id"], position, reasoning):
+                applied["extended"] += 1
 
     by_project: dict[str, int] = defaultdict(int)
     for r in contaminated:
         by_project[r.get("project_name") or "<untagged>"] += 1
 
     if as_json:
-        console.print(json.dumps({
+        _write_json_text(json.dumps({
             "experiences": {
                 "total": len(records),
+                "calibrated": calibrated_total,
                 "planning_preamble": len(contaminated),
+                "heading_positions": len(heading_positions),
+                "thinking_reasoning": len(thinking_reasoning),
+                "truncated_at_old_cap": len(at_old_cap),
                 "bare_label_positions": len(bare_labeled),
-                "calibrated_among_contaminated": calibrated_contaminated,
                 "repairable": len(repairable),
+                "repairable_from_label": len(label_fallback),
+                "extendable": len(extensions),
                 "unrepairable": len(unrepairable),
-                "uncalibrated_backlog": uncalibrated,
+                "uncalibrated_backlog": len(uncalibrated),
+                "stale_uncalibrated_7d": len(stale_uncalibrated),
+                "test_like": len(test_like),
                 "by_project": dict(by_project),
             },
+            "calibration": {
+                "non_discriminating_roles": non_discriminating,
+                "role_totals": dict(role_total),
+                "role_rejected": dict(role_rejected),
+            },
             "degraded_sessions": degraded,
+            "empty_meta_reviews": empty_meta,
             "repair": applied if (repair or delete_unrepairable) else None,
         }, indent=2, ensure_ascii=False))
         return
 
     console.print("[bold]Data quality audit[/bold]")
-    console.print(f"  L1 experiences: {len(records)}")
-    console.print(f"  Planning-preamble positions: {len(contaminated)} "
-                  f"(calibrated: {calibrated_contaminated})")
+    console.print(f"  L1 experiences: {len(records)} (calibrated: {calibrated_total})")
+    console.print(f"  Planning-preamble positions: {len(contaminated)}")
     if by_project:
         console.print("    " + ", ".join(f"{name}: {n}" for name, n in
                                           sorted(by_project.items(), key=lambda kv: -kv[1])))
-    console.print(f"    repairable from stored response: {len(repairable)}")
-    console.print(f"    no stored response: {len(unrepairable)}")
+    console.print(f"  Heading positions (not stances): {len(heading_positions)}")
+    console.print(f"  Leaked-thinking reasoning: {len(thinking_reasoning)}")
+    console.print(f"  At old 200/300 cap: {len(at_old_cap)} "
+                  f"(extendable: {len(extensions)})")
     console.print(f"  Bare-label positions ('## Position'): {len(bare_labeled)}")
-    console.print(f"  Uncalibrated backlog: {uncalibrated}")
+    console.print(f"    rebuildable from stored response: {len(repairable)}")
+    console.print(f"    rebuildable from label+reasoning: {len(label_fallback)}")
+    console.print(f"    extendable without recalibration: {len(extensions)}")
+    console.print(f"    no stored response: {len(unrepairable)}")
+    console.print(f"  Uncalibrated backlog: {len(uncalibrated)} "
+                  f"(older than 7d: {len(stale_uncalibrated)})")
+    console.print(f"  Test/smoke topics in growth: {len(test_like)}")
+    if non_discriminating:
+        console.print(f"  [yellow]Calibration without discrimination: {', '.join(non_discriminating)}[/yellow]")
+        console.print("    [dim]No 'rejected' verdict despite >=10 calibrations - the outcome "
+                      "signal is not separating right from wrong.[/dim]")
+    console.print(f"  Empty meta-reviews (silent no-op): {len(empty_meta)}")
+    for row in empty_meta[:5]:
+        console.print(f"    {str(row['created_at'])[:10]} {row['project']}: "
+                      f"{row['discussion_id']}")
     console.print(f"  Degraded sessions (partial/failed): {len(degraded)}")
     for row in degraded[:5]:
         console.print(f"    {row['created_at'][:10]} {row['project']}: "
-                      f"{row['completion']} — {row['topic'][:50]}")
+                      f"{row['completion']} - {row['topic'][:50]}")
     if repair or delete_unrepairable:
         if repair:
-            console.print(f"[green]Repaired {applied['repaired']} preamble position(s); "
-                          f"reset calibration on {applied['calibration_reset']}; "
-                          f"repaired {applied['bare_label_repaired']} bare-label position(s).[/green]")
+            console.print(f"[green]Rebuilt {applied['repaired']} position(s) from stored "
+                          f"responses (reset {applied['calibration_reset']}); "
+                          f"{applied['bare_label_repaired']} from label+reasoning; "
+                          f"extended {applied['extended']} truncated row(s) "
+                          f"without resetting calibration.[/green]")
         if delete_unrepairable:
             console.print(f"[green]Deleted {applied['deleted']} unrepairable row(s).[/green]")
-        if applied["repaired"] or applied["deleted"] or applied["bare_label_repaired"]:
-            console.print("[dim]Re-run L2 so the outcomes are judged against the repaired "
+        if any(applied.values()):
+            console.print("[dim]Re-run L2 so outcomes are judged against the repaired "
                           "text: forge-council calibrate --all[/dim]")
-    elif repairable or bare_labeled:
-        console.print("[dim]Dry run. Add --repair to rewrite the positions and reset "
-                      "stale calibration.[/dim]")
+    elif repairable or label_fallback or extensions or unrepairable:
+        console.print("[dim]Dry run. Add --repair to rewrite the text.[/dim]")
 
 
 def _collect_meta_reviews(data_dir: str | None, all_projects: bool = False,
@@ -2200,8 +2468,19 @@ def dimensions(history: bool, signals: bool, activity: bool, all_projects: bool,
             for s in json.loads(mr_data.get("blind_spot_signals", "[]")):
                 s.setdefault("_project", proj)
                 all_signals.append(s)
+            # Unintentional gaps are the meta-review's most actionable output;
+            # they used to be stored and displayed once, then forgotten.  Surface
+            # them in the same cross-project stream so a repeatedly-missed
+            # dimension is visible without reading every report.
+            for gap in json.loads(mr_data.get("unintentional_gaps", "[]")):
+                all_signals.append({
+                    "signal_type": "unintentional_gap",
+                    "description": gap,
+                    "severity": "medium",
+                    "_project": proj,
+                })
         if as_json:
-            console.print(json.dumps(all_signals, indent=2, ensure_ascii=False))
+            _write_json_text(json.dumps(all_signals, indent=2, ensure_ascii=False))
             return
         if all_signals:
             scope = " (all projects)" if all_projects else ""
@@ -2249,7 +2528,7 @@ def dimensions(history: bool, signals: bool, activity: bool, all_projects: bool,
                     stats[name][status] += 1
 
         if as_json:
-            console.print(json.dumps(stats, indent=2, ensure_ascii=False))
+            _write_json_text(json.dumps(stats, indent=2, ensure_ascii=False))
             return
         if total == 0:
             console.print("[dim]No meta-review data yet — activity will appear once discussions run.[/dim]")
@@ -2295,7 +2574,7 @@ def dimensions(history: bool, signals: bool, activity: bool, all_projects: bool,
                 if status in dim_stats[name]:
                     dim_stats[name][status] += 1
         if as_json:
-            console.print(json.dumps(dim_stats, indent=2, ensure_ascii=False))
+            _write_json_text(json.dumps(dim_stats, indent=2, ensure_ascii=False))
             return
         if dim_stats:
             scope = " (all projects)" if all_projects else ""
@@ -2313,7 +2592,7 @@ def dimensions(history: bool, signals: bool, activity: bool, all_projects: bool,
 
     # Default: list known dimensions
     if as_json:
-        console.print(json.dumps(REVIEW_DIMENSIONS, indent=2, ensure_ascii=False))
+        _write_json_text(json.dumps(REVIEW_DIMENSIONS, indent=2, ensure_ascii=False))
         return
 
     table = Table(title="Known Review Dimensions")
@@ -2407,7 +2686,7 @@ def history(limit: int, discussion_id: str | None, data_dir: str | None, as_json
         console.print("[yellow]No discussions found. Run forge-council discuss first.[/yellow]")
         return
     if as_json:
-        console.print(json.dumps(recent, indent=2, ensure_ascii=False))
+        _write_json_text(json.dumps(recent, indent=2, ensure_ascii=False))
         return
 
     table = Table(title=f"Recent Discussions (showing {len(recent)})")
@@ -2461,7 +2740,7 @@ def scan(project_path: str, tool: str, as_json: bool):
     console.print(f"[dim]Scanning: {project_path}[/dim]")
     result = scan_project(project_path, tool=tool if tool != "auto" else None)
     if as_json:
-        console.print(json.dumps(result.to_dict(), indent=2, ensure_ascii=False))
+        _write_json_text(json.dumps(result.to_dict(), indent=2, ensure_ascii=False))
         return
     if result.errors:
         console.print("[red]Errors:[/red]")

@@ -32,18 +32,20 @@ CALIBRATION_PROMPT_TEMPLATE = """You are an independent evaluator assessing a co
 Position stated: {position}
 Reasoning given: {reasoning}
 
-## Actual Outcome (council's final recommendation)
+## {outcome_label}
 {outcome}
 
 ## Your Task
-Evaluate whether the expert's position was correct relative to the actual outcome.
+Evaluate whether the expert's position was correct relative to the outcome.
 
 Apply these criteria strictly:
 - **confirmed**: The expert's position aligns with the outcome, AND the outcome was correct. Only confirm if there is clear evidence the position was right.
-- **rejected**: The expert's position was wrong, overruled, or contradicted by the outcome.
-- **partial**: Some elements of the position were adopted; others were not or were wrong.
+- **rejected**: The expert's CENTRAL recommendation was not adopted, was overruled, or was contradicted by the outcome. Use this even when some supporting details overlap — overlap is not adoption.
+- **partial**: The expert's CENTRAL recommendation was adopted only with material modification, or was one of several competing positions that the outcome merged.
 - **superseded**: The outcome addressed the topic differently; the position is no longer directly relevant.
 - **unknown**: Insufficient evidence to determine either way.
+
+Do NOT use "partial" merely because the outcome discusses the same topic or keeps some of the expert's wording. If the expert's main call and the outcome's main call disagree, that is "rejected".
 
 Be skeptical. Default to "rejected" or "partial" when the position merely agrees with the synthesis without independent correctness — agreement is not expertise. Do not give credit for good reasoning if the conclusion was wrong.
 
@@ -83,9 +85,11 @@ class Calibrator:
         Returns a summary of calibration results.
         """
         results: dict[str, Any] = {"session_id": session.id, "calibrations": []}
-
-        # Build the outcome summary from synthesis
-        outcome = self._build_outcome_summary(session)
+        # Build the outcome evidence: a caller-supplied real-world result when
+        # present, otherwise the council's own synthesis (explicitly labelled as
+        # *not* ground truth so the evaluator does not treat agreement as truth).
+        outcome_label, outcome = self._outcome_evidence(session)
+        results["outcome_source"] = "actual" if (session.actual_outcome or "").strip() else "synthesis"
 
         # Get experiences recorded during this session
         experiences = [
@@ -100,7 +104,7 @@ class Calibrator:
 
         for exp in experiences:
             try:
-                calibration = await self._calibrate_experience(exp, outcome)
+                calibration = await self._calibrate_experience(exp, outcome, outcome_label)
                 memory.calibrate(exp.id, calibration["outcome"], calibration["notes"])
                 results["calibrations"].append({
                     "role": exp.role.value,
@@ -121,14 +125,16 @@ class Calibrator:
         self,
         experience: Experience,
         outcome_summary: str,
+        outcome_label: str = "Actual Outcome (council's final recommendation)",
     ) -> dict[str, str]:
-        """Ask a role to self-assess against the actual outcome."""
+        """Ask a role to self-assess against the outcome evidence."""
         prompt = CALIBRATION_PROMPT_TEMPLATE.format(
             role=experience.role.value,
             topic=experience.topic,
             position=experience.position,
             reasoning=experience.reasoning_summary or "Not recorded",
             outcome=outcome_summary,
+            outcome_label=outcome_label,
         )
 
         text = ""
@@ -176,6 +182,29 @@ class Calibrator:
                 f"Calibration model call failed: {exc}"
                 + (f"\n--- raw output ---\n{preview}" if preview else "")
             ) from exc
+
+    @staticmethod
+    def _outcome_evidence(session: DiscussionSession) -> tuple[str, str]:
+        """Return ``(label, text)`` for the calibration prompt.
+
+        ``session.actual_outcome`` is the only independent ground truth the
+        system can get.  When it is absent, the synthesis is all there is — but
+        the prompt must say so, because a judge that believes the council's own
+        recommendation is "what actually happened" cannot penalize a dissenting
+        expert who later turns out to be right.  That is how 101 calibrations
+        produced zero "rejected" verdicts.
+        """
+        actual = (session.actual_outcome or "").strip()
+        if actual:
+            return (
+                "Actual real-world outcome (ground truth supplied after the fact)",
+                actual,
+            )
+        return (
+            "Council's final recommendation (NOT independent ground truth — judge "
+            "only whether the expert's central recommendation survived into it)",
+            Calibrator._build_outcome_summary(session),
+        )
 
     @staticmethod
     def _build_outcome_summary(session: DiscussionSession) -> str:
@@ -308,12 +337,15 @@ async def calibrate_all_uncalibrated(
 
         # Window both ends of the synthesis (same head+tail logic as
         # Calibrator._build_outcome_summary) so the final recommendation —
-        # which lands at the tail — reaches the evaluator.
-        outcome_summary = Calibrator._build_outcome_summary(session)
+        # which lands at the tail — reaches the evaluator.  A caller-supplied
+        # actual outcome wins when present.
+        outcome_label, outcome_summary = Calibrator._outcome_evidence(session)
 
         for exp in group["experiences"]:
             try:
-                calibration = await calibrator._calibrate_experience(exp, outcome_summary)
+                calibration = await calibrator._calibrate_experience(
+                    exp, outcome_summary, outcome_label
+                )
                 memory.calibrate(exp.id, calibration["outcome"], calibration["notes"])
                 calibrations.append({
                     "session_id": session_id,
