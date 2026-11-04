@@ -152,7 +152,7 @@
 - **盲区 `contradiction` 噪声**：旧关键词扫描把 "I do not accept the framing" / "Blocking on one point only" 当成否决。改为对立场行分类，只有显式 Reject/Block 才触发；`dimensions --signals` 同时聚合 `unintentional_gaps`，被反复漏掉的维度不再只是报告里的一行。
 - **L3 只增不减**：进化 prompt 只给前 500 字，模型看不到后半段所以重复追加；去重只做子串，改写型重复拦不住。现在给完整 perspective + framework、token Jaccard（≥0.7）近重复检测；超过 2000/3000 字时**确定性**去重并以头尾预算截断（保留基础 output contract、`{perspective}` 与最新规则，中间省略条数显式标注），不再依赖模型改写——实测 cc-switch 对 4k 文本返回 17k–29k 字的"重写"，接受它只会更糟。
 - **输出上限仍是绑定约束**：10-04 上调到 8192/2048 后，最近两次 noteforge/quant 评审仍各截断 5/2 条，hos-ralph、zmedia 也在上限——10-04 以来每次 partial 都是它。`member`/`summary` 再上调到 16384/4096。
-- **回归测试**：新增 `tests/test_growth_hardening.py`（34 条），覆盖上述每个失败类；`audit --json` 长话题可解析、`outcome` 命令、`actual_outcome` 表迁移、L3 全量视角/去重/合并均有断言。测试总数 510 → 544。
+- **回归测试**：新增 `tests/test_growth_hardening.py`（33 条），覆盖上述每个失败类；`audit --json` 长话题可解析、`outcome` 命令、`actual_outcome` 表迁移、L3 全量视角/去重/合并均有断言。测试总数 510 → 543。
 
 
 ## [0.4.0]
