@@ -1734,6 +1734,13 @@ def outcome(session_id: str, result: str, data_dir: str | None):
         )
         sys.exit(1)
     console.print(f"[green]Actual outcome recorded for session {session_id}.[/green]")
+    # A session may already have been calibrated against the synthesis by the
+    # weekly job.  Without this reset, the real ground truth would never be
+    # read: `calibrate` only processes rows whose outcome is NULL.
+    reset = RoleMemory().reset_session_calibration(session_id)
+    if reset:
+        console.print(f"[dim]{reset} experience(s) reset to uncalibrated — the next "
+                      f"calibrate will re-judge with the real outcome.[/dim]")
     console.print("[dim]Next: forge-council calibrate --session-id "
                   f"{session_id}  (or --all)[/dim]")
 

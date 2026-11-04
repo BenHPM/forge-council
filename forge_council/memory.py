@@ -297,6 +297,27 @@ class RoleMemory:
 
         return _with_retry(_do_update)
 
+    def reset_session_calibration(self, session_id: str) -> int:
+        """Clear L2 for every experience in a session.
+
+        Called when a real-world outcome is recorded: an earlier calibration
+        against the council's own synthesis must not survive, otherwise the
+        weekly ``calibrate --all`` has already marked the row and the real
+        ground truth is never read.  Returns the number of rows reset.
+        """
+        def _do_update():
+            with sqlite3.connect(self.db_path) as conn:
+                cursor = conn.execute(
+                    """UPDATE experiences
+                       SET outcome = NULL, outcome_notes = '', calibrated_at = NULL
+                       WHERE session_id = ?""",
+                    (session_id,),
+                )
+                conn.commit()
+                return cursor.rowcount
+
+        return _with_retry(_do_update)
+
     def delete_session(self, session_id: str) -> int:
         """Remove all experiences recorded for a session (orphan cleanup).
 

@@ -137,6 +137,9 @@ confirmed/partial。2026-11-04 审计：101 条校准里 **0 条 `rejected`**，
 
 - 推荐：讨论结果落地后用 `forge-council outcome --session-id <id> --result "..."`
   回填真实结果，再校准；L2 会把它当 ground truth。
+- **回填会重置该会话的 L2**：如果周任务已经按 synthesis 校准过，`outcome` 会把
+  该会话的经验清回未校准，下一次 `calibrate` 用真值重判——否则真值永远读不到
+  （`calibrate --all` 只处理 `outcome IS NULL` 的行）。
 - 自查：`forge-council audit` 的 "Calibration without discrimination" 会列出
   ≥10 次校准仍 0 次 `rejected` 的角色。看到就要检查是不是又退回了 synthesis 兜底。
 

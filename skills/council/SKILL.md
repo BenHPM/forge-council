@@ -431,11 +431,14 @@ forge-council calibrate --session-id <discussion-id>
 
 Without a recorded outcome, L2 falls back to "did the expert agree with the
 council's own synthesis", which cannot reward a dissenting expert who was right.
-A weekly `forge-council calibrate --all` (and a monthly `evolve --all` dry-run)
-keeps the backlog from stalling; run them manually if no schedule is installed.
-`forge-council audit` is the health check: it flags L1 text that is a heading or
-thinking leak, uncalibrated backlog, empty meta-reviews, test topics, and roles
-whose calibration has never produced a `rejected`.
+Recording an outcome also resets that session's L2, so the next `calibrate`
+re-judges it against the real result instead of keeping an earlier
+synthesis-based verdict. A weekly `forge-council calibrate --all` (and a monthly
+`evolve --all` dry-run) keeps the backlog from stalling; run them manually if no
+schedule is installed. `forge-council audit` is the health check: it flags L1
+text that is a heading or thinking leak, uncalibrated backlog, empty
+meta-reviews, test topics, and roles whose calibration has never produced a
+`rejected`.
 
 ## After the Discussion
 

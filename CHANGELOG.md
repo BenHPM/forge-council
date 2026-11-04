@@ -148,7 +148,7 @@
 - **L1 把 Markdown 标题当立场**：`_position_and_reasoning` 只跳过裸 `## Position`，`## Scope Guard` / `## 核心决策问题与范围界定` / `## 1. Substantive Position（…）` 等 15/121 条被当成专家立场存进 L1，L2 拿标题评分。现在跳过任意标题，只保留带判词内容的一行（`## Verdict: Reject`）；position/reasoning 存储上限从 200/300 提高到 400/600，并按句界裁剪避免半句。
 - **`audit` 升级为失败类自检**：新增标题立场、思考泄漏、旧 200/300 截断、元评审空返回、测试话题、校准无区分度、超过 7 天未校准七类检查；`--repair` 从会话响应重建文本——错误文本重置 L2，纯截断扩展保留 L2（旧文本是新文本前缀）。
 - **元评审空对象冒充成功**：模型在 thinking 里打转、`extract_json` 只找到 `{}` 时，旧解析器返回"成功但全空"的元评审。现在六组字段全空 = 解析失败 → 修复重试 → `META_REVIEW_ERROR` 诊断降级。
-- **L2 校准自指**：outcome 一直取本次 synthesis，101 条校准里 0 条 `rejected`。新增 `forge-council outcome --session-id <id> --result "..."` 回填真实结果；校准优先用它，缺省时把 synthesis 明确标注为"非独立真值"；rubric 收紧（核心建议不一致即 `rejected`，不能用 `partial` 兜底）。
+- **L2 校准自指**：outcome 一直取本次 synthesis，101 条校准里 0 条 `rejected`。新增 `forge-council outcome --session-id <id> --result "..."` 回填真实结果；校准优先用它，缺省时把 synthesis 明确标注为"非独立真值"；rubric 收紧（核心建议不一致即 `rejected`，不能用 `partial` 兜底）。回填同时**重置该会话的 L2**，否则周任务先按 synthesis 校准过的行会永远读不到真值。
 - **盲区 `contradiction` 噪声**：旧关键词扫描把 "I do not accept the framing" / "Blocking on one point only" 当成否决。改为对立场行分类，只有显式 Reject/Block 才触发；`dimensions --signals` 同时聚合 `unintentional_gaps`，被反复漏掉的维度不再只是报告里的一行。
 - **L3 只增不减**：进化 prompt 只给前 500 字，模型看不到后半段所以重复追加；去重只做子串，改写型重复拦不住。现在给完整 perspective + framework、token Jaccard（≥0.7）近重复检测；超过 2000/3000 字时**确定性**去重并以头尾预算截断（保留基础 output contract、`{perspective}` 与最新规则，中间省略条数显式标注），不再依赖模型改写——实测 cc-switch 对 4k 文本返回 17k–29k 字的"重写"，接受它只会更糟。
 - **输出上限仍是绑定约束**：10-04 上调到 8192/2048 后，最近两次 noteforge/quant 评审仍各截断 5/2 条，hos-ralph、zmedia 也在上限——10-04 以来每次 partial 都是它。`member`/`summary` 再上调到 16384/4096。

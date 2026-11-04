@@ -92,6 +92,17 @@ def _dedupe_text(text: str, joiner: str = " ") -> str:
     return joiner.join(kept)
 
 
+def _packaged_value(role: AgentRole, section: str) -> str:
+    """The package baseline for a role section (roles_data.yaml)."""
+    try:
+        raw = yaml.safe_load(
+            (Path(__file__).resolve().parent / "roles_data.yaml").read_text(encoding="utf-8")
+        )
+        return ((raw or {}).get(section, {}) or {}).get(role.value, "")
+    except Exception:
+        return ""
+
+
 def _bounded_text(
     text: str, limit: int, joiner: str = " ", marker: str | None = None,
 ) -> str:
@@ -346,6 +357,18 @@ class EvolutionEngine:
         """
         if len(perspective) <= limit:
             return perspective
+
+        # Keep the packaged perspective verbatim (including its trailing
+        # whitespace): growth_sync decomposes the published baseline as
+        # "packaged + appended text", and a rewritten prefix breaks that merge.
+        base = _packaged_value(role, "ROLE_PERSPECTIVES")
+        if base and perspective.startswith(base):
+            extras = perspective[len(base):].strip()
+            bounded_extras = _bounded_text(extras, max(1, limit - len(base)), " ") if extras else ""
+            final = base + bounded_extras
+            if len(final) <= limit and len(final) < len(perspective):
+                return final
+
         bounded = _bounded_text(perspective, limit, " ")
         if len(bounded) >= len(perspective):
             logger.warning(
@@ -373,23 +396,28 @@ class EvolutionEngine:
             )
             return prompt
 
-        # Preserve the base prompt (role definition + output contract) verbatim;
-        # only the appended framework rules may be trimmed.  A pure head/tail
-        # bound can drop the "## Output Format" section in the middle, which
-        # changes how the role answers.
-        try:
-            baseline_raw = yaml.safe_load(
-                (Path(__file__).resolve().parent / "roles_data.yaml").read_text(encoding="utf-8")
+        # Preserve the base prompt head and tail verbatim; only the appended
+        # framework rules may be trimmed.  growth_sync decomposes the baseline
+        # as base_head + appended + marker + base_tail; a rewritten head breaks
+        # that merge and turns every pull into a conflict.
+        baseline_prompt = _packaged_value(role, "ROLE_PROMPTS")
+        base_head, _, base_tail = baseline_prompt.partition(marker)
+        if base_head and prompt.startswith(base_head):
+            extras = prompt[len(base_head):]
+            if base_tail and extras.endswith(base_tail):
+                extras = extras[: -len(base_tail)]
+            extras = extras.replace(marker, "").strip()
+            separator = "" if base_head.endswith((" ", "\n")) else "\n\n"
+            extra_budget = max(
+                1, limit - len(base_head) - len(base_tail) - len(marker) - len(separator)
             )
-            baseline_prompt = (baseline_raw or {}).get("ROLE_PROMPTS", {}).get(role.value, "")
-        except Exception:
-            baseline_prompt = ""
-        base_prefix = baseline_prompt.split(marker)[0].rstrip()
-        if base_prefix and prompt.startswith(base_prefix):
-            extras = prompt[len(base_prefix):].replace(marker, "").strip()
-            extra_budget = max(1, limit - len(base_prefix) - len(marker) - 4)
             bounded_extras = _bounded_text(extras, extra_budget, "\n") if extras else ""
-            final = base_prefix.rstrip() + "\n\n" + bounded_extras.rstrip() + "\n\n" + marker
+            final = (
+                base_head
+                + (separator + bounded_extras if bounded_extras else "")
+                + marker
+                + base_tail
+            )
             if len(final) <= limit and len(final) < len(prompt):
                 return final
 

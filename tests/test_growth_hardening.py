@@ -273,6 +273,31 @@ class TestActualOutcome:
         ])
         assert missing.exit_code == 1
 
+    def test_outcome_resets_a_synthesis_based_calibration(self, tmp_path: Path):
+        """A later real outcome must supersede an earlier synthesis judgement."""
+        data_dir = tmp_path / "projects" / "proj"
+        store = DiscussionStore(db_path=data_dir / "forge_council.db")
+        session = DiscussionSession(topic="t", members=[], synthesis="s")
+        store.save(session)
+
+        memory = RoleMemory()
+        exp = Experience(
+            role=AgentRole.ARCHITECT, topic="t", position="Approve.",
+            session_id=session.id,
+        )
+        memory.record(exp, project_name="proj")
+        memory.calibrate(exp.id, "confirmed", "judged against the synthesis")
+
+        runner = CliRunner()
+        result = runner.invoke(cli_module.cli, [
+            "outcome", "-s", session.id, "--result", "it failed in production",
+            "--data-dir", str(data_dir),
+        ])
+        assert result.exit_code == 0, result.output
+        row = next(r for r in memory.all_records() if r["id"] == exp.id)
+        assert row["outcome"] is None
+        assert row["calibrated_at"] is None
+
 
 # ─── Audit: detect and repair heading positions from stored responses ────────
 
@@ -466,18 +491,19 @@ class TestEvolutionHardening:
             .read_text(encoding="utf-8")
         )
         base = baseline["ROLE_PROMPTS"]["SystemArchitect"]
-        base_prefix = base.split("{perspective}")[0].rstrip()
+        base_head, _, base_tail = base.partition("{perspective}")
         original = (
-            base_prefix + "\n"
+            base_head
             + "\n".join(f"Add rule variant {i}: enforce invariant {i}." for i in range(200))
-            + "\n{perspective}"
+            + "{perspective}"
+            + base_tail
         )
         engine = self._no_call_engine()
         out = asyncio.run(engine.consolidate_prompt(
             AgentRole.ARCHITECT, original, limit=MAX_PROMPT_CHARS,
         ))
-        assert out.startswith(base_prefix)
-        assert base_prefix[-60:] in out
+        assert out.startswith(base_head)
+        assert out.split("{perspective}", 1)[1] == base_tail
         assert out.count("{perspective}") == 1
         assert len(out) <= MAX_PROMPT_CHARS
 
