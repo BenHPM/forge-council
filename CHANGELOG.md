@@ -15,6 +15,7 @@
 
 ### 新增
 
+- **`--include` 显式上下文**：`discuss --project <dir> --include '<glob>'`（可重复/逗号分隔）把指定文件优先放进评审上下文，不占用 20 文件自动 gather 预算，但仍受 100KB 总字节上限与 8KB 单文件截断；敏感文件与被剪枝目录仍然跳过，模式无匹配时只告警不失败。用于默认 gatherer 覆盖不到的关键文件（如 `tools/visual-review/review.js`、`verification/integration-verify.ps1`）。
 - **tier-alias 模型模式**：通过 cc-switch 代理时自动发送裸 tier 名（`haiku`/`fable`/`sonnet`/`opus`），由 cc-switch 按用户订阅映射到实际模型。修复硬编码 `claude-fable-5` 在火山 CodingPlan 上 404/401 的问题（`claude-fable-5` 不是真实 Anthropic 模型名，cc-switch 不认识它属于 fable tier，直接透传给 provider 被拒）。`config.use_tier_aliases()` 自动检测 cc-switch 代理（`127.0.0.1:15721`），可用 `config.yaml: model_alias_mode: tier|full_id` 或 `forge-council config --alias-mode` 显式覆盖。直连 Anthropic API 时自动用 full_id 模式。约定见 `docs/model-call-conventions.md` R5/R6。
 - **`forge-council config --model`/`--alias-mode`**：CLI 配置每 tier 模型 ID 和命名模式，写入 config.yaml。`config` 无参数时显示当前模型映射表。
 - **跨项目角色经验共享**：RoleMemory 默认使用 `~/.forge-council/growth/experiences.db`（跨项目），而非项目级隔离。L2/L3 阈值可跨项目聚合。

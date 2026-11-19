@@ -433,7 +433,11 @@ def _walk_project_files(
     }
 
 
-def _collect_project_context(project_path: str, extra_excludes: set[str] | None = None) -> str:
+def _collect_project_context(
+    project_path: str,
+    extra_excludes: set[str] | None = None,
+    include_patterns: Sequence[str] | None = None,
+) -> str:
     """Collect code context from a project directory for ForgeCouncil experts.
 
     Reads key files (entry points, configs, core modules) and returns
@@ -449,6 +453,12 @@ def _collect_project_context(project_path: str, extra_excludes: set[str] | None 
       3. Git submodules (parsed from .gitmodules — project's own file)
       4. Nested project detection (sub-dir has own .git or pyproject.toml)
 
+    ``include_patterns`` (repeatable ``--include``) are matched first and are
+    *not* counted against the 20-file auto-gather budget: they are an explicit
+    request.  They still count toward ``_MAX_TOTAL_BYTES`` (and the per-file
+    8KB cap), and the same safety/exclusion checks apply.  A pattern that
+    matches nothing warns on stderr instead of failing the discussion.
+
     Token cost is bounded by _MAX_FILES / _MAX_TOTAL_BYTES; a large tree costs
     scan time, not tokens.  The walk budget turns the former into a warning
     instead of an apparent hang.
@@ -459,6 +469,20 @@ def _collect_project_context(project_path: str, extra_excludes: set[str] | None 
 
     extra_excludes = set(extra_excludes or ())
     submodule_dirs = _parse_git_submodules(root)
+
+    # Normalize include patterns once.  Backslashes are accepted because the
+    # caller may paste a Windows path; matching is against root-relative paths.
+    include_regexes: list[re.Pattern[str]] = []
+    include_specs: list[str] = []
+    for raw in include_patterns or ():
+        for part in str(raw).split(","):
+            part = part.strip().replace("\\", "/").strip("/")
+            if part.startswith("./"):
+                part = part[2:]
+            if not part:
+                continue
+            include_specs.append(part)
+            include_regexes.extend(_glob_to_regex(p) for p in _expand_braces(part))
 
     sections: list[str] = []
     sections.append(f"### 项目路径\n`{project_path}`\n")
@@ -502,17 +526,85 @@ def _collect_project_context(project_path: str, extra_excludes: set[str] | None 
             file=sys.stderr, flush=True,
         )
 
+    sections.append("\n### 关键文件内容")
+    files_collected = 0
+    total_bytes = 0
+    seen: set[str] = set()
+
+    def _append(rel: str, label: str) -> bool:
+        """Read one file into the context if it passes the safety checks."""
+        nonlocal total_bytes
+        filepath = root / rel
+        # Security: verify path is within root and not excluded
+        if not _is_safe_within_root(filepath, root):
+            return False
+        if _should_exclude(filepath, root, submodule_dirs, extra_excludes):
+            return False
+        if _is_sensitive(filepath, root):
+            print(
+                f"[forge-council] warning: skipped sensitive file requested by "
+                f"--include: {rel}",
+                file=sys.stderr, flush=True,
+            )
+            return False
+        try:
+            size = filepath.stat().st_size
+            # Read only the cap (+1 to detect truncation) — never load a
+            # multi-GB file just to throw away all but the first 8 KB.
+            with open(filepath, encoding="utf-8", errors="replace") as handle:
+                content = handle.read(_MAX_FILE_BYTES + 1)
+            if len(content) > _MAX_FILE_BYTES:
+                content = content[:_MAX_FILE_BYTES] + f"\n\n... (截断，共 {size} 字节)"
+            sections.append(f"\n---\n**{label}** `{rel}`:\n```\n{content}\n```")
+            seen.add(rel)
+            total_bytes += len(content)
+            return True
+        except (OSError, UnicodeDecodeError):
+            return False
+
+    # Explicit includes first: they are the caller's stated priorities, so
+    # they get the first claim on the byte budget.  They do not consume the
+    # 20-file auto-gather budget (the cap exists to bound heuristic picks).
+    included_count = 0
+    if include_regexes:
+        matched = sorted(
+            rel for rel in rel_files if any(regex.match(rel) for regex in include_regexes)
+        )
+        if not matched:
+            print(
+                f"[forge-council] warning: --include matched no files: "
+                f"{', '.join(include_specs)}",
+                file=sys.stderr, flush=True,
+            )
+        else:
+            for rel in matched:
+                if total_bytes >= _MAX_TOTAL_BYTES:
+                    print(
+                        f"[forge-council] warning: context byte budget exhausted; "
+                        f"skipped remaining --include matches (starting at {rel})",
+                        file=sys.stderr, flush=True,
+                    )
+                    break
+                if _append(rel, "显式包含"):
+                    included_count += 1
+            if included_count == 0:
+                print(
+                    f"[forge-council] warning: --include matched {len(matched)} file(s) "
+                    f"but none were included (excluded, sensitive, or unreadable)",
+                    file=sys.stderr, flush=True,
+                )
+        if included_count:
+            print(
+                f"[forge-council] included {included_count} file(s) via --include",
+                file=sys.stderr, flush=True,
+            )
+
     # Collect key files by pattern (brace expansion first — pathlib.glob did
     # not understand `{ts,js}`, so those patterns used to match nothing).
     matchers = [
         ([_glob_to_regex(expanded) for expanded in _expand_braces(pattern)], label, max_files)
         for pattern, label, max_files in _CONTEXT_GATHERERS
     ]
-
-    sections.append("\n### 关键文件内容")
-    files_collected = 0
-    total_bytes = 0
-    seen: set[str] = set()
 
     for regexes, label, max_files in matchers:
         if files_collected >= _MAX_FILES or total_bytes >= _MAX_TOTAL_BYTES:
@@ -524,30 +616,10 @@ def _collect_project_context(project_path: str, extra_excludes: set[str] | None 
         for rel in matched[:max_files]:
             if files_collected >= _MAX_FILES or total_bytes >= _MAX_TOTAL_BYTES:
                 break
-            filepath = root / rel
-            # Security: verify path is within root and not excluded
-            if not _is_safe_within_root(filepath, root):
-                continue
-            if _should_exclude(filepath, root, submodule_dirs, extra_excludes):
-                continue
-            if _is_sensitive(filepath, root):
-                continue
-            try:
-                size = filepath.stat().st_size
-                # Read only the cap (+1 to detect truncation) — never load a
-                # multi-GB file just to throw away all but the first 8 KB.
-                with open(filepath, encoding="utf-8", errors="replace") as handle:
-                    content = handle.read(_MAX_FILE_BYTES + 1)
-                if len(content) > _MAX_FILE_BYTES:
-                    content = content[:_MAX_FILE_BYTES] + f"\n\n... (截断，共 {size} 字节)"
-                sections.append(f"\n---\n**{label}** `{rel}`:\n```\n{content}\n```")
-                seen.add(rel)
+            if _append(rel, label):
                 files_collected += 1
-                total_bytes += len(content)
-            except (OSError, UnicodeDecodeError):
-                continue
 
-    if files_collected == 0:
+    if files_collected == 0 and included_count == 0:
         return ""
 
     return "\n".join(sections)
@@ -581,6 +653,7 @@ def _build_context(
     context_text: str | None,
     project_path: str | None,
     exclude_dirs: Sequence[str],
+    include_patterns: Sequence[str] = (),
 ) -> tuple[str | None, int]:
     """Resolve the discussion context: the stdin sentinel first, then the
     auto-collected project context.  Returns (context, chars collected).
@@ -591,6 +664,10 @@ def _build_context(
     the equality check missed, and the piped context was dropped with a stray
     "-" left at the head of the topic (2026-10-04, a ``--context - --project .``
     review).  Resolve it before anything concatenates onto it.
+
+    ``include_patterns`` are forwarded to the collector; they are explicit
+    priority picks on top of the heuristic gatherers (see
+    ``_collect_project_context``).
     """
     if context_text == "-":
         context_text = _read_stdin_utf8()
@@ -603,7 +680,11 @@ def _build_context(
                 part = part.strip().strip("/")
                 if part:
                     extra_excludes.add(part)
-        project_context = _collect_project_context(project_path, extra_excludes=extra_excludes)
+        project_context = _collect_project_context(
+            project_path,
+            extra_excludes=extra_excludes,
+            include_patterns=include_patterns,
+        )
         collected = len(project_context)
         if project_context:
             context_text = f"{context_text}\n\n{project_context}" if context_text else project_context
@@ -1068,6 +1149,12 @@ def cli(ctx: click.Context):
                    "Example: --exclude FinRL,vendor. "
                    "ForgeCouncil also auto-excludes vendor/, _archive/, git submodules, "
                    "and nested projects (sub-dirs with own .git or pyproject.toml).")
+@click.option("--include", "include_patterns", multiple=True,
+              help="Glob(s) to force into --project context before the default gatherers "
+                   "(repeatable or comma-separated), e.g. "
+                   "--include 'tools/visual-review/review.js'. Included files do not "
+                   "consume the 20-file auto-gather budget but still count toward the "
+                   "total context byte cap; sensitive/excluded files are skipped.")
 @click.option("--triggered-by", hidden=True, help="Internal: who triggered this discussion.")
 @click.option("--auto-calibrate", "auto_calibrate", is_flag=True,
               help="Automatically calibrate all experts after the discussion (L2).")
@@ -1125,7 +1212,8 @@ def cli(ctx: click.Context):
 def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | None,
             output: str | None, as_json: bool, quiet: bool, context_text: str | None,
             project_path: str | None, project_name: str | None,
-            exclude_dirs: tuple[str, ...], triggered_by: str | None, auto_calibrate: bool, auto_evolve: bool,
+            exclude_dirs: tuple[str, ...], include_patterns: tuple[str, ...],
+            triggered_by: str | None, auto_calibrate: bool, auto_evolve: bool,
             min_calibrations: int, min_sessions: int,
             data_dir: str | None, council_type: str | None, session_mode: str | None,
             persist_only: bool, synthesis_text: str | None, member_responses_json: str | None,
@@ -1271,7 +1359,9 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
 
     if project_path and not quiet:
         console.print(f"[dim]Collecting context from {project_path}...[/dim]")
-    context_text, collected_chars = _build_context(context_text, project_path, exclude_dirs)
+    context_text, collected_chars = _build_context(
+        context_text, project_path, exclude_dirs, include_patterns
+    )
     if collected_chars and not quiet:
         console.print(f"[dim]Context collected: {collected_chars} chars from project files.[/dim]")
 

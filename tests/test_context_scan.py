@@ -110,3 +110,119 @@ class TestContextCollection:
 
         err = capsys.readouterr().err
         assert "scan budget reached" in err
+
+
+class TestIncludePatterns:
+    def test_default_does_not_include_unmatched_file(self, tmp_path: Path):
+        root = tmp_path / "project"
+        (root / "tools").mkdir(parents=True)
+        (root / "main.py").write_text("# main")
+        (root / "tools" / "custom.js").write_text("// custom marker")
+
+        result = cli._collect_project_context(str(root))
+
+        assert "# main" in result
+        assert "// custom marker" not in result
+
+    def test_include_forces_file_into_context(self, tmp_path: Path):
+        root = tmp_path / "project"
+        (root / "tools").mkdir(parents=True)
+        (root / "main.py").write_text("# main")
+        (root / "tools" / "custom.js").write_text("// custom marker")
+
+        result = cli._collect_project_context(
+            str(root), include_patterns=["tools/custom.js"]
+        )
+
+        assert "// custom marker" in result
+        assert "**显式包含** `tools/custom.js`" in result
+
+    def test_include_dedupes_with_gatherer(self, tmp_path: Path):
+        root = tmp_path / "project"
+        root.mkdir()
+        (root / "main.py").write_text("# main")
+
+        result = cli._collect_project_context(str(root), include_patterns=["main.py"])
+
+        assert result.count("`main.py`") == 1
+        assert "**显式包含** `main.py`" in result
+
+    def test_include_not_found_warns_and_keeps_default(self, tmp_path: Path, capsys):
+        root = tmp_path / "project"
+        root.mkdir()
+        (root / "main.py").write_text("# main")
+
+        result = cli._collect_project_context(
+            str(root), include_patterns=["nope/missing.js"]
+        )
+
+        assert "# main" in result
+        assert "matched no files" in capsys.readouterr().err
+
+    def test_include_glob_matches_multiple(self, tmp_path: Path):
+        root = tmp_path / "project"
+        (root / "tools" / "visual-review").mkdir(parents=True)
+        (root / "tools" / "visual-review" / "review.js").write_text("// review")
+        (root / "tools" / "visual-review" / "helper.js").write_text("// helper")
+
+        result = cli._collect_project_context(
+            str(root), include_patterns=["tools/**/*.js"]
+        )
+
+        assert "// review" in result
+        assert "// helper" in result
+
+    def test_include_does_not_consume_gatherer_file_budget(
+        self, tmp_path: Path, monkeypatch
+    ):
+        root = tmp_path / "project"
+        (root / "tools").mkdir(parents=True)
+        (root / "main.py").write_text("# main")
+        (root / "tools" / "custom.js").write_text("// custom")
+        monkeypatch.setattr(cli, "_MAX_FILES", 1)
+
+        result = cli._collect_project_context(
+            str(root), include_patterns=["tools/custom.js"]
+        )
+
+        assert "// custom" in result
+        assert "# main" in result
+
+    def test_include_respects_total_byte_budget(self, tmp_path: Path, monkeypatch, capsys):
+        root = tmp_path / "project"
+        root.mkdir()
+        (root / "a.js").write_text("A" * 200)
+        (root / "b.js").write_text("B" * 200)
+        monkeypatch.setattr(cli, "_MAX_TOTAL_BYTES", 150)
+
+        result = cli._collect_project_context(
+            str(root), include_patterns=["a.js", "b.js"]
+        )
+
+        assert "AAAA" in result
+        assert "BBBB" not in result
+        assert "byte budget exhausted" in capsys.readouterr().err
+
+    def test_include_sensitive_file_is_skipped(self, tmp_path: Path, capsys):
+        root = tmp_path / "project"
+        root.mkdir()
+        (root / "main.py").write_text("# main")
+        (root / ".env").write_text("API_KEY=secret")
+
+        result = cli._collect_project_context(str(root), include_patterns=[".env"])
+
+        assert "API_KEY=secret" not in result
+        assert "skipped sensitive file" in capsys.readouterr().err
+
+    def test_build_context_forwards_includes(self, tmp_path: Path):
+        root = tmp_path / "project"
+        (root / "tools").mkdir(parents=True)
+        (root / "tools" / "custom.js").write_text("// custom marker")
+
+        context, collected = cli._build_context(
+            None, str(root), (), ["tools/custom.js"]
+        )
+
+        assert collected > 0
+        assert "// custom marker" in context
+

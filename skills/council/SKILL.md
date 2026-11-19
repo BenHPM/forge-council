@@ -156,6 +156,8 @@ without asking.
 | `--triggered-by` | skill | none | Internal: emit machine-readable marker on stderr |
 | `--context` | text | none | Additional context (code, project info) to inject into the discussion |
 | `--project` | path | none | Project path to auto-collect code context from. CLI reads key files and injects them. |
+| `--include` | glob (repeatable) | none | Force specific file(s) into `--project` context before the default gatherers. Included files do not consume the 20-file auto-gather budget but still count toward the 100KB total; sensitive/excluded files are skipped. Missing patterns warn, never fail. |
+| `--exclude` | dir names (comma-separated) | none | Prune directories from `--project` traversal (e.g. `knowledge-base,assets`). Exclusions apply before the walk descends. |
 | `--discussion-timeout` | int (seconds) | skill: 1800, else unbounded | Whole-discussion deadline. On expiry the discussion stops cleanly, synthesizes from completed rounds, and is marked PARTIAL — never killed externally. `0` = unbounded |
 | `--model-timeout` | int (seconds) | config `timeout_seconds` (180) | Per-model-call timeout. Raise it when the upstream provider is slower than ~120s per call (slow proxies) |
 | `--max-words` | int | none | Protocol-level output budget: each expert keeps responses within N words. Bounds review scope |
@@ -221,6 +223,26 @@ forge-council discuss "..." --project . --exclude knowledge-base,assets,verifica
 
 Prefer pointing `--project` at a bounded source snapshot (e.g., an exported
 source tree) over a multi-GB working directory.
+
+### Explicit includes (`--include`)
+
+The default gatherers only cover a fixed set of patterns; a review that needs a
+specific file outside them (e.g. `tools/visual-review/review.js`,
+`verification/integration-verify.ps1`) should name it explicitly:
+
+```bash
+forge-council discuss "..." --project .ralph/artifacts/council-src \
+  --include 'tools/visual-review/review.js' \
+  --include 'verification/integration-verify.ps1' \
+  --discussion-timeout 1200 --model-timeout 240 --triggered-by skill
+```
+
+Included files are collected **before** the heuristic gatherers, so they get the
+first claim on the byte budget; they do **not** consume the 20-file auto-gather
+budget (that cap bounds heuristic picks, not explicit requests). They still count
+toward the 100KB total and the 8KB per-file cap, and the same security/exclusion
+checks apply (sensitive files and pruned directories are skipped). A pattern that
+matches nothing prints a warning and the discussion continues.
 
 ### Fallback: Manual context collection
 
