@@ -230,6 +230,19 @@ output_max_tokens:
 现在**六组字段全空 = 解析失败**，同样走修复重试与 `META_REVIEW_ERROR` 降级。
 判据：结构化解析结果必须有至少一个实质字段，否则不叫成功。
 
+## 核心约束 5：单次调用超时必须覆盖上游的实际延迟
+
+2026-11-18 实测：cc-switch 当前 provider（OpenCode Go → `deepseek-v4.1-flash`）
+单次调用约 60 tok/s，fable 97s、sonnet 113s，**HTTP 200 正常返回**。旧的
+`DEFAULT_TIMEOUT=120` 只比实际延迟高约 20%，普通慢调用就会被记成超时
+（2026-11-17 quant 的 TheOpponent 连续两轮 3 次重试全部超时，讨论降级为 2/3 轮）。
+
+- 默认值改为 **180s**，走配置 `timeout_seconds`（`config.yaml` 可覆盖）。
+- 单次运行可用 `--model-timeout <seconds>` 覆盖。
+- 健康检查仍然 fail-fast（探针上限 15s），所以调大超时不会让死代理拖更久。
+- 判据：超时值必须显著高于实测 P95，而不是贴着平均值；超时发生时，错误文本要带上
+  实际等待时间与可调参数，而不是只报一句 "timed out"。
+
 ## 背景
 
 - 元评审层（L1）haiku→sonnet 修复、校准 `--all` 批量命令、进化产出落地、

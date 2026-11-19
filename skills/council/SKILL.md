@@ -157,6 +157,7 @@ without asking.
 | `--context` | text | none | Additional context (code, project info) to inject into the discussion |
 | `--project` | path | none | Project path to auto-collect code context from. CLI reads key files and injects them. |
 | `--discussion-timeout` | int (seconds) | skill: 1800, else unbounded | Whole-discussion deadline. On expiry the discussion stops cleanly, synthesizes from completed rounds, and is marked PARTIAL — never killed externally. `0` = unbounded |
+| `--model-timeout` | int (seconds) | config `timeout_seconds` (180) | Per-model-call timeout. Raise it when the upstream provider is slower than ~120s per call (slow proxies) |
 | `--max-words` | int | none | Protocol-level output budget: each expert keeps responses within N words. Bounds review scope |
 
 ## Boundedness (automatic for skill invocations)
@@ -171,6 +172,12 @@ completed, and marks the session `partial` instead of failing hard.
 - To extend/override: pass `--discussion-timeout <seconds>`.
 - To explicitly allow unbounded: pass `--discussion-timeout 0`.
 - To cap each expert's output: add `--max-words 400` (opt-in; quality-preserving default is no cap).
+
+**Expected runtime**: with the current cc-switch provider (~100s per model
+call), a 3-member × 2-round discussion takes roughly 5–10 minutes. When stdout
+is not a TTY the CLI prints plain progress lines to stderr (`round 1/2`,
+`... responding (a model call can take ~100s)`, `synthesizing`). Do not kill a
+run just because stdout is quiet — wait for `FORGE_COUNCIL_DONE=` on stderr.
 
 ## Context Collection (MANDATORY — Step 0)
 
@@ -192,7 +199,22 @@ The CLI reads these files automatically:
 - Domain code: `strategies/`, `services/`, `factors/`, `backtest*`
 - Specs/docs: `SPECS/*.md`, `docs/**/*.md`
 
-Each file is capped at 8KB. Total context is capped at ~20 files.
+Each file is capped at 8KB. Total context is capped at ~20 files / 100KB, so a
+large repository costs **scan time, not tokens** — the model never sees more
+than the cap.
+
+The scan walks the tree once and prunes excluded directories before descending
+(hidden dirs, `vendor/`, `_archive/`, git submodules, nested projects, plus
+`--exclude`). It stops at a hard budget (20k dirs / 15s) and prints a warning
+instead of hanging. For projects with large data directories, pass them
+explicitly:
+
+```bash
+forge-council discuss "..." --project . --exclude knowledge-base,assets,verification-reports --triggered-by skill
+```
+
+Prefer pointing `--project` at a bounded source snapshot (e.g., an exported
+source tree) over a multi-GB working directory.
 
 ### Fallback: Manual context collection
 

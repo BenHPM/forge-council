@@ -113,6 +113,11 @@
 
 ### 修复
 
+- **大仓库 `--project` 扫描退化为无界遍历**：旧实现对每个 gatherer pattern 各做一次 `root.glob("**/...")`，排除规则只在文件匹配后才生效，6.5GB 的 HOS-Ralph 被重复走 ~20 遍、始终不结束（2026-11-18 四次调用全部卡在 Collecting context 后被调用方杀掉）。现在改为一次 `os.walk`，在下降前原地剪枝（隐藏目录、`vendor/`、`_archive/`、子模块、嵌套项目、`--exclude`），并设 20k 目录 / 15s 硬预算，超限打印 warning 而不是挂死。HOS-Ralph 实测 0.5s 完成，收集 53KB（token 上限不变：20 文件 / 100KB）。顺带修复 `{ts,js}` 花括号模式此前永远匹配不到的问题。
+- **非 TTY 讨论全程静默**：stdout 被管道接管时 Rich Live spinner 不渲染，`Collecting context...` 之后到结果出来前没有任何输出，长讨论看起来像挂死。现在非 TTY 下向 stderr 打印 `round 1/2`、`... responding (a model call can take ~100s)`、`synthesizing` 等进度行；stdout 仍只输出结果。
+- **单次模型调用超时贴着实测延迟**：cc-switch 当前 provider 单次调用实测 97–113s，旧的 120s 默认值把正常慢调用记成超时（2026-11-17 quant 的 TheOpponent 两轮全超时）。默认改为 180s（`config.yaml: timeout_seconds`），新增 `--model-timeout` 单次覆盖；健康检查仍 15s fail-fast。
+- **L2 积压无提示**：讨论结束后若未校准经验 ≥5 条，CLI 打印一行提示（`forge-council calibrate --all`），避免成长回路再次静默停摆。
+
 - **思考块混进正文**：cc-switch 对 sonnet/fable 强制返回 `thinking` 块，`extract_response_text` 原先把 thinking 和 text 拼在一起，于是 "The user wants…/Let me draft…" 进入轮次上下文、综合、落盘报告和 L1 经验（2026-10-24 两次外部调用分别 48/32 处；115 条经验中 74 条 position 是计划前言）。现在优先取正文块，仅当没有正文时才回退 thinking。
 - **L1 经验文本取首行不可靠**：新增 `data_quality.py`（前言检测 + 裸标签跳过 + 旧数据标记法修复）；`_record_experiences` 改用 `derive_experience_text`。
 - **新增 `forge-council audit`**：跨项目审计 L1 文本质量、未校准积压、退化会话；`--repair` 从存储的轮次响应重建旧经验的 position/reasoning，并重置这些行的 L2 校准（旧 outcome 是对着前言判的）；`--delete-unrepairable` 删除响应里找不到判据、无法重建的行。本次修复 60 条、删除 14 条。

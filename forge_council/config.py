@@ -274,6 +274,11 @@ def get_defaults(config: dict[str, Any] | None = None) -> dict[str, Any]:
         "checkpoint_after_round_1": config.get("checkpoint_after_round_1", False),
         "save_reports": config.get("save_reports", True),
         "memory_limit": config.get("memory_limit", 3),
+        # Per-model-call timeout.  The old 120s default sat only ~20% above
+        # the observed ~100s latency of the current cc-switch provider
+        # (2026-11-18: fable 97s / sonnet 113s), so ordinary slow calls were
+        # reported as timeouts.  Health-check still fails fast on a dead proxy.
+        "timeout_seconds": config.get("timeout_seconds", 180),
     }
 
 

@@ -6,7 +6,9 @@ import asyncio
 import json
 import logging
 import os
+import re
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Sequence
@@ -93,6 +95,7 @@ def _make_engine(data_dir: str | None = None) -> tuple[CouncilEngine, RoleMemory
         proxy_url=proxy_url,
         memory=memory,
         memory_limit=defaults.get("memory_limit", 3),
+        timeout=int(defaults.get("timeout_seconds", 180)),
         # L1 experiences must be tagged with the project whose store the
         # session lands in — the resolved dir's name round-trips through
         # resolve_data_dir(project_name=...) for L2 batch calibration.
@@ -318,6 +321,118 @@ def _is_nested_project(directory: Path, root: Path) -> bool:
     return False
 
 
+# One pruned walk, not one recursive glob per gatherer.  The old code called
+# ``root.glob("**/...")`` for every pattern and applied exclusions only after
+# a file matched, so a 6.5 GB tree (HOS-Ralph, 2026-11-18) was re-walked ~20
+# times and never finished.  The walk below prunes excluded directories before
+# descending and stops at a hard budget; the prompt itself stays capped by
+# _MAX_FILES / _MAX_TOTAL_BYTES regardless of tree size.
+_MAX_SCAN_DIRS = 20_000
+_MAX_SCAN_SECONDS = 15.0
+_SCAN_NOTICE_AFTER_SECONDS = 5.0
+
+
+def _expand_braces(pattern: str) -> list[str]:
+    """Expand ``{a,b}`` alternation — pathlib.glob has no brace support.
+
+    Several gatherer patterns use braces (``**/index.{ts,js}``); without this
+    they silently matched nothing.
+    """
+    match = re.search(r"\{([^{}]+)\}", pattern)
+    if not match:
+        return [pattern]
+    prefix, body, suffix = pattern[:match.start()], match.group(1), pattern[match.end():]
+    expanded: list[str] = []
+    for option in body.split(","):
+        expanded.extend(_expand_braces(f"{prefix}{option}{suffix}"))
+    return expanded
+
+
+def _glob_to_regex(pattern: str) -> re.Pattern[str]:
+    """Translate a gatherer glob with pathlib-glob semantics.
+
+    ``**`` matches zero or more whole segments (so ``**/main.py`` matches a
+    root-level ``main.py``); ``*`` and ``?`` never cross ``/``.
+    """
+    parts: list[str] = []
+    for segment in pattern.split("/"):
+        if segment == "**":
+            parts.append("(?:[^/]+/)*")
+        else:
+            translated = re.escape(segment).replace(r"\*", "[^/]*").replace(r"\?", "[^/]")
+            parts.append(translated + "/")
+    regex = "".join(parts)
+    if regex.endswith("/"):
+        regex = regex[:-1]
+    return re.compile(f"^{regex}$")
+
+
+def _walk_project_files(
+    root: Path,
+    extra_excludes: set[str],
+    submodule_dirs: set[str],
+) -> tuple[list[str], dict[str, Any]]:
+    """Walk the tree once, pruning excluded directories before descending.
+
+    Pruning happens on ``dirnames`` in place, so excluded trees are never
+    traversed — the difference between a bounded scan and an unbounded one on
+    a multi-GB project.  A hard dir/time budget keeps a pathological tree from
+    hanging the CLI; when it trips, the caller is told the context is
+    incomplete instead of waiting forever.
+    """
+    files: list[str] = []
+    started = time.monotonic()
+    last_notice = started
+    visited = 0
+    budget_hit = False
+
+    for dirpath, dirnames, filenames in os.walk(root, topdown=True, followlinks=False):
+        current = Path(dirpath)
+        rel_dir = current.relative_to(root)
+        kept: list[str] = []
+        for name in sorted(dirnames):
+            child = current / name
+            if name.startswith("."):
+                continue
+            if name in _CONTEXT_EXCLUDE_DIRS:
+                continue
+            if name in extra_excludes:
+                continue
+            if rel_dir == Path(".") and name in submodule_dirs:
+                continue
+            if child.is_symlink():
+                continue
+            if _is_nested_project(child, root):
+                continue
+            kept.append(name)
+        dirnames[:] = kept
+
+        visited += 1
+        elapsed = time.monotonic() - started
+        if elapsed >= _SCAN_NOTICE_AFTER_SECONDS and time.monotonic() - last_notice >= _SCAN_NOTICE_AFTER_SECONDS:
+            print(
+                f"[forge-council] still scanning {root} — {visited} dirs, {elapsed:.0f}s ...",
+                file=sys.stderr, flush=True,
+            )
+            last_notice = time.monotonic()
+        if visited > _MAX_SCAN_DIRS or elapsed > _MAX_SCAN_SECONDS:
+            budget_hit = True
+            print(
+                f"[forge-council] scan budget reached ({visited} dirs, {elapsed:.1f}s) — "
+                f"context may be incomplete; narrow --project or add --exclude",
+                file=sys.stderr, flush=True,
+            )
+            break
+        for name in filenames:
+            files.append((rel_dir / name).as_posix())
+
+    return files, {
+        "dirs": visited,
+        "seconds": time.monotonic() - started,
+        "budget_hit": budget_hit,
+    }
+
+
 def _collect_project_context(project_path: str, extra_excludes: set[str] | None = None) -> str:
     """Collect code context from a project directory for ForgeCouncil experts.
 
@@ -333,17 +448,21 @@ def _collect_project_context(project_path: str, extra_excludes: set[str] | None 
       2. --exclude CLI option (extra_excludes)
       3. Git submodules (parsed from .gitmodules — project's own file)
       4. Nested project detection (sub-dir has own .git or pyproject.toml)
+
+    Token cost is bounded by _MAX_FILES / _MAX_TOTAL_BYTES; a large tree costs
+    scan time, not tokens.  The walk budget turns the former into a warning
+    instead of an apparent hang.
     """
     root = Path(project_path).resolve()
     if not root.is_dir():
         return ""
 
-    # Parse git submodules for exclusion
+    extra_excludes = set(extra_excludes or ())
     submodule_dirs = _parse_git_submodules(root)
 
     sections: list[str] = []
     sections.append(f"### 项目路径\n`{project_path}`\n")
-    sections.append(f"### 目录结构")
+    sections.append("### 目录结构")
 
     # Collect top-level structure with type annotations
     try:
@@ -367,7 +486,7 @@ def _collect_project_context(project_path: str, extra_excludes: set[str] | None 
                 dir_lines.append(f"- {d.name}/ [archived — excluded from context]")
             elif d.name in submodule_dirs:
                 dir_lines.append(f"- {d.name}/ [submodule — excluded from context]")
-            elif d.name in extra_excludes if extra_excludes else False:
+            elif d.name in extra_excludes:
                 dir_lines.append(f"- {d.name}/ [excluded — excluded from context]")
             else:
                 dir_lines.append(f"- {d.name}/")
@@ -375,18 +494,37 @@ def _collect_project_context(project_path: str, extra_excludes: set[str] | None 
     except OSError:
         sections.append("(无法读取目录)")
 
-    # Collect key files by pattern
-    sections.append(f"\n### 关键文件内容")
+    rel_files, scan = _walk_project_files(root, extra_excludes, submodule_dirs)
+    if scan["seconds"] >= 2.0:
+        print(
+            f"[forge-council] scanned {scan['dirs']} dirs in {scan['seconds']:.1f}s "
+            f"({len(rel_files)} files visible)",
+            file=sys.stderr, flush=True,
+        )
+
+    # Collect key files by pattern (brace expansion first — pathlib.glob did
+    # not understand `{ts,js}`, so those patterns used to match nothing).
+    matchers = [
+        ([_glob_to_regex(expanded) for expanded in _expand_braces(pattern)], label, max_files)
+        for pattern, label, max_files in _CONTEXT_GATHERERS
+    ]
+
+    sections.append("\n### 关键文件内容")
     files_collected = 0
     total_bytes = 0
+    seen: set[str] = set()
 
-    for pattern, label, max_files in _CONTEXT_GATHERERS:
+    for regexes, label, max_files in matchers:
         if files_collected >= _MAX_FILES or total_bytes >= _MAX_TOTAL_BYTES:
             break
-        matched = sorted(root.glob(pattern))[:max_files]
-        for filepath in matched:
+        matched = sorted(
+            rel for rel in rel_files
+            if rel not in seen and any(regex.match(rel) for regex in regexes)
+        )
+        for rel in matched[:max_files]:
             if files_collected >= _MAX_FILES or total_bytes >= _MAX_TOTAL_BYTES:
                 break
+            filepath = root / rel
             # Security: verify path is within root and not excluded
             if not _is_safe_within_root(filepath, root):
                 continue
@@ -395,11 +533,15 @@ def _collect_project_context(project_path: str, extra_excludes: set[str] | None 
             if _is_sensitive(filepath, root):
                 continue
             try:
-                content = filepath.read_text(encoding="utf-8", errors="replace")
+                size = filepath.stat().st_size
+                # Read only the cap (+1 to detect truncation) — never load a
+                # multi-GB file just to throw away all but the first 8 KB.
+                with open(filepath, encoding="utf-8", errors="replace") as handle:
+                    content = handle.read(_MAX_FILE_BYTES + 1)
                 if len(content) > _MAX_FILE_BYTES:
-                    content = content[:_MAX_FILE_BYTES] + f"\n\n... (截断，共 {len(content)} 字节)"
-                rel = filepath.relative_to(root)
+                    content = content[:_MAX_FILE_BYTES] + f"\n\n... (截断，共 {size} 字节)"
                 sections.append(f"\n---\n**{label}** `{rel}`:\n```\n{content}\n```")
+                seen.add(rel)
                 files_collected += 1
                 total_bytes += len(content)
             except (OSError, UnicodeDecodeError):
@@ -571,6 +713,38 @@ class ProgressDisplay:
         self._detail = detail
         if phase == "round_complete":
             self.session_rounds += 1
+
+
+class PlainProgress:
+    """Non-TTY progress: plain stderr lines instead of a Rich Live spinner.
+
+    A Live spinner renders nothing when stdout is piped, so a long discussion
+    looked hung after "Collecting context..." (2026-11-18: four HOS-Ralph runs
+    were killed while actually waiting on ~100s model calls).  These lines go
+    to stderr so stdout stays a clean result stream, and they make the expected
+    wait explicit instead of silent.
+    """
+
+    def __init__(self) -> None:
+        self._round_started: float | None = None
+
+    def __call__(self, phase: str, detail: str) -> None:
+        now = time.monotonic()
+        if phase == "round_start":
+            self._round_started = now
+            print(f"[forge-council] {detail}", file=sys.stderr, flush=True)
+        elif phase == "member_call":
+            print(
+                f"[forge-council]   {detail} (a model call can take ~100s)",
+                file=sys.stderr, flush=True,
+            )
+        elif phase == "round_complete":
+            elapsed = f" in {now - self._round_started:.0f}s" if self._round_started else ""
+            print(f"[forge-council] {detail}{elapsed}", file=sys.stderr, flush=True)
+        elif phase in ("synthesizing", "meta_review", "meta_review_done", "done"):
+            print(f"[forge-council] {detail}", file=sys.stderr, flush=True)
+        elif phase == "error":
+            print(f"[forge-council] error: {detail}", file=sys.stderr, flush=True)
 
 
 def _print_header(topic: str, members: Sequence[str], rounds: int, tier: str):
@@ -942,6 +1116,9 @@ def cli(ctx: click.Context):
               help="Architectural wall-clock budget for the whole discussion (seconds). "
                    "On expiry the discussion stops cleanly, synthesizes from the rounds "
                    "that completed, and is marked PARTIAL instead of being killed externally.")
+@click.option("--model-timeout", "model_timeout", type=int, default=None,
+              help="Per-model-call timeout in seconds (default: config timeout_seconds, 180). "
+                   "Raise it when the upstream provider is slower than ~120s per call.")
 @click.option("--max-words", "max_words", type=int, default=None,
               help="Protocol-level output budget: instruct every expert to keep their "
                    "response within N words. Bounds review scope architecturally.")
@@ -953,7 +1130,8 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
             data_dir: str | None, council_type: str | None, session_mode: str | None,
             persist_only: bool, synthesis_text: str | None, member_responses_json: str | None,
             meta_review: bool, meta_review_json: str | None, no_health_check: bool,
-            discussion_timeout: int | None, max_words: int | None):
+            discussion_timeout: int | None, max_words: int | None,
+            model_timeout: int | None):
     """Run a council discussion on TOPIC."""
     if len(topic) > 2000:
         console.print("[red]Topic too long (max 2000 characters).[/red]")
@@ -1144,6 +1322,8 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
             console.print("[dim]Quick mode: reducing to 1 round.[/dim]")
 
     engine, memory = _make_engine(data_dir)
+    if model_timeout:
+        engine.timeout = model_timeout
     engine._meta_review_enabled = meta_review
     # Boundedness knobs — architectural constraints so a review is never
     # unbounded and never relies on an external wall-clock kill.  Skill
@@ -1194,7 +1374,8 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
         role_values = [r.value for r in effective_roles]
         _print_header(topic, role_values, rounds, tier)
 
-    use_spinner = not as_json and not quiet
+    use_spinner = not as_json and not quiet and console.is_terminal
+    plain_progress = PlainProgress() if (not as_json and not quiet and not use_spinner) else None
     progress = ProgressDisplay(topic, effective_roles, rounds)
 
     try:
@@ -1202,7 +1383,7 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
             with Live(get_renderable=progress._render, console=console, refresh_per_second=4, transient=True):
                 session, success = _run_discuss_with_progress(engine, session, rounds, on_progress=progress)
         else:
-            session, success = _run_discuss_with_progress(engine, session, rounds)
+            session, success = _run_discuss_with_progress(engine, session, rounds, on_progress=plain_progress)
     except Exception as e:
         console.print(f"[red]Error during discussion: {e}[/red]")
         _print_error_guidance(e, project_path, data_dir)
@@ -1275,6 +1456,20 @@ def discuss(topic: str, roles: tuple[str, ...], rounds: int | None, tier: str | 
         _print_json(session, project=resolve_data_dir(data_dir).name)
     else:
         _print_results(session)
+
+    # Close-the-loop nudge: L2 only runs when someone asks.  Without a visible
+    # count, uncalibrated experiences accumulate silently and L3 has nothing
+    # fresh to evolve from (2026-11: 17 backlog, last calibration 11-04).
+    if not save_failed and not as_json and not quiet:
+        try:
+            backlog = len(memory.load_uncalibrated(limit=100))
+        except Exception:
+            backlog = 0
+        if backlog >= 5:
+            console.print(
+                f"[dim]{backlog} uncalibrated experience(s) — run "
+                f"'forge-council calibrate --all' to close the L2 loop.[/dim]"
+            )
 
     # ── Auto-calibrate (L2) ──────────────────────────────────────────────────
     if not save_failed:
