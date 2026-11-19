@@ -531,7 +531,7 @@ def _collect_project_context(
     total_bytes = 0
     seen: set[str] = set()
 
-    def _append(rel: str, label: str) -> bool:
+    def _append(rel: str, label: str, *, explicit: bool = False) -> bool:
         """Read one file into the context if it passes the safety checks."""
         nonlocal total_bytes
         filepath = root / rel
@@ -541,11 +541,12 @@ def _collect_project_context(
         if _should_exclude(filepath, root, submodule_dirs, extra_excludes):
             return False
         if _is_sensitive(filepath, root):
-            print(
-                f"[forge-council] warning: skipped sensitive file requested by "
-                f"--include: {rel}",
-                file=sys.stderr, flush=True,
-            )
+            if explicit:
+                print(
+                    f"[forge-council] warning: skipped sensitive file requested by "
+                    f"--include: {rel}",
+                    file=sys.stderr, flush=True,
+                )
             return False
         try:
             size = filepath.stat().st_size
@@ -585,7 +586,7 @@ def _collect_project_context(
                         file=sys.stderr, flush=True,
                     )
                     break
-                if _append(rel, "显式包含"):
+                if _append(rel, "显式包含", explicit=True):
                     included_count += 1
             if included_count == 0:
                 print(
@@ -671,6 +672,12 @@ def _build_context(
     """
     if context_text == "-":
         context_text = _read_stdin_utf8()
+
+    if include_patterns and not project_path:
+        print(
+            "[forge-council] warning: --include has no effect without --project",
+            file=sys.stderr, flush=True,
+        )
 
     collected = 0
     if project_path:
