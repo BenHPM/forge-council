@@ -179,6 +179,12 @@ is not a TTY the CLI prints plain progress lines to stderr (`round 1/2`,
 `... responding (a model call can take ~100s)`, `synthesizing`). Do not kill a
 run just because stdout is quiet — wait for `FORGE_COUNCIL_DONE=` on stderr.
 
+**Slow-proxy profile** (measured 2026-11-17: fable ~99–111s/call, HTTP 200):
+use `--model-timeout 240 --discussion-timeout 1200 -n 2` and optionally
+`--max-words 400`. A 120s per-call default is only ~20% above real latency and
+will misclassify normal slow calls as timeouts. Never wrap the CLI in a shorter
+external timeout; the architectural budget belongs to `--discussion-timeout`.
+
 ## Context Collection (MANDATORY — Step 0)
 
 **ForgeCouncil experts have NO local file system access.** They can only reason about what you provide in the topic text. Before invoking the CLI, you MUST gather relevant context and inject it into the discussion.
