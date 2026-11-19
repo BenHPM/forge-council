@@ -196,10 +196,13 @@ member/summary 上限抬到 16384/4096。全部有回归测试（`tests/test_gro
 成长层：83 条经验全部 calibrated（quant 34 / hos-ralph 15 / noteforge 12 /
 forge-council 10 / balloonstamp 8 / cc-connect 4），0 孤儿。
 
-### 基线快照（2026-11-04 加固后）
+### 基线快照（2026-11-19 清理后）
 
-成长层：121 条经验全部 calibrated（confirmed 73 / partial 46 / rejected 1 /
-superseded 1），0 未校准、0 孤儿、0 标题立场、0 思考泄漏；3 条短测试话题仍保留
-（audit 只告警，不自动删）。L3 覆盖 7 个角色（新增 SecurityArchitect）。
-`audit` 仍会提示 4 个角色 ≥10 次校准且 0 次 `rejected`——这是合成意见兜底的
-语义限制，不是数据缺陷；用 `forge-council outcome` 回填真实结果后再校准即可改善。
+成长层：145 条经验全部 calibrated（confirmed 86 / partial 56 / rejected 2 /
+superseded 1），0 未校准、0 孤儿、0 标题立场、0 思考泄漏、0 测试话题。
+2026-11-19 按 R5 删除了 3 个冒烟会话（`Smoke test` / `smoke2` / `marker-check`）
+及其 3 条经验、6 个报告文件，并用 `growth-export --prune` 从基线移除；同日
+重建了 1 条空元评审（2026-10-24 quant `d0690a5b4215`），空元评审归零。
+L3 覆盖 7 个角色。`audit` 仍提示 3 个角色（SoftwareDeveloper / DevOpsEngineer /
+TheOpponent）≥10 次校准且 0 次 `rejected`——这是合成意见兜底的语义限制，
+不是数据缺陷；用 `forge-council outcome` 回填真实结果后再校准即可改善。
